@@ -11,6 +11,7 @@ import signal
 import threading
 from collections.abc import Callable
 from contextlib import closing
+from types import CoroutineType
 from typing import Any, cast
 
 import pytest
@@ -58,6 +59,12 @@ async def _stalled_upload() -> None:
     await asyncio.sleep(60)
 
 
+def _coroutine_name(task: asyncio.Task[Any]) -> str:
+    coroutine = task.get_coro()
+    assert isinstance(coroutine, CoroutineType)
+    return coroutine.__qualname__
+
+
 async def _what_asyncio_shows_of_the_job_and_a_child() -> dict[str, object]:
     """Start an unnamed child task; return the name, coroutine, repr and stack asyncio shows of it and of the job."""
     job = asyncio.current_task()
@@ -67,9 +74,9 @@ async def _what_asyncio_shows_of_the_job_and_a_child() -> dict[str, object]:
     try:
         return {
             "job name": job.get_name(),
-            "job coroutine": job.get_coro().__qualname__,  # type: ignore[union-attr]
+            "job coroutine": _coroutine_name(job),
             "child name": child.get_name(),
-            "child coroutine": child.get_coro().__qualname__,  # type: ignore[union-attr]
+            "child coroutine": _coroutine_name(child),
             "child repr": repr(child),
             "child stack": [frame.f_code.co_name for frame in child.get_stack()],
         }

@@ -332,7 +332,9 @@ async def test_a_start_past_its_budget_fails_as_a_server_that_cannot_be_reached(
         await _ran_as(_start(specs))
 
 
-async def test_a_start_waits_for_a_session_another_is_creating(provider: CommandSandbox) -> None:
+async def test_a_start_waits_for_a_session_another_is_creating(
+    provider: CommandSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
     specs = Specs()
     creating, may_end = asyncio.Event(), asyncio.Event()
     create_compute = provider._create_compute
@@ -342,7 +344,7 @@ async def test_a_start_waits_for_a_session_another_is_creating(provider: Command
         await park_until(may_end)
         return await create_compute(*args)
 
-    provider._create_compute = held  # type: ignore[method-assign]
+    monkeypatch.setattr(provider, "_create_compute", held)
     other = asyncio.create_task(provider.create_session(await specs()))
     await park_until(creating)
     use = asyncio.create_task(_ran_as(_start(specs)))

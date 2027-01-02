@@ -28,7 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final, cast
+from typing import Final, cast, override
 
 from dotenv.main import DotEnv
 from dotenv.variables import Variable, parse_variables
@@ -233,6 +233,7 @@ class TaiDotEnvSettingsSource(DotEnvSettingsSource):
     framework's own; only the per-file read is served from the cache.
     """
 
+    @override
     def _read_env_file(self, file_path: Path) -> Mapping[str, str | None]:
         return parse_env_vars(
             read_env_file(file_path, encoding=self.env_file_encoding),

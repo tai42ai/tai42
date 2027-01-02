@@ -64,14 +64,13 @@ class _RecordingCursor:
     async def execute(self, sql: str, params=None) -> None:
         self._log.append(" ".join(sql.split()))
 
-    async def fetchone(self):
+    async def fetchone(self) -> tuple[bool]:
         return (True,)
 
 
 class _RecordingConn:
     def __init__(self, log: list[str]) -> None:
         self._log = log
-        self.autocommit_before: list[str] = []
 
     async def set_autocommit(self, value: bool) -> None:
         # Snapshot the statements seen so far to prove autocommit precedes the try-lock.
@@ -157,7 +156,7 @@ async def test_fleet_lock_refuses_when_lock_held_elsewhere(monkeypatch: pytest.M
     closed: list[bool] = []
 
     class _FalseCursor(_RecordingCursor):
-        async def fetchone(self):
+        async def fetchone(self) -> tuple[bool]:
             return (False,)  # pg_try_advisory_lock returned false
 
     @asynccontextmanager

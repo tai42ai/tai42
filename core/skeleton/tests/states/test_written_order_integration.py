@@ -25,7 +25,7 @@ from .._platform_chains import apply_platform_chains
 from .._refused_text import each_refused_text
 from .._written_order import DOCUMENT, FORM, written
 from .guarded_writes import guarded, redeclare
-from .owned_rows import STATE_OWNERSHIP, TEMPLATE_OWNERSHIP
+from .owned_rows import TEMPLATE_OWNERSHIP
 
 pytestmark = pytest.mark.integration
 
@@ -50,7 +50,7 @@ async def declared() -> AsyncIterator[tuple[PostgresStatesStore, str]]:
     reset_all_settings()
     await apply_platform_chains()
     store, state = PostgresStatesStore(), f"st_{uuid.uuid4().hex[:12]}"
-    await store.upsert_declaration(state, "", _OPEN, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
+    await redeclare(store, state, _OPEN)
     yield store, state
     await store.delete_declaration(state)
     await store.remove_templates([f"{state}_t"])
@@ -60,14 +60,12 @@ async def test_a_declarations_schemas_read_back_as_written(declared: tuple[Postg
     store, state = declared
     effective = {**FORM, "$comment": "composed"}
 
-    await store.upsert_declaration(
-        state, "", FORM, ["thread"], "thread", None, effective_schema=effective, ownership=STATE_OWNERSHIP
-    )
-    row = await store.get_declaration(state)
+    await redeclare(store, f"{state}_new", FORM, effective_schema=effective)
+    row = await store.get_declaration(f"{state}_new")
     assert row is not None
     assert [written(row["schema"]), written(row["effective_schema"])] == [written(FORM), written(effective)]
+    await store.delete_declaration(f"{state}_new")
 
-    await redeclare(store, state, _OPEN)
     await redeclare(store, state, FORM, effective_schema=effective)
     row = await store.get_declaration(state)
     assert row is not None
@@ -117,16 +115,7 @@ async def test_a_declaration_whose_text_is_refused_is_not_stored(
     before = await store.get_declaration(state)
     for schema, effective in ((refused, FORM), (FORM, refused)):
         with pytest.raises(refusal):
-            await store.upsert_declaration(
-                f"{state}_new",
-                "",
-                schema,
-                ["thread"],
-                "thread",
-                None,
-                effective_schema=effective,
-                ownership=STATE_OWNERSHIP,
-            )
+            await redeclare(store, f"{state}_new", schema, effective_schema=effective)
         with pytest.raises(refusal):
             await redeclare(store, state, schema, effective_schema=effective)
     assert await store.get_declaration(f"{state}_new") is None

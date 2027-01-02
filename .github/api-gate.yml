@@ -5,7 +5,7 @@
 #                  minor or a major may (semver's 0.x breaking slot is the minor).
 #   strict:        only a major may carry a breaking change, for every version
 #                  (a 0.x package must reach 1.0.0 to break).
-mode: label-honesty  # strict at first public release
+mode: label-honesty # strict at first public release
 
 # Tags whose release job failed before it published anything: the gate must not
 # baseline a later release against them, because nothing shipped at that version.

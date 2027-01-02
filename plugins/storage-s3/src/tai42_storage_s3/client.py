@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from typing import Any
+from typing import Any, override
 
 import aioboto3
 from aiobotocore.awsrequest import AioAWSResponse
@@ -45,6 +45,7 @@ class _EmptyContextHTTPSession(AIOHTTPSession):
 class S3Client(PooledClient[Any]):
     """A pooled aioboto3 S3 client, one per event loop, configured from ``s3_settings``."""
 
+    @override
     def _per_scope(self, **kwargs: Any) -> bool:
         # Every request, and the connection it opens, runs from an empty context.
         return False

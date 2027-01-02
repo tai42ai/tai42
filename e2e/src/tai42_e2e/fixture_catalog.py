@@ -124,7 +124,7 @@ XI_REF = "tai42/e2e-xi"
 XI_VERSION = "0.1.0"
 
 # Omicron is a second mcp-server fixture that installs beside eta: its package declares a
-# console script of its own, ``OMICRON_SCRIPT``, which serves eta's one-tool server from
+# console script of its own, which serves eta's one-tool server from
 # the eta package, a dependency in omicron's server environment. Contract-less like eta,
 # forged per spec via :func:`~tai42_e2e.catalog_seed.forge_omicron_wheel`.
 OMICRON_PACKAGE = "tai-e2e-market-omicron"
@@ -132,7 +132,6 @@ OMICRON_REF = "tai42/e2e-omicron"
 OMICRON_VERSION = "0.1.0"
 OMICRON_MCP_TITLE = "e2e_omicron_mcp"
 OMICRON_MCP_TOOL = "e2e_omicron_mcp__ping"
-OMICRON_SCRIPT = "tai-e2e-market-omicron-mcp"
 
 # Pi is the mcp-server fixture over the lambda fixture's recycle-class key: its item's
 # ``mcp.env`` reads ``LAMBDA_POOL_URL_ENV`` through a required ``!ENV`` marker, so its
@@ -201,7 +200,6 @@ DELTA_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-delta"
 
 # iota — a yml-only item shipping an OAuth connector over the harness OAuth/MCP stub. Standalone repo
 # (``v<version>`` tags); two versions publish, 0.2.0 adding a scope.
-IOTA_NAMESPACE = "tai42"
 IOTA_NAME = "iota"
 IOTA_REF = "tai42/iota"
 IOTA_CONNECTOR_ID = "iota"

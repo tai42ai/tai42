@@ -5,17 +5,17 @@ Plus the reads of the op-ledger and default record retention windows from the st
 
 from __future__ import annotations
 
-from psycopg.rows import dict_row
+from psycopg import sql
 from tai42_contract.states.errors import StatesError
 from tai42_contract.states.models import MAX_RETENTION_DAYS
 
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.predicates import UNAPPLIED
 
-from .connection import _pool, _settings
+from .base import _StoreBase
 
 
-class _RetentionStore:
+class _RetentionStore(_StoreBase):
     """The op-ledger and expired-record pruning.
 
     A window subtracted from now can fall before the earliest timestamp the database holds, so a
@@ -24,11 +24,7 @@ class _RetentionStore:
 
     async def prune_ops(self, retention_days: int) -> int:
         """Delete op-ledger rows older than ``retention_days`` and return how many were removed."""
-        async with (
-            _pool(_settings()) as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
+        async with self._write_cursor(None) as cur:
             await cur.execute(
                 "DELETE FROM state_applied_ops "
                 "WHERE applied_at < now() - least(make_interval(days => %s), now() - to_timestamp(0))",
@@ -43,19 +39,17 @@ class _RetentionStore:
         the global default; ``NULL`` keeps records forever. A record that a save with unapplied
         records writes is kept. Returns ``{state: rows_deleted}``.
         """
-        async with (
-            _pool(_settings()) as pool,
-            pool.connection() as conn,
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with self._write_cursor(None) as cur:
             await cur.execute(
-                "DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "  # noqa: S608 constant status predicates, no input
-                "AND COALESCE(d.retention_days, %(default)s) IS NOT NULL "
-                "AND now() - r.updated_at > make_interval(days => COALESCE(d.retention_days, %(default)s)) "
-                "AND NOT EXISTS (SELECT 1 FROM state_outbox CROSS JOIN LATERAL unnest(record_keys) AS written "
-                f"WHERE {UNAPPLIED} AND written::jsonb = jsonb_build_array("
-                "r.state, r.target_kind, r.target_name, r.subject_kind, r.subject_key)) "
-                "RETURNING r.state",
+                sql.SQL(
+                    "DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "
+                    "AND COALESCE(d.retention_days, %(default)s) IS NOT NULL "
+                    "AND now() - r.updated_at > make_interval(days => COALESCE(d.retention_days, %(default)s)) "
+                    "AND NOT EXISTS (SELECT 1 FROM state_outbox CROSS JOIN LATERAL unnest(record_keys) AS written "
+                    "WHERE {unapplied} AND written::jsonb = jsonb_build_array("
+                    "r.state, r.target_kind, r.target_name, r.subject_kind, r.subject_key)) "
+                    "RETURNING r.state"
+                ).format(unapplied=UNAPPLIED),
                 {"default": default_retention_days},
             )
             counts: dict[str, int] = {}

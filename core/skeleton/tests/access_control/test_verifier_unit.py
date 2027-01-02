@@ -11,6 +11,7 @@ guard denies the request loudly instead of silently.
 
 from __future__ import annotations
 
+from importlib import import_module
 from typing import Any, cast
 
 import pytest
@@ -973,7 +974,7 @@ async def test_declared_protection_tier_claims_a_mounted_transport_from_the_regi
     covered with no hard-coded literal. A GET here would otherwise fall to the public SPA shell
     (it is not under /api or /mcp); the tier claims it as an authenticated surface instead. A
     method the mount does not serve stays unresolved."""
-    import tai42_skeleton.routers.plugins  # noqa: F401 — the Studio catch-all
+    import_module("tai42_skeleton.routers.plugins")  # the Studio catch-all
     from tai42_skeleton.access_control import role_gate
     from tai42_skeleton.app.route_registry.registry import route_registry
 

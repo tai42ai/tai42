@@ -241,7 +241,7 @@ def _serve_index(dist_root: Path) -> Response:
     return Response(html, headers=headers)
 
 
-def _serve_static(dist_root: Path, rel: str, target: Path) -> Response:
+def _serve_static(rel: str, target: Path) -> Response:
     """Serve an existing static file.
 
     HTML files (the OAuth pages) also carry the security headers + a nonce — the app's
@@ -299,7 +299,7 @@ async def serve_spa(request: Request) -> Response:
         # index.html always goes through injection (byte-constant serving would
         # ship it without the import map — a dead app).
         if target is not None and target.is_file() and target.name != _INDEX_FILENAME:
-            return _serve_static(dist_root, spa_path, target)
+            return _serve_static(spa_path, target)
         if _is_never_a_page(spa_path):
             return _error("not found", 404)
     return _serve_index(dist_root)

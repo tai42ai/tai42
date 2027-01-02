@@ -17,6 +17,7 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from tai42_skeleton.access_control.path_canon import decoded_request_path
+from tai42_skeleton.app.sub_mcp_lifespan import app_whose_lifespan_runs
 from tai42_skeleton.middleware.body_limit import call_with_body_bound
 from tai42_skeleton.middleware.rate_limit import charge_family
 from tai42_skeleton.publications.app_door import serve_app
@@ -47,7 +48,7 @@ class PublishedSurface:
     def __init__(self, platform: ASGIApp) -> None:
         """Stand before ``platform``, naming the app whose lifespan runs it as ``mcp_lifespan_app``."""
         self._platform = platform
-        self.mcp_lifespan_app = getattr(platform, "mcp_lifespan_app", platform)
+        self.mcp_lifespan_app = app_whose_lifespan_runs(platform)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Answer a request at a published host; anything else is the platform's."""

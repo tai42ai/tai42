@@ -283,7 +283,11 @@ async def handle_contacts(
 
 
 async def handle_reaction(
-    message: dict[str, Any], number: SendingNumber, wa_id: str, wamid: str, context: MessageContext
+    message: dict[str, Any],
+    number: SendingNumber,
+    wa_id: str,
+    wamid: str,
+    context: MessageContext,  # noqa: ARG001 - every kind's handler is called so; a reaction quotes no message
 ) -> None:
     """Hand an inbound emoji reaction, or its removal, to the platform's reaction door.
 

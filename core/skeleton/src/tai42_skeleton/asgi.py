@@ -53,7 +53,7 @@ import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from functools import partial
-from typing import TYPE_CHECKING, Literal, get_args
+from typing import Literal, get_args
 from uuid import uuid4
 
 from starlette.applications import Starlette
@@ -64,13 +64,11 @@ from starlette.types import ASGIApp
 from tai42_skeleton.app import epoch
 from tai42_skeleton.app.admission import EpochAdmissionApp
 from tai42_skeleton.app.build import build_app
+from tai42_skeleton.app.error_envelope import handled_error_id
 from tai42_skeleton.app.stream_shutdown_watch import start_stream_shutdown_watch
-from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
+from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan, app_whose_lifespan_runs
 from tai42_skeleton.config.config_mode import config_mode
 from tai42_skeleton.publications.surface import PublishedSurface
-
-if TYPE_CHECKING:
-    from starlette.types import ASGIApp
 
 __all__ = ["Transport", "create_app", "lifespan"]
 
@@ -178,7 +176,7 @@ async def _enter_boot_serving_app(
     """
     inner_app = build_inner_app()
     boot_epoch = epoch.current_epoch()
-    lifespan_app = getattr(inner_app, "mcp_lifespan_app", inner_app)
+    lifespan_app = app_whose_lifespan_runs(inner_app)
     boot_epoch.record_serving_surface(lifespan_app)
     if getattr(lifespan_app, "lifespan", None) is not None:
         supervisor = SubAppLifespan(lifespan_app)
@@ -261,7 +259,7 @@ class _DispatchApp:
             # "error_id"} envelope and stamps that id on the exception before
             # re-raising it here. When that id is present the response is already
             # sent and logged under it — do not re-log or attempt a second send.
-            handled_id = getattr(exc, "error_id", None)
+            handled_id = handled_error_id(exc)
             if handled_id is not None:
                 return
             # Backstop for an exception raised OUTSIDE the base app's handler (an

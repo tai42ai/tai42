@@ -64,7 +64,7 @@ anyone who reaches the port can call them. To turn the management tools off, add
 this to the manifest:
 
 ```yaml
-api_tools: {enabled: false}
+api_tools: { enabled: false }
 ```
 
 The MCP endpoint is `http://127.0.0.1:8765/mcp`. From a second terminal in

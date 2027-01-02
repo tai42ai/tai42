@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def on_worker_process_init(sender: Any = None, **kwargs: Any) -> None:
+def on_worker_process_init(**_: Any) -> None:
     """Runs in each freshly forked pool child before it takes work.
 
     On macOS a warning names the platform hazard: the system resolver is not fork-safe, so
@@ -81,11 +81,11 @@ def connect(app: HostedCelery) -> None:
     strongly: nothing else holds a closure, and a reload's re-import drops this module's own.
     """
 
-    def on_worker_process_shutdown(sender: Any = None, **kwargs: Any) -> None:
+    def on_worker_process_shutdown(**_: Any) -> None:
         """Shut down the jobs' work in a prefork child at its exit (:func:`shut_down_jobs`); celery logs a failure."""
         shut_down_jobs(app)
 
-    def on_worker_shutdown(sender: Any = None, **kwargs: Any) -> None:
+    def on_worker_shutdown(**_: Any) -> None:
         """Shut down the jobs' work in the worker process, when its pool runs them there, as the worker stops.
 
         celery sends this in the worker process once a warm stop has stopped the pool. A prefork

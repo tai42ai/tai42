@@ -14,7 +14,12 @@ import json
 from typing import Any
 
 import pytest
-from tai42_contract.conversations import ConversationEvent, ConversationEventSubmission, ConversationRoute
+from tai42_contract.conversations import (
+    ConversationEvent,
+    ConversationEventSubmission,
+    ConversationRoute,
+    ConversationTargetKind,
+)
 from tai42_contract.sessions import SessionInput
 from tai42_contract.template import TemplatedText
 
@@ -56,14 +61,14 @@ def _routing(conversations_env) -> None:
 
 
 @pytest.fixture(params=["agent", "session"])
-def target_kind(request) -> str:
+def target_kind(request) -> ConversationTargetKind:
     """The route's target kind: every case holds on an agent- and on a session-targeted route."""
     return request.param
 
 
-def _route(target_kind: str, **fields: Any) -> ConversationRoute:
+def _route(target_kind: ConversationTargetKind, **fields: Any) -> ConversationRoute:
     """The ``line`` route: an ``agent`` target, or a ``session`` target naming ``s-9``."""
-    route = _channel_route(target_kind=target_kind, **fields)  # type: ignore[arg-type]
+    route = _channel_route(target_kind=target_kind, **fields)
     return route.model_copy(update={"target_name": "s-9"}) if target_kind == "session" else route
 
 
@@ -76,7 +81,7 @@ async def _submitted(**named: str) -> ApiSubmitResult:
     """Submit :data:`_EVENT` to the thread ``named`` names on the ``line`` route, its turn run to its end."""
     result = await event_door_module.submit_event(
         "line",
-        ConversationEventSubmission(event=_EVENT, wait_seconds=0, **named),  # type: ignore[arg-type]
+        ConversationEventSubmission(event=_EVENT, wait_seconds=0, **named),
         "svc-int",
         client_connected=_connected,
     )
@@ -237,7 +242,7 @@ async def test_no_catalogue_line_is_sent_for_an_event_s_input_and_one_is_for_a_m
                 address=ADDRESS,
                 text=None,
                 inbound_kind="event" if answered == "e1" else "message",
-                line=line,  # type: ignore[arg-type]
+                line=line,
                 turn_message_id=answered,
             )
         )

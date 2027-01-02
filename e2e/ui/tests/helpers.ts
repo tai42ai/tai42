@@ -5,6 +5,7 @@
  * copied from tai-studio's own suite rather than imported across repos so the
  * two Node lockfiles stay uncoupled.
  */
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -12,10 +13,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  expect,
   type APIRequestContext,
   type APIResponse,
   type Browser,
+  expect,
   type Locator,
   type Page,
   type Request,
@@ -150,7 +151,10 @@ export async function postConfig(
  * `503` while a worker is mid-reload — and requires several CONSECUTIVE `200`s so the
  * round-robin across the workers behind the one MULTIWORKER port covers every worker.
  */
-export async function waitForReloadSettle(request: APIRequestContext, key: string = API_KEY): Promise<void> {
+export async function waitForReloadSettle(
+  request: APIRequestContext,
+  key: string = API_KEY,
+): Promise<void> {
   const deadline = Date.now() + 60_000;
   let settled = 0;
   while (settled < 4) {
@@ -386,7 +390,9 @@ export async function loginViaUi(page: Page, key: string = API_KEY): Promise<voi
   await page.goto('/login');
   const toggle = page.getByRole('button', { name: 'Use an API key instead' });
   const keyField = page.getByLabel('API key');
-  const remember = page.getByRole('checkbox', { name: 'Remember on this device (this browser session)' });
+  const remember = page.getByRole('checkbox', {
+    name: 'Remember on this device (this browser session)',
+  });
   const keyForm = page.locator('form').filter({ has: keyField });
   await expect(async () => {
     if (new URL(page.url()).pathname.startsWith('/login')) {
@@ -400,7 +406,10 @@ export async function loginViaUi(page: Page, key: string = API_KEY): Promise<voi
 }
 
 /** The scopes the credential `key` holds, read from its own projection (`GET /api/auth/me`). */
-export async function credentialScopes(request: APIRequestContext, key: string = API_KEY): Promise<string[]> {
+export async function credentialScopes(
+  request: APIRequestContext,
+  key: string = API_KEY,
+): Promise<string[]> {
   const res = await request.get('/api/auth/me', { headers: apiHeaders(key) });
   expect(res.status(), await res.text()).toBe(200);
   return ((await res.json()) as { data: { scopes: string[] } }).data.scopes;
@@ -410,7 +419,8 @@ export async function credentialScopes(request: APIRequestContext, key: string =
 export async function principalId(request: APIRequestContext, key: string): Promise<string> {
   const res = await request.get('/api/auth/me', { headers: apiHeaders(key) });
   expect(res.status(), await res.text()).toBe(200);
-  return ((await res.json()) as { data: { principal: { user_id: string } } }).data.principal.user_id;
+  return ((await res.json()) as { data: { principal: { user_id: string } } }).data.principal
+    .user_id;
 }
 
 /**
@@ -475,15 +485,21 @@ export async function createMemberInvite(
 ): Promise<string> {
   const catalog = await request.get('/api/auth/member-actions', { headers: apiHeaders() });
   expect(catalog.status(), await catalog.text()).toBe(200);
-  const actions = ((await catalog.json()) as { data: { actions: { key: string; scope: string }[] } }).data.actions;
-  const pageActions = actions.filter((action) => action.scope === 'page');
-  expect(pageActions.length, `exactly one page-scoped member action expected: ${JSON.stringify(actions)}`).toBe(1);
+  const actions = (
+    (await catalog.json()) as { data: { actions: { key: string; scope: string }[] } }
+  ).data.actions;
+  const [pageAction, ...others] = actions.filter((action) => action.scope === 'page');
+  assert(
+    pageAction && others.length === 0,
+    `exactly one page-scoped member action expected: ${JSON.stringify(actions)}`,
+  );
   const invoked = await request.post('/api/auth/member-actions/invoke', {
     headers: apiHeaders(),
-    data: { action_key: pageActions[0].key, target_handle: null, input: { email, role } },
+    data: { action_key: pageAction.key, target_handle: null, input: { email, role } },
   });
   expect(invoked.status(), await invoked.text()).toBe(200);
-  return ((await invoked.json()) as { data: { result: { invite_token: string } } }).data.result.invite_token;
+  return ((await invoked.json()) as { data: { result: { invite_token: string } } }).data.result
+    .invite_token;
 }
 
 /**
@@ -492,7 +508,10 @@ export async function createMemberInvite(
  * with a session. The token authenticates as `x-api-key` (the gate reads `tai-sess-` from
  * either auth header), so {@link seedCredential} drives the Studio as that member.
  */
-export async function createMemberSession(request: APIRequestContext, role: string): Promise<string> {
+export async function createMemberSession(
+  request: APIRequestContext,
+  role: string,
+): Promise<string> {
   const inviteToken = await createMemberInvite(request, { email: `${uniq(role)}@e2e.test`, role });
   const password = `${uniq('Pw')}-Aa1`;
   const accepted = await request.post('/api/login/invite/accept', {
@@ -582,7 +601,9 @@ export async function awaitToolRun(
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const res = await request.get(`/api/tool-runs/${runId}`, { headers: apiHeaders(key) });
     expect(res.status(), await res.text()).toBe(200);
-    const record = ((await res.json()) as { data: { status: string; result?: unknown; error?: string } }).data;
+    const record = (
+      (await res.json()) as { data: { status: string; result?: unknown; error?: string } }
+    ).data;
     if (record.status === 'succeeded') return record.result;
     if (record.status === 'failed' || record.status === 'lost') {
       throw new Error(`tool run ${runId} ended ${record.status}: ${record.error ?? ''}`);
@@ -609,7 +630,7 @@ export async function runToolAsync(
 /** The cookie of a visitor's session of the chat `identity`, as a plain-http deployment names
  * it: the plugin mints it on the chat page and every public web route resolves it. It carries a
  * SECRET token only — never the visitor id. */
-export function webSessionCookie(identity: string): string {
+function webSessionCookie(identity: string): string {
   return `tai_web_session.${createHash('sha256').update(identity).digest('hex').slice(0, 16)}`;
 }
 
@@ -619,7 +640,10 @@ const WEB_SESSION_KEY_PREFIX = 'channel:web:session:';
 
 /** The per-run handoff the studio_runner writes at boot: coordinates the specs cannot pin
  * ahead of a dynamically reserved Redis DB. Resolved next to this file (`e2e/ui/`). */
-const STACK_HANDOFF_PATH = join(dirname(dirname(fileURLToPath(import.meta.url))), '.stack-handoff.json');
+const STACK_HANDOFF_PATH = join(
+  dirname(dirname(fileURLToPath(import.meta.url))),
+  '.stack-handoff.json',
+);
 
 /** The SUT Redis URL the booted stack reserved, read from the runner's handoff file. */
 export function stackRedisUrl(): string {
@@ -644,7 +668,7 @@ interface RespParse {
 function parseResp(buf: Buffer, at: number): RespParse | null {
   const nl = buf.indexOf('\r\n', at);
   if (nl === -1) return null;
-  const type = String.fromCharCode(buf[at]);
+  const type = buf.toString('latin1', at, at + 1);
   const line = buf.subarray(at + 1, nl).toString('utf8');
   if (type === '-') throw new Error(`redis error reply: ${line}`);
   if (type === ':') return { value: Number(line), next: nl + 2 };
@@ -673,8 +697,8 @@ function parseResp(buf: Buffer, at: number): RespParse | null {
 }
 
 function respCommand(args: readonly string[]): Buffer {
-  let out = `*${args.length}\r\n`;
-  for (const arg of args) out += `$${Buffer.byteLength(arg)}\r\n${arg}\r\n`;
+  let out = `*${String(args.length)}\r\n`;
+  for (const arg of args) out += `$${String(Buffer.byteLength(arg))}\r\n${arg}\r\n`;
   return Buffer.from(out, 'utf8');
 }
 
@@ -697,7 +721,9 @@ async function redisCommands(
       socket.destroy();
       reject(err);
     };
-    socket.setTimeout(5000, () => fail(new Error(`redis commands timed out: ${JSON.stringify(commands)}`)));
+    socket.setTimeout(5000, () => {
+      fail(new Error(`redis commands timed out: ${JSON.stringify(commands)}`));
+    });
     socket.on('error', fail);
     socket.on('connect', () => {
       socket.write(respCommand(['SELECT', db]));
@@ -753,17 +779,22 @@ export async function resolveCallbackTicket(interactionId: string): Promise<stri
     }
     cursor = reply[0];
     for (const key of reply[1]) {
-      if (typeof key !== 'string') throw new Error(`redis SCAN yielded a non-string key: ${JSON.stringify(key)}`);
-      if ((await redisGet(redisUrl, key)) === interactionId) return key.slice(key.lastIndexOf(':') + 1);
+      if (typeof key !== 'string')
+        throw new Error(`redis SCAN yielded a non-string key: ${JSON.stringify(key)}`);
+      if ((await redisGet(redisUrl, key)) === interactionId)
+        return key.slice(key.lastIndexOf(':') + 1);
     }
   } while (cursor !== '0');
   throw new Error(`no callback ticket maps to interaction ${interactionId}`);
 }
 
-/** The server-side visitor id a web-session cookie token is registered against — the
- * conversation address a web `ask` names its recipient by (`<identity>:<visitor>`),
+/** The server-side visitor id the web-session cookie of `page`'s chat `identity` is registered
+ * against — the conversation address a web `ask` names its recipient by (`<identity>:<visitor>`),
  * which the public routes never disclose to the client. Read from the SUT Redis. */
-export async function resolveWebVisitorId(token: string): Promise<string> {
+export async function resolveWebVisitorId(page: Page, identity: string): Promise<string> {
+  const cookies = await page.context().cookies();
+  const token = cookies.find((cookie) => cookie.name === webSessionCookie(identity))?.value;
+  assert(token, 'the chat page minted no web-session cookie');
   const raw = await redisGet(stackRedisUrl(), `${WEB_SESSION_KEY_PREFIX}${token}`);
   if (raw === null) {
     throw new Error(`no web session registration for cookie token ${token.slice(0, 8)}...`);

@@ -155,7 +155,7 @@ class _EveryEntryEndingSandbox(FakeSandbox):
         super().__init__(**kwargs)
         store = self._store
 
-        async def _end_every_entry(row_id: str, _token: str) -> bool:
+        async def _end_every_entry(row_id: str, token: str) -> bool:
             async with store.client() as redis:
                 row = store.key("session", row_id)
                 entries = [name for name in await cast("Any", redis.hkeys(row)) if name.startswith("ending:")]
@@ -163,7 +163,7 @@ class _EveryEntryEndingSandbox(FakeSandbox):
                     await cast("Any", redis.hdel(row, *entries))
             return bool(entries)
 
-        setattr(self.session_ledger, "end_entry", _end_every_entry)  # noqa: B010
+        self.session_ledger.end_entry = _end_every_entry
 
 
 async def _drive(check: _Check, sandbox: FakeSandbox) -> None:

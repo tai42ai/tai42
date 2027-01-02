@@ -7,8 +7,8 @@ from typing import Any
 
 from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.engine_state import ATTACHED_FILE, ENGINE_ACTS_FILE
+from tai42_e2e_waiting import wait_for_async
 
 #: The workspace itself as a files route's ``{path}``: its dot segment percent-encoded, since a client drops a bare
 #: ``.`` segment from a URL (RFC 3986 § 5.2.4) and the route would get no path.

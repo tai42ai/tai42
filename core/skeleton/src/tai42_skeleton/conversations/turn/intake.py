@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
-from tai42_contract.conversations import BlankInboundTextError, ConversationRoute, Person, ReplyTo
+from tai42_contract.conversations import BlankInboundTextError, ConversationMode, ConversationRoute, Person, ReplyTo
 from tai42_contract.interactions import LocationElement, MediaItem
 from tai42_contract.locale import normalize_optional_locale
 
@@ -17,7 +18,7 @@ from tai42_skeleton.conversations.caps import AddressAdmission, get_turn_caps
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.language import conversation_locales
 from tai42_skeleton.conversations.mode import effective_mode
-from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.reply_texts import resolved_reply_texts
 from tai42_skeleton.conversations.reply_to import resolve_reply_to
@@ -151,55 +152,10 @@ async def accept(
         )
     )
 
-    message_id = str(uuid4())
-    admission = get_turn_caps().admit_address(
-        _channel_bucket_key(route.route_name, cap_bucket), route.turns_per_hour_override
-    )
-    if admission is AddressAdmission.SHED_WITH_REPLY:
-        return await _shed_with_reply(
-            store,
-            route=route,
-            channel=channel,
-            message_id=message_id,
-            thread_id=thread_id,
-            person=thread.person,
-            client_address=address,
-            text=text,
-            provider_message_id=provider_message_id,
-            medium_message_id=medium_message_id,
-            multichannel=multichannel is not None,
-            form=checked_form,
-            form_tag=checked_form_tag,
-            attachments=checked_attachments,
-            location=checked_location,
-            locale=checked_locale,
-            inbound_reply_to=inbound_reply_to,
-        )
-    if admission is AddressAdmission.SHED_SILENT:
-        return await _shed_silently(
-            store,
-            route=route,
-            channel=channel,
-            message_id=message_id,
-            thread_id=thread_id,
-            client_address=address,
-            text=text,
-            provider_message_id=provider_message_id,
-            medium_message_id=medium_message_id,
-            multichannel=multichannel is not None,
-            form=checked_form,
-            form_tag=checked_form_tag,
-            attachments=checked_attachments,
-            location=checked_location,
-            locale=checked_locale,
-            inbound_reply_to=inbound_reply_to,
-        )
-
-    return await _accept_for_turn(
-        store,
+    inbound = _Inbound(
         route=route,
         channel=channel,
-        message_id=message_id,
+        message_id=str(uuid4()),
         thread_id=thread_id,
         client_address=address,
         text=text,
@@ -212,30 +168,76 @@ async def accept(
         attachments=checked_attachments,
         location=checked_location,
         locale=checked_locale,
-        inbound_reply_to=inbound_reply_to,
+        reply_to=inbound_reply_to,
     )
+    admission = get_turn_caps().admit_address(
+        _channel_bucket_key(route.route_name, cap_bucket), route.turns_per_hour_override
+    )
+    if admission is AddressAdmission.SHED_WITH_REPLY:
+        return await _shed_with_reply(store, inbound, person=thread.person)
+    if admission is AddressAdmission.SHED_SILENT:
+        return await _shed_silently(store, inbound)
+    return await _accept_for_turn(store, inbound)
 
 
-async def _accept_for_turn(
-    store: ConversationRecordStore,
-    *,
-    route: ConversationRoute,
-    channel: str,
-    message_id: str,
-    thread_id: str,
-    client_address: str,
-    text: str,
-    provider_message_id: str,
-    medium_message_id: str | None,
-    multichannel: _Multichannel | None = None,
-    params: dict[str, str] | None = None,
-    form: dict[str, Any] | None = None,
-    form_tag: str | None = None,
-    attachments: list[MediaItem] | None = None,
-    location: LocationElement | None = None,
-    locale: str | None = None,
-    inbound_reply_to: ReplyTo | None = None,
-) -> str:
+@dataclass(frozen=True, kw_only=True)
+class _Inbound:
+    """One channel message past every refusal, under the id its record is stored with."""
+
+    route: ConversationRoute
+    channel: str
+    message_id: str
+    thread_id: str
+    client_address: str
+    text: str
+    provider_message_id: str
+    medium_message_id: str | None
+    multichannel: _Multichannel | None = None
+    params: dict[str, str] | None = None
+    form: dict[str, Any] | None = None
+    form_tag: str | None = None
+    attachments: list[MediaItem] | None = None
+    location: LocationElement | None = None
+    locale: str | None = None
+    reply_to: ReplyTo | None = None
+
+    def record(
+        self,
+        status: DeliveryStatus,
+        *,
+        params: dict[str, str] | None = None,
+        mode: ConversationMode | None = None,
+        error: str | None = None,
+    ) -> ConversationRecord:
+        """The message's new record in ``status``."""
+        return _new_record(
+            route=self.route,
+            message_id=self.message_id,
+            thread_id=self.thread_id,
+            client_address=self.client_address,
+            caller_principal=None,
+            provider_message_id=self.provider_message_id,
+            inbound_message_id=self.medium_message_id,
+            inbound_text=self.text,
+            inbound_params=params,
+            inbound_form=self.form,
+            inbound_form_tag=self.form_tag,
+            inbound_attachments=self.attachments,
+            inbound_location=self.location,
+            inbound_reply_to=self.reply_to,
+            inbound_locale=self.locale,
+            inbound_mode=mode,
+            multichannel=self.multichannel is not None,
+            delivery_status=status,
+            error=error,
+        )
+
+    def claim_key(self, store: ConversationRecordStore) -> str:
+        """The key that claims the message's inbound pair in ``store``."""
+        return store.settings.keyspace.dedupe_key(self.channel, self.provider_message_id)
+
+
+async def _accept_for_turn(store: ConversationRecordStore, inbound: _Inbound) -> str:
     """Commit an admitted channel message to a turn in the one order that keeps the inbound claim sound.
 
     The release-less order is: read the thread's mode, a read that can raise, reserve the
@@ -245,90 +247,52 @@ async def _accept_for_turn(
     was written, so this one releases its slot and returns the winner's id.
     """
     caps = get_turn_caps()
-    inbound_mode = await effective_mode(route, thread_id)
-    caps.reserve_thread_slot(thread_id)
+    inbound_mode = await effective_mode(inbound.route, inbound.thread_id)
+    caps.reserve_thread_slot(inbound.thread_id)
     intake_token = uuid4().hex
-    intake = _new_record(
-        route=route,
-        message_id=message_id,
-        thread_id=thread_id,
-        client_address=client_address,
-        caller_principal=None,
-        provider_message_id=provider_message_id,
-        inbound_message_id=medium_message_id,
-        inbound_text=text,
-        inbound_params=params or None,
-        inbound_form=form,
-        inbound_form_tag=form_tag,
-        inbound_attachments=attachments,
-        inbound_location=location,
-        inbound_reply_to=inbound_reply_to,
-        inbound_locale=locale,
-        inbound_mode=inbound_mode,
-        multichannel=multichannel is not None,
-        delivery_status=DeliveryStatus.ACCEPTED,
-    )
+    intake = inbound.record(DeliveryStatus.ACCEPTED, params=inbound.params or None, mode=inbound_mode)
     try:
         owner = await store.create_record(
             intake,
-            route=route,
+            route=inbound.route,
             intake_token=intake_token,
-            claim_key=store.settings.keyspace.dedupe_key(channel, provider_message_id),
+            claim_key=inbound.claim_key(store),
             refresh_mode=True,
         )
     except asyncio.CancelledError:
         # A cancelled task cannot await the round-trips the resolution needs, so it is
         # handed to a fresh task.
-        caps.release_thread_slot(thread_id)
-        _spawn_intake_resolution(message_id)
+        caps.release_thread_slot(inbound.thread_id)
+        _spawn_intake_resolution(inbound.message_id)
         raise
     except Exception:
         # The claim may have been APPLIED with only its reply lost, so the record is
         # resolved against its inbound pair now instead of waiting out its intake lease.
-        caps.release_thread_slot(thread_id)
-        await _resolve_stranded_intake(message_id)
+        caps.release_thread_slot(inbound.thread_id)
+        await _resolve_stranded_intake(inbound.message_id)
         raise
-    if owner != message_id:
-        caps.release_thread_slot(thread_id)
+    if owner != inbound.message_id:
+        caps.release_thread_slot(inbound.thread_id)
         return owner
 
     await _schedule_turn(
         caps,
-        route=route,
+        route=inbound.route,
         intake=intake,
-        text=text,
+        text=inbound.text,
         intake_token=intake_token,
         deliver_on_completion=True,
-        multichannel=multichannel,
-        params=params,
-        form=form,
-        form_tag=form_tag,
-        attachments=attachments,
-        location=location,
+        multichannel=inbound.multichannel,
+        params=inbound.params,
+        form=inbound.form,
+        form_tag=inbound.form_tag,
+        attachments=inbound.attachments,
+        location=inbound.location,
     )
-    return message_id
+    return inbound.message_id
 
 
-async def _shed_with_reply(
-    store: ConversationRecordStore,
-    *,
-    route: ConversationRoute,
-    channel: str,
-    message_id: str,
-    thread_id: str,
-    person: Person | None,
-    client_address: str,
-    text: str,
-    provider_message_id: str,
-    medium_message_id: str | None,
-    multichannel: bool,
-    form: dict[str, Any] | None = None,
-    form_tag: str | None = None,
-    attachments: list[MediaItem] | None = None,
-    location: LocationElement | None = None,
-    locale: str | None = None,
-    inbound_reply_to: ReplyTo | None = None,
-) -> str:
+async def _shed_with_reply(store: ConversationRecordStore, inbound: _Inbound, *, person: Person | None) -> str:
     """Answer an over-limit address with its one paid slow-down reply, in the turn path's order.
 
     The record is persisted at ``accepted`` under an intake lease with the inbound pair claimed
@@ -337,114 +301,67 @@ async def _shed_with_reply(
     so no thread slot is reserved.
     """
     intake_token = uuid4().hex
-    intake = _new_record(
-        route=route,
-        message_id=message_id,
-        thread_id=thread_id,
-        client_address=client_address,
-        caller_principal=None,
-        provider_message_id=provider_message_id,
-        inbound_message_id=medium_message_id,
-        inbound_text=text,
-        inbound_form=form,
-        inbound_form_tag=form_tag,
-        inbound_attachments=attachments,
-        inbound_location=location,
-        inbound_reply_to=inbound_reply_to,
-        inbound_locale=locale,
-        multichannel=multichannel,
-        delivery_status=DeliveryStatus.ACCEPTED,
-    )
+    intake = inbound.record(DeliveryStatus.ACCEPTED)
     try:
         owner = await store.create_record(
             intake,
-            route=route,
+            route=inbound.route,
             intake_token=intake_token,
-            claim_key=store.settings.keyspace.dedupe_key(channel, provider_message_id),
+            claim_key=inbound.claim_key(store),
         )
     except asyncio.CancelledError:
-        _spawn_intake_resolution(message_id)
+        _spawn_intake_resolution(inbound.message_id)
         raise
     except Exception:
         # The claim may have been APPLIED with only its reply lost, so the record is
         # resolved against its inbound pair now instead of waiting out its intake lease.
-        await _resolve_stranded_intake(message_id)
+        await _resolve_stranded_intake(inbound.message_id)
         raise
-    if owner != message_id:
+    if owner != inbound.message_id:
         return owner
-    locales = await conversation_locales(route, thread_id=thread_id, person=person, inbound_locale=locale)
+    locales = await conversation_locales(
+        inbound.route, thread_id=inbound.thread_id, person=person, inbound_locale=inbound.locale
+    )
     completed = _outcome_record(
         intake,
-        _ResolvedOutcome(parts=[_text_part(resolved_reply_texts(route, locales).text("slow_down"))]),
-        route,
+        _ResolvedOutcome(parts=[_text_part(resolved_reply_texts(inbound.route, locales).text("slow_down"))]),
+        inbound.route,
         locales=locales,
         target_action="none",
-        target=(route.target_kind, route.target_name),
+        target=(inbound.route.target_kind, inbound.route.target_name),
         unseen_pending=None,
     )
     outcome = await store.complete_turn(completed)
     if outcome != 1:
         raise RuntimeError(
-            f"conversations: shed record {message_id} is no longer at intake (complete_turn answered {outcome}); "
+            f"conversations: shed record {inbound.message_id} is no longer at intake "
+            f"(complete_turn answered {outcome}); "
             "its outcome was resolved elsewhere and the slow-down reply is discarded"
         )
-    spawn_delivery(message_id)
-    return message_id
+    spawn_delivery(inbound.message_id)
+    return inbound.message_id
 
 
-async def _shed_silently(
-    store: ConversationRecordStore,
-    *,
-    route: ConversationRoute,
-    channel: str,
-    message_id: str,
-    thread_id: str,
-    client_address: str,
-    text: str,
-    provider_message_id: str,
-    medium_message_id: str | None,
-    multichannel: bool,
-    form: dict[str, Any] | None = None,
-    form_tag: str | None = None,
-    attachments: list[MediaItem] | None = None,
-    location: LocationElement | None = None,
-    locale: str | None = None,
-    inbound_reply_to: ReplyTo | None = None,
-) -> str:
+async def _shed_silently(store: ConversationRecordStore, inbound: _Inbound) -> str:
     """Drop a message from an address already given its slow-down reply this window.
 
     Leaves a terminal ``shed`` record. The claim behind that record is what makes a provider
     redelivery resolve to it instead of buying the address another turn.
     """
-    record = _new_record(
-        route=route,
-        message_id=message_id,
-        thread_id=thread_id,
-        client_address=client_address,
-        caller_principal=None,
-        provider_message_id=provider_message_id,
-        inbound_message_id=medium_message_id,
-        inbound_text=text,
-        inbound_form=form,
-        inbound_form_tag=form_tag,
-        inbound_attachments=attachments,
-        inbound_location=location,
-        inbound_reply_to=inbound_reply_to,
-        inbound_locale=locale,
-        multichannel=multichannel,
-        delivery_status=DeliveryStatus.SHED,
-        error=f"address {client_address!r} was over its rate cap after a prior slow-down reply",
+    record = inbound.record(
+        DeliveryStatus.SHED,
+        error=f"address {inbound.client_address!r} was over its rate cap after a prior slow-down reply",
     )
     owner = await store.create_record(
         record,
-        route=route,
-        claim_key=store.settings.keyspace.dedupe_key(channel, provider_message_id),
+        route=inbound.route,
+        claim_key=inbound.claim_key(store),
     )
-    if owner != message_id:
+    if owner != inbound.message_id:
         return owner
     logger.warning(
         "conversations: address %r on route %r is over its rate cap; message dropped after a prior slow-down reply",
-        client_address,
-        route.route_name,
+        inbound.client_address,
+        inbound.route.route_name,
     )
-    return message_id
+    return inbound.message_id

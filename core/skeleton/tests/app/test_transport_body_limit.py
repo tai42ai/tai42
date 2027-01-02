@@ -126,12 +126,15 @@ def test_assembly_raises_when_no_route_serves_the_streamable_transport() -> None
         lift_streamable_http_body_cap(Starlette(routes=[Route("/mcp", endpoint=_other)]))
 
 
+class _Uncapped:
+    """Stands in for the SDK's body cap, holding no cap."""
+
+    def __init__(self, app: Any, *_cap: int) -> None:
+        self.app = app
+
+
 def test_startup_raises_when_the_streamable_transport_holds_no_body_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     from mcp.server import streamable_http_manager
-
-    class _Uncapped:
-        def __init__(self, app: Any, max_body_size: int) -> None:
-            self.app = app
 
     monkeypatch.setattr(streamable_http_manager, "RequestBodyLimitMiddleware", _Uncapped)
     streamable = FastMCP("p").http_app(path="/mcp")
@@ -143,10 +146,6 @@ def test_startup_raises_when_the_streamable_transport_holds_no_body_cap(monkeypa
 
 def test_assembly_raises_when_the_sse_transport_holds_no_body_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     from mcp.server import sse as sdk_sse
-
-    class _Uncapped:
-        def __init__(self, app: Any, max_body_size: int) -> None:
-            self.app = app
 
     monkeypatch.setattr(sdk_sse, "RequestBodyLimitMiddleware", _Uncapped)
     app = create_sse_app(FastMCP("p"), message_path="/messages/", sse_path="/sse")

@@ -15,7 +15,6 @@ from tai42_skeleton.states.store.migrations import RecordMigration
 
 from .conftest import FakeStatesPg
 from .guarded_writes import redeclare
-from .owned_rows import STATE_OWNERSHIP
 
 
 async def test_get_declaration_hit_and_miss(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
@@ -34,16 +33,14 @@ async def test_list_declarations_ordered_by_name(states_pg: FakeStatesPg, store:
     assert [r["name"] for r in await store.list_declarations()] == ["alpha", "mid", "zeta"]
 
 
-async def test_upsert_declaration_inserts_then_updates(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+async def test_a_guarded_change_inserts_then_updates(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    await store.upsert_declaration("alerts", "d1", schema, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
+    await redeclare(store, "alerts", schema, description="d1")
     # effective_schema defaults to the base schema when omitted
     row = states_pg.declarations["alerts"]
     assert row["effective_schema"] == schema
     assert row["subject_kinds"] == ["thread"]
-    await store.upsert_declaration(
-        "alerts", "d2", schema, ["thread", "person"], "thread", 30, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, "alerts", schema, description="d2", subject_kinds=("thread", "person"), retention_days=30)
     row = states_pg.declarations["alerts"]
     assert row["description"] == "d2"
     assert row["subject_kinds"] == ["thread", "person"]
@@ -51,14 +48,12 @@ async def test_upsert_declaration_inserts_then_updates(states_pg: FakeStatesPg, 
     assert len(states_pg.declarations) == 1  # updated in place, not duplicated
 
 
-async def test_upsert_declaration_uses_explicit_effective_schema(
+async def test_a_guarded_change_stores_the_effective_schema_given(
     states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
     base = {"type": "object", "properties": {"n": {"type": "integer"}}}
     effective = {"type": "object", "properties": {"n": {"type": "integer"}, "x": {"type": "string"}}}
-    await store.upsert_declaration(
-        "alerts", "", base, ["thread"], "thread", None, effective_schema=effective, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, "alerts", base, effective_schema=effective)
     assert states_pg.declarations["alerts"]["effective_schema"] == effective
 
 

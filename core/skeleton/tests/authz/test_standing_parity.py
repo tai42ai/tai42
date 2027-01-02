@@ -119,11 +119,6 @@ def _verified_claims(principal: str) -> dict[str, Any]:
     return {"sub": principal} | ({OWNER_USER_ID_CLAIM: claimed} if claimed is not None else {})
 
 
-def _fire_claims(principal: str) -> dict[str, Any]:
-    owner = _PRINCIPALS[principal][0]
-    return {OWNER_USER_ID_CLAIM: owner} if owner is not None else {}
-
-
 class _Verifier:
     async def verify_token(self, token: str) -> AccessToken | None:
         return AccessToken(token=token, client_id=token, scopes=[], claims=_verified_claims(token))

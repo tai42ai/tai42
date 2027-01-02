@@ -13,6 +13,7 @@ import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from http.cookies import SimpleCookie
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -240,7 +241,7 @@ _pre_import_impl = cast("Any", tai42_app)._impl
 tai42_app.bind(_stub_app)
 
 # The routes package registers its doors on import, so it is imported only once the stub is bound.
-from tai42_channel_web.routes.question_access import QUESTION_NOT_FOUND  # noqa: E402
+import_module("tai42_channel_web.routes")
 
 
 def _parse_id(entry_id: str) -> tuple[int, int]:
@@ -465,14 +466,14 @@ class FakeRedis:
         return True
 
     async def xrange(
-        # ``min``/``max`` mirror the redis-py xrange(name, min, max, count) client signature.
+        # ``bounds`` are redis-py's ``min`` and ``max``, which the plugin passes by name.
         self,
         key: str,
-        min: str = "-",  # noqa: A002
-        max: str = "+",  # noqa: A002
+        *,
         count: int | None = None,
+        **bounds: str,
     ) -> list[tuple[str, dict[str, str]]]:
-        entries = [entry for entry in self.streams.get(key, []) if _in_range(entry[0], min, max)]
+        entries = [entry for entry in self.streams.get(key, []) if _in_range(entry[0], bounds["min"], bounds["max"])]
         return entries[:count] if count is not None else entries
 
     async def xrevrange(self, key: str, count: int | None = None) -> list[tuple[str, dict[str, str]]]:
@@ -533,7 +534,10 @@ TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
 WORKING_KEY = f"channel:web:working:{IDENTITY}:{VISITOR_ID}"
 CALLBACK = "https://app.example/api/interactions/callback/ticket-1"
 # The question doors' one refusal for a question the visitor may not act on, whatever the cause.
-QUESTION_GONE = {"error": QUESTION_NOT_FOUND, "code": "question_gone"}
+QUESTION_GONE = {
+    "error": import_module("tai42_channel_web.routes.question_access").QUESTION_NOT_FOUND,
+    "code": "question_gone",
+}
 # Every page an ``external`` question's ``callback_url`` can name: the ask's own link, the
 # callback URL itself for an ask with no link, and a session's question-card page.
 EXTERNAL_PAGES = (

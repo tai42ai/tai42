@@ -286,7 +286,7 @@ async def test_two_runs_of_two_doors_that_waited_for_one_call_each_end_at_their_
     async def _run_tool(key: str, arguments: dict[str, Any], **named: Any) -> Any:
         return await _replay(arguments) if key == "resume_tool" else await run_tool(key, arguments, **named)
 
-    tools.run_tool = _run_tool  # type: ignore[method-assign]
+    tools.run_tool = _run_tool
     await seed_due(wired.store, wired.fake, "iid-1")
 
     with pytest.raises(ConnectionError, match="the second run is out of reach"):

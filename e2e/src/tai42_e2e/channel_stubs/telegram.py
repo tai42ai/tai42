@@ -186,29 +186,6 @@ class FakeTelegram:
             message["reply_to_message"] = {"message_id": reply_to_message_id}
         return self._inbound_update(secret=secret, chat_id=chat_id, message=message, update_id=update_id)
 
-    def build_inbound_document(
-        self,
-        *,
-        secret: str,
-        chat_id: str,
-        file_id: str,
-        mime_type: str,
-        file_name: str,
-        caption: str | None = None,
-        file_size: int | None = None,
-        update_id: int | None = None,
-    ) -> SignedInbound:
-        """A genuine inbound DOCUMENT update: the ``document`` member carries ``file_id``, the
-        vendor-declared ``mime_type``/``file_name`` and an optional ``file_size``, with an optional
-        ``caption``. A document ingests to the served-attachment ``DOCUMENT`` kind."""
-        document: dict[str, Any] = {"file_id": file_id, "mime_type": mime_type, "file_name": file_name}
-        if file_size is not None:
-            document["file_size"] = file_size
-        message: dict[str, Any] = {"from": {"id": int(chat_id)}, "document": document}
-        if caption is not None:
-            message["caption"] = caption
-        return self._inbound_update(secret=secret, chat_id=chat_id, message=message, update_id=update_id)
-
     def build_callback_query(
         self,
         *,

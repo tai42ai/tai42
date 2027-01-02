@@ -29,7 +29,7 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import BIND_DEADLINE
 from tai42_e2e.topology import StackConfig
 from tai42_e2e.variants import Variants
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._connector_reach_support import (
     PONG,

@@ -14,7 +14,7 @@ from typing import Annotated, Any, Final, cast
 
 from pydantic import Field
 
-SECRET_PLACEHOLDER = "[secret]"  # noqa: S105 constant identifier, not a secret value
+SECRET_PLACEHOLDER = "[secret]"  # noqa: S105 - the text shown where a secret was, never the secret
 
 SECRET_MARK: Final[Mapping[str, Any]] = {"format": "password", "writeOnly": True}
 """The JSON-schema keywords that mark a value a secret, those a pydantic ``SecretStr`` renders. None pins a type."""
@@ -92,7 +92,7 @@ def contains_secrets(obj: Any) -> bool:
     return False
 
 
-def _to_placeholder(secret: SecretValue) -> str:
+def _to_placeholder(_secret: SecretValue) -> str:
     return SECRET_PLACEHOLDER
 
 

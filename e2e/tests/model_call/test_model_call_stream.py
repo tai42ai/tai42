@@ -21,7 +21,7 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_setup import person
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._model_call_support import (
     CALL_TIMEOUT,
@@ -31,6 +31,7 @@ from ._model_call_support import (
     called,
     ended_row,
     left_at,
+    never_asked_again,
     new_ended_row,
     seen_runs,
     streamed,
@@ -145,8 +146,7 @@ async def test_a_client_that_leaves_the_stream_inside_a_tool_call_ends_the_run(
 
     row = await new_ended_row(api, seen, "api:model-call")
     assert row["outcome"] == "aborted", row
-    await asyncio.sleep(6)  # noqa: TID251 — past the tool's own sleep, where a run left going would ask again
-    assert len(llm_stub.requests) == 1
+    await never_asked_again(llm_stub)
 
 
 async def test_a_client_that_leaves_once_the_run_has_paused_leaves_it_parked_and_answerable(

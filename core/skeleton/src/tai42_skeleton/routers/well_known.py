@@ -105,7 +105,7 @@ async def protected_resource_metadata(request: Request) -> JSONResponse:
     enveloped=False,
     authed=False,
 )
-async def authorization_server_metadata(request: Request) -> JSONResponse:
+async def authorization_server_metadata(request: Request) -> JSONResponse:  # noqa: ARG001 - the server hands every route handler its request
     """Answer the metadata of the authorization server the deployment itself runs, or 404."""
     own_server = own_authorization_server()
     if own_server is None:

@@ -489,8 +489,7 @@ class ChannelConversationRoute(ChannelConversationRouteCreate, OwnedRecord):
 
     ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
 
-    # Narrowing the field is sound: the model is frozen, which the type checker does not read.
-    our_identity: Annotated[str, Field(pattern=NON_BLANK_PATTERN)]  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues]
+    our_identity: Annotated[str, Field(pattern=NON_BLANK_PATTERN)]  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues] - a stored row always names it, and the model is frozen, so the narrower field is sound
     callback_secret: None = None
     runs_as_fingerprint: str | None = Field(
         default=None,

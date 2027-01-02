@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, ConditionMixin, TemplatedText, expression_annotation
+from tai42_contract.utc_instant import utc_instant
 
 UNIVERSAL_SCOPE: Final = "*"
 """The resource wildcard: a scope set holding it covers every resource id."""
@@ -143,9 +144,7 @@ class Principal(BaseModel):
     def _ensure_tz_aware(cls, value: datetime) -> datetime:
         # A naive created_at compared against an aware now() raises TypeError at
         # use time; reject it here and normalize to UTC.
-        if value.tzinfo is None:
-            raise ValueError("created_at must be timezone-aware (UTC)")
-        return value.astimezone(UTC)
+        return utc_instant(value, "created_at")
 
 
 class ListedPrincipal(Principal):

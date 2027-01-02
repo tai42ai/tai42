@@ -27,8 +27,8 @@ from __future__ import annotations
 # would drop a group that is gaining a live question — invariant (b). The
 # phantom self-heal of a genuinely dead group still fires, driven by any UNRELATED
 # ``add``.
-#   KEYS[1] = pending_deadline_key,  KEYS[2] = pending_key  # noqa: ERA001 (Lua param docs)
-#   ARGV[1] = now_ms (purge cutoff),  ARGV[2] = group to skip (the current add's group)
+#   KEYS: [1] pending_deadline_key, [2] pending_key
+#   ARGV: [1] now_ms (purge cutoff), [2] group to skip (the current add's group)
 _PENDING_PURGE_LUA = """
 -- interactions:pending-deadline-purge
 local current = ARGV[2]
@@ -50,9 +50,9 @@ return purged
 # member — ONLY while the live count is below ``limit``. ZCARD and the ZADD run in
 # one server round trip, so a concurrent burst can never overshoot the cap the way
 # a separate count-then-add pair can (the check-then-act gap between two commands).
-#   KEYS[1] = open_key  # noqa: ERA001 (Lua param docs)
-#   ARGV[1] = now_ms (stale-member cutoff),  ARGV[2] = limit,
-#   ARGV[3] = timeout_at_ms (member score),  ARGV[4] = interaction_id (member)
+#   KEYS: [1] open_key
+#   ARGV: [1] now_ms (stale-member cutoff), [2] limit,
+#   [3] timeout_at_ms (member score), [4] interaction_id (member)
 _OPEN_RESERVE_LUA = """
 -- interactions:open-slot-reserve
 redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, ARGV[1])
@@ -74,8 +74,8 @@ return 1
 # never shrinks it. Like the phantom purge, it constructs the per-member ``media:{id}``
 # keys from members read at runtime — a single-node access (undeclared for Cluster),
 # consistent with this store's single-node assumption.
-#   KEYS[1] = media_index_key  # noqa: ERA001 (Lua param docs)
-#   ARGV[1] = ttl seconds,  ARGV[2] = media_key prefix,  ARGV[3..] = the add's new ids
+#   KEYS: [1] media_index_key
+#   ARGV: [1] ttl seconds, [2] media_key prefix, [3..] the add's new ids
 _MEDIA_SET_OR_EXTEND_LUA = """
 -- interactions:media-set-or-extend
 local ttl = tonumber(ARGV[1])
@@ -118,9 +118,9 @@ return #members
 # abandoned, loudly (no further redelivery will ever fire it).
 # With ARGV[5] = 'deadline', a claim before the record's ``deadline_ms`` never schedules its next
 # attempt past it, so a record whose deadline is its bound gets an attempt at that bound.
-#   KEYS[1] = continuation_due_index_key,  KEYS[2] = continuation_due_record_key  # noqa: ERA001 (Lua param docs)
-#   ARGV[1] = interaction_id (member),  ARGV[2] = now_ms (due cutoff),
-#   ARGV[3] = backoff_base_ms,  ARGV[4] = backoff_cap_ms,  ARGV[5] = '' or 'deadline'  # noqa: ERA001 (Lua param docs)
+#   KEYS: [1] continuation_due_index_key, [2] continuation_due_record_key
+#   ARGV: [1] interaction_id (member), [2] now_ms (due cutoff), [3] backoff_base_ms,
+#   [4] backoff_cap_ms, [5] '' or 'deadline'
 _CONTINUATION_RETRY_CLAIM_LUA = """
 -- interactions:continuation-retry-claim
 local score = redis.call('ZSCORE', KEYS[1], ARGV[1])
@@ -147,8 +147,8 @@ return redis.call('HGETALL', KEYS[2])
 # deletes the record and drops the park from its due index and from that run's park index, so the
 # run-index member leaves only with the record it was read off. The run-index key is built from the
 # value read at runtime — a single-node access (undeclared for Cluster), as the media script's.
-#   KEYS[1] = the owed record's key,  KEYS[2] = its due index
-#   ARGV[1] = interaction_id (member),  ARGV[2] = run-parks key prefix
+#   KEYS: [1] the owed record's key, [2] its due index
+#   ARGV: [1] interaction_id (member), [2] run-parks key prefix
 _PARK_DUE_CLEAR_LUA = """
 -- interactions:park-due-clear
 local run_delivery_id = redis.call('HGET', KEYS[1], 'run_delivery_id')

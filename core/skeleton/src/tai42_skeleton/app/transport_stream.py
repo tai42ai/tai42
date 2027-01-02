@@ -23,7 +23,7 @@ from __future__ import annotations
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 from fastmcp.server.http import StreamableHTTPASGIApp
 from fastmcp.server.middleware import Middleware as McpMiddleware
@@ -128,6 +128,7 @@ class SessionCallAdmissionMiddleware(McpMiddleware):
     its next message, so the session's end cannot overtake it and it is neither admitted nor bound.
     """
 
+    @override
     async def on_request(self, context: MiddlewareContext[Any], call_next: CallNext[Any, Any]) -> Any:
         """Admit the call (when it runs on a long-lived stream), then run it as the caller that sent it."""
         if context.method == "initialize":
@@ -212,7 +213,7 @@ def transport_session_ender(app: object) -> Callable[[], Awaitable[None]] | None
 def _lift_body_cap(capped: object) -> None:
     """Make the SDK's body cap ``capped`` pass every body; raises when it is not the SDK's cap."""
     if not isinstance(capped, RequestBodyLimitMiddleware):
-        raise RuntimeError(  # noqa: TRY004 the library's layout is not the pinned one, no caller's argument
+        raise RuntimeError(  # noqa: TRY004 - the library's private layout is not the pinned one, no fault of an argument
             f"the MCP SDK transport holds no RequestBodyLimitMiddleware as its body cap, but {capped!r}"
         )
     capped.max_body_size = sys.maxsize

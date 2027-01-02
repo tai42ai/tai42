@@ -18,16 +18,17 @@ import click
 import pytest
 from redis import Redis
 from tai42_kit.clients.impl.redis import _LoggedSyncRetry
+from tai42_kit.settings import reset_all_settings
 
 from tai42_backend_rq import backend as backend_module
 from tai42_backend_rq import beat
 from tai42_backend_rq.backend import RqBeatRuntime
 from tai42_backend_rq.queue import TaskBudgetQueue
-from tai42_backend_rq.settings import rq_settings
 
 
 class _FakeScheduler:
     instances: ClassVar[list[_FakeScheduler]] = []
+    levels: ClassVar[list[str]] = []
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
@@ -47,11 +48,11 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> Iterator[type[_FakeScheduler]]
     monkeypatch.setattr(beat, "HostedScheduler", _FakeScheduler)
     levels: list[str] = []
     monkeypatch.setattr(backend_module, "setup_loghandlers", levels.append)
-    _FakeScheduler.levels = levels  # type: ignore[attr-defined]
+    _FakeScheduler.levels = levels
     monkeypatch.setattr(sys, "path", list(sys.path))
-    rq_settings.cache_clear()
+    reset_all_settings()
     yield _FakeScheduler
-    rq_settings.cache_clear()
+    reset_all_settings()
 
 
 def _no_report(*, next_within: float) -> None:
@@ -102,7 +103,7 @@ def test_the_scheduler_runs_on_a_connection_with_the_kit_sync_retry(scheduler, m
     assert instance.kwargs["queue_class"] is TaskBudgetQueue
     assert instance.kwargs["job_class"] is None
     assert instance.ran == {"burst": False}
-    assert scheduler.levels == ["INFO"]  # type: ignore[attr-defined]
+    assert scheduler.levels == ["INFO"]
 
 
 def test_with_no_options_the_beat_looks_once_a_second_on_the_default_address(scheduler) -> None:
@@ -145,7 +146,7 @@ def test_burst_reaches_the_run(scheduler) -> None:
 def test_the_log_level_follows_the_vendor_flags(scheduler, flag: str, level: str) -> None:
     _run_beat([flag])
 
-    assert scheduler.levels == [level]  # type: ignore[attr-defined]
+    assert scheduler.levels == [level]
 
 
 def test_the_job_class_is_handed_through(scheduler) -> None:

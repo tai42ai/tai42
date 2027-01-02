@@ -107,7 +107,6 @@ def test_key_helpers():
     settings = RqSettings()
     assert settings.rq_scheduler_zset == "rq:scheduler:scheduled_jobs"
     assert settings.rq_job_key("j1") == "rq:job:j1"
-    assert settings.rq_job_dependencies("j1") == "rq:job::j1:dependencies"
     assert settings.rq_worker_key("w1") == "rq:worker:w1"
     assert settings.rq_workers_key == "rq:workers"
     assert settings.rq_queues_key == "rq:queues"

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import cached_property
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, override
 
 from jsonschema import ValidationError
 from jsonschema.protocols import Validator
@@ -191,7 +191,12 @@ class FormValues(FormShapes):
             shapes = [shape.nodes for shape in self.reading(value, schemas, []).shapes]
         return {title for title in map(_first_title, shapes) if title is not None}
 
-    def judged(self, value: Any, member: Any, taken: frozenset[int]) -> Any:
+    def judged(
+        self,
+        value: Any,
+        member: Any,  # noqa: ARG002 - a reader of values judges a choice's member on the value as that member reads it
+        taken: frozenset[int],  # noqa: ARG002 - a reader of values needs the choices already taken to end its reading
+    ) -> Any:
         """The ``value`` as a ``member`` of a choice of shapes is judged on."""
         return value
 
@@ -249,10 +254,10 @@ def _joint(value: Any, read: list[Any]) -> Any:
 class ReadValues(FormValues):
     """Reads the values of a form at any depth, each by the shape it has once it is read."""
 
-    def __init__(self, root: dict[str, Any], says: Callable[[dict[str, Any]], bool]) -> None:
-        """Hold the form's ``root`` schema and what tells one shape from another."""
-        super().__init__(root, says)
-        self._read: dict[tuple[Any, ...], Any] = {}
+    @cached_property
+    def _read(self) -> dict[tuple[Any, ...], Any]:
+        # Every value read, with the value it was read from: an id names a value while it is held.
+        return {}
 
     def value(self, value: Any, schemas: list[Any], taken: frozenset[int] = frozenset()) -> Any:
         """A ``value`` the ``schemas`` describe as it is read; where its shapes leave that open, it stays."""
@@ -265,6 +270,7 @@ class ReadValues(FormValues):
             self._read[key] = value, self._read_as(value, self.reading(value, schemas, [], taken))
         return self._read[key][1]
 
+    @override
     def judged(self, value: Any, member: Any, taken: frozenset[int]) -> Any:
         """The ``value`` as the shape ``member`` reads it."""
         return self.value(value, [member], taken)
@@ -285,10 +291,18 @@ class ReadValues(FormValues):
             return [self.value(item, self.within(nodes, place)) for place, item in enumerate(value)]
         return self.text(value, nodes)
 
-    def left_out(self, values: Mapping[str, Any], nodes: list[dict[str, Any]]) -> set[str]:
+    def left_out(
+        self,
+        values: Mapping[str, Any],  # noqa: ARG002 - an override finds the group's unread names in its values
+        nodes: list[dict[str, Any]],  # noqa: ARG002 - an override finds the group's unread names by these schemas
+    ) -> set[str]:
         """The names of a group's ``values``, described by ``nodes``, that are not read."""
         return set()
 
-    def text(self, value: str, nodes: list[dict[str, Any]]) -> str:
+    def text(
+        self,
+        value: str,
+        nodes: list[dict[str, Any]],  # noqa: ARG002 - an override reads a text by the format its schemas state
+    ) -> str:
         """The text ``value``, described by ``nodes``, as it is read."""
         return value

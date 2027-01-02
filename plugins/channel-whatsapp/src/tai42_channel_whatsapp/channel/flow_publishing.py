@@ -16,7 +16,14 @@ from typing import Any
 from tai42_contract.channels import ChannelDeliveryError
 
 from tai42_channel_whatsapp.connection import SendingNumber
-from tai42_channel_whatsapp.flow_assets import FlowSummary, create_flow, delete_flow, list_flows, publish_flow
+from tai42_channel_whatsapp.flow_assets import (
+    FlowCreateResult,
+    FlowSummary,
+    create_flow,
+    delete_flow,
+    list_flows,
+    publish_flow,
+)
 from tai42_channel_whatsapp.published_flows import cache_flow_id, flow_resolve_lock, get_cached_flow_id
 from tai42_channel_whatsapp.settings import whatsapp_settings
 
@@ -92,6 +99,14 @@ def _flow_ids(flows: list[FlowSummary]) -> str:
     return ", ".join(flow.flow_id for flow in flows)
 
 
+def _refuse_invalid_draft(draft: FlowCreateResult) -> None:
+    if draft.validation_errors:
+        raise ChannelDeliveryError(
+            "WhatsApp created the flow draft with validation errors and it can never publish: "
+            + json.dumps(draft.validation_errors, sort_keys=True, separators=(",", ":"))[:1000]
+        )
+
+
 async def resolve_flow_id(
     number: SendingNumber, schema_hash: str, flow_json: dict[str, Any], endpoint_uri: str | None = None
 ) -> str:
@@ -132,13 +147,8 @@ async def resolve_flow_id(
             return found
         result = await create_flow(number, name=name, flow_json=flow_json, endpoint_uri=endpoint_uri)
         try:
-            if result.validation_errors:
-                # The refusal rides the SAME except that deletes an orphaned draft, so the
-                # invalid draft is cleaned up by the one lifecycle writer — hence raising here.
-                raise ChannelDeliveryError(  # noqa: TRY301
-                    "WhatsApp created the flow draft with validation errors and it can never publish: "
-                    + json.dumps(result.validation_errors, sort_keys=True, separators=(",", ":"))[:1000]
-                )
+            # Inside the try, so a refused draft is deleted like any other orphan.
+            _refuse_invalid_draft(result)
             await publish_flow(number, result.flow_id)
             await cache_flow_id(waba_id, identity, result.flow_id)
         except Exception:

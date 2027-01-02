@@ -93,7 +93,7 @@ def _manager(
 ) -> tuple[ResourceManager, _InMemoryStorage]:
     registry = StorageRegistry()
     store = _InMemoryStorage(items)
-    registry.register_storage(lambda: store)  # type: ignore[arg-type]
+    registry._provider = store
 
     async def stored_ids_starting_with(prefixes: Collection[str]) -> list[str]:
         return sorted(path for path in store.items if path.startswith(tuple(prefixes)))

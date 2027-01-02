@@ -21,12 +21,9 @@ class InstalledMetadataError(click.ClickException):
 
 
 def _distribution_name(dist: Distribution) -> str:
-    """``dist``'s ``Name`` header, which the core-metadata standard requires.
+    """The name ``dist`` is installed under.
 
-    Read with ``.get``: an absent header through ``[]`` or ``Distribution.name`` takes the
-    deprecated implicit-``None`` path. A distribution recording no ``Name`` (no metadata
-    file, or one without the header) raises :class:`InstalledMetadataError` naming where its
-    metadata lives.
+    Raises :class:`InstalledMetadataError` naming where the metadata lives when it records none.
     """
     name = dist.metadata.get("Name")
     if not name:

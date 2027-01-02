@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_key_text
 
 from tai42_skeleton.access_control.management import provider_capabilities
 from tai42_skeleton.access_control.settings import (
@@ -169,15 +170,14 @@ async def resolve_setup_token() -> str:
         return setup.token.get_secret_value()
     settings = access_control_settings()
     async with client_ctx(RedisClient, settings.redis) as r:
-        stored = await awaited(r.get(settings.setup_token_key))
+        stored = await redis_key_text(r, settings.setup_token_key)
     if not stored:
         raise SetupTokenAbsentError(
             "there is no setup token: TAI_SETUP_TOKEN is not set and the access-control Redis holds no generated one "
             "(it may have been flushed). Set TAI_SETUP_TOKEN and give that value, or restart the deployment, which "
             "generates a token and logs it"
         )
-    # decode_responses yields a str; decode defensively against redis-py's ResponseT.
-    return stored.decode() if isinstance(stored, bytes) else stored
+    return stored
 
 
 async def verify_setup_token(presented: str) -> bool:
@@ -215,9 +215,7 @@ async def setup_lock() -> AsyncIterator[None]:
             yield
         finally:
             try:
-                stored = await awaited(r.get(settings.setup_lock_key))
-                held = stored.decode() if isinstance(stored, bytes) else stored
-                if held == owner:
+                if await redis_key_text(r, settings.setup_lock_key) == owner:
                     await awaited(r.delete(settings.setup_lock_key))
             except Exception:
                 # The lock ends at its TTL, so what the block did stands without the release.

@@ -1,11 +1,8 @@
 """Shared plumbing for the provider and both route modules.
 
-Two concerns: resolving the CURRENT epoch's injected provider services (``.admin``)
-from the live provider instance the epoch recorded — no module holder, so a failed
-epoch build never leaks; and minting sessions and invites, the password-length rule and
-email normalization. Session tokens carry the kit's shared session-token identity
-(:mod:`tai42_kit.accounts.sessions`); invite tokens carry their own prefix. Both are
-stored only as SHA-256.
+The stores, minting sessions and invites, the password-length rule and email normalization.
+Session tokens carry the kit's shared session-token identity (:mod:`tai42_kit.accounts.sessions`);
+invite tokens carry their own prefix. Both are stored only as SHA-256.
 """
 
 from __future__ import annotations
@@ -14,7 +11,6 @@ import logging
 import math
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, cast
 
 from tai42_kit.accounts.sessions import new_session_token, session_token_hash
 from tai42_kit.db import component_store_settings
@@ -26,41 +22,12 @@ from tai42_accounts_postgres.stores import InvitesStore, SessionsStore, UsersSto
 
 __all__ = ["new_user_id"]
 
-if TYPE_CHECKING:
-    from tai42_contract.accounts import AccountsProviderSettings
-
-    from tai42_accounts_postgres.provider import PostgresAccountsProvider
-
 logger = logging.getLogger(__name__)
 
-INVITE_TOKEN_PREFIX = "tai-inv-"  # noqa: S105 constant identifier, not a secret value
+INVITE_TOKEN_PREFIX = "tai-inv-"  # noqa: S105 - what every invite token starts with, no token
 
 # Minimum password length (no composition rules — NIST 800-63B stance).
 PASSWORD_MIN_LENGTH = 10
-
-
-# -- live provider resolution (per epoch, no module holder) ---------------------
-# The injected services (``.admin``) live on the epoch's provider INSTANCE. Route
-# handlers and the record helpers resolve the CURRENT epoch's instance through the
-# app's accounts facet, so a failed epoch build's provider is discarded with its core
-# and never leaks into the live epoch.
-
-
-def provider_settings() -> AccountsProviderSettings:
-    """The injected settings of the CURRENT epoch's provider instance.
-
-    Raises when no provider is active (the accounts kind is disabled / not
-    configured).
-    """
-    from tai42_contract.app import tai42_app
-
-    provider = tai42_app.accounts.active_provider("accounts-postgres")
-    if provider is None:
-        raise RuntimeError(
-            "tai42-accounts-postgres has no active provider: access control is disabled or "
-            "'accounts-postgres' is absent from ACCESS_CONTROL_AUTH_PROVIDERS."
-        )
-    return cast("PostgresAccountsProvider", provider).settings
 
 
 # -- store accessors (tests swap these for in-memory fakes) ---------------------

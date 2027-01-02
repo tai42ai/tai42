@@ -26,19 +26,19 @@ class _FakeJob:
     async def status(self) -> JobStatus:
         return JobStatus.deferred
 
-    async def abort(self, *, timeout: float | None = None, poll_delay: float = 0.5) -> bool:
+    async def abort(self, *, timeout: float | None = None) -> bool:
         return True
 
 
 class _FailingAbortJob(_FakeJob):
-    async def abort(self, *, timeout: float | None = None, poll_delay: float = 0.5) -> bool:
+    async def abort(self, *, timeout: float | None = None) -> bool:
         raise RuntimeError("abort failed")
 
 
 class _PendingAbortJob(_FakeJob):
     """An abort whose confirmation is still pending (no live worker yet)."""
 
-    async def abort(self, *, timeout: float | None = None, poll_delay: float = 0.5) -> bool:
+    async def abort(self, *, timeout: float | None = None) -> bool:
         raise TimeoutError
 
 

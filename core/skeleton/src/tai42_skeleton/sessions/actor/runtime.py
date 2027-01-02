@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, override
 
 from pydantic import SecretStr
 from tai42_contract.agent_kinds import (
@@ -121,22 +121,26 @@ class HolderActs(Protocol):
         ...
 
 
-class _RefusingBridge:
+class _RefusingBridge(ToolBridge):
     """The bridge of an act that names nothing it may act as: every member refuses with ``message``."""
 
     def __init__(self, message: str) -> None:
         """Bind the bridge to the refusal every member raises."""
         self._message = message
 
+    @override
     async def call(self, call_id: str, tool: str, arguments: Mapping[str, Any]) -> BridgeCallResult:
         raise RuntimeRefused(self._message)
 
+    @override
     async def list(self) -> Sequence[BridgeTool]:
         raise RuntimeRefused(self._message)
 
+    @override
     async def describe(self, name: str) -> BridgeToolDefinition:
         raise RuntimeRefused(self._message)
 
+    @override
     async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
         raise RuntimeRefused(self._message)
 

@@ -22,10 +22,11 @@ from typing import Any
 
 import pytest
 
-from tai42_e2e import child_env, wait_for_async
+from tai42_e2e import child_env
 from tai42_e2e.manifests import build_recycle_stack
+from tai42_e2e.recycle_rolls import assert_roll_restarted_fleet
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.worker_lives import census_lives
+from tai42_e2e.worker_lives import census_lives, generations_of
 
 pytestmark = pytest.mark.needs(
     "kind:backend",
@@ -53,11 +54,6 @@ def _awaiting(report: dict[str, Any]) -> dict[str, list[str]]:
     return rows
 
 
-def _deferred_to_own_join(name: str) -> str:
-    """The roll row detail of a target that answered its exit is deferred to its own boot join."""
-    return f"its exit is deferred to its own in-flight change: the deployment keys of {name}"
-
-
 async def _reload(stack: TaiStack) -> dict[str, Any]:
     return await stack.api().post("/api/fleet/reload-config", json={"targets": None}, timeout=200.0)
 
@@ -78,41 +74,12 @@ async def test_a_reload_after_a_hand_edit_restarts_every_worker_reporting_the_re
     awaiting = _awaiting(report)
     assert set(awaiting) == set(before), f"a census worker was absent from the reload: {awaiting} vs {before}"
     assert all(keys == [_RECYCLE_VAR] for keys in awaiting.values()), awaiting
-    roll = report["recycle"]
-    assert roll is not None, report
-    assert roll["recycle_stopped"] is None, f"the recycle roll stopped: {roll}"
-    assert all(row["keys"] == [_RECYCLE_VAR] for row in roll["recycle"]), roll
-    backend_rows = [row for row in roll["recycle"] if row["kind"] == "backend"]
-    assert backend_rows, roll
-    for row in backend_rows:
-        # A backend still running its boot join when the roll reaches it holds its exit for that
-        # join: it answers the recycle op deferred, and leaves once its join ended.
-        if row["status"] == "self-deferred":
-            assert row["detail"].endswith(_deferred_to_own_join(row["name"])), row
-        else:
-            assert row["status"] == "recycled", row
-        assert row["generation_before"] == before[row["name"]][1], (row, before)
-    # A recycled worker's new life joins and restarts every sibling still reporting the key, so
-    # the roll may reach a backend the join already restarted: asked once ready, that new life
-    # confirms the edited value and is left running, named under ``skipped`` and ``fresh``.
-    fresh = {life["name"]: life["generation"] for life in roll["fresh"]}
-    for name in roll["skipped"]:
-        assert before[name][0] == "backend", (name, roll)
-        assert fresh.get(name, 0) > before[name][1], (name, roll, before)
-    assert {row["name"] for row in backend_rows} | set(roll["skipped"]) == {
-        name for name, (kind, _generation) in before.items() if kind == "backend"
-    }, (roll, before)
-    writer = [row for row in roll["recycle"] if row["status"] == "self-deferred" and row["kind"] == "serve"]
-    assert len(writer) == 1, roll
+    backends, serves = generations_of(before, "backend"), generations_of(before, "serve")
+    assert_roll_restarted_fleet(report["recycle"], _RECYCLE_VAR, backends, serves)
     assert report["awaiting_respawn"] == [], report
 
-    stack.wait_generation_bump("serve", {name: gen for name, (kind, gen) in before.items() if kind == "serve"})
-
-    async def everyone_respawned() -> bool:
-        now = census_lives(stack)
-        return all(name in now and now[name][1] > generation for name, (_kind, generation) in before.items())
-
-    await wait_for_async(everyone_respawned, deadline=150.0, message="a worker never respawned after the roll")
+    stack.wait_generation_bump("serve", serves)
+    stack.wait_generation_bump("backend", backends, deadline=150.0)
 
     # Each worker restarted exactly once, by the roll or by a restarted worker's join.
     respawned = census_lives(stack)

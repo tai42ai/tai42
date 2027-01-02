@@ -119,7 +119,7 @@ def _mount(registry: RouteRegistry, door: str) -> None:
 def test_a_mount_with_no_door_fails_at_registration() -> None:
     registry = RouteRegistry()
     with pytest.raises(TypeError, match="door"):
-        registry.record_mounted(  # pyright: ignore[reportCallIssue]
+        registry.record_mounted(  # pyright: ignore[reportCallIssue] - the refusal of a mount naming no door is what is tested
             path="/door-probe/mcp", methods=["GET"], name="probe-mount", summary="s", ahead_of_handlers=True
         )
 

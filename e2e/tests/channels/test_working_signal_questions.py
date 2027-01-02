@@ -31,9 +31,9 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.probe_records import decoded_records, wait_decoded_records
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_absent_async, wait_for_async
 from tai42_e2e.webchat import WebChatClient
 from tai42_e2e_fixtures.stub_addressing import STUB_DEFAULT_IDENTITY
+from tai42_e2e_waiting import wait_absent_async, wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:identity",

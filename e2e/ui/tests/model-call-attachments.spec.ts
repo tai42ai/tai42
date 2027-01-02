@@ -9,7 +9,9 @@
  * `{url}` and `{file}` after the uploaded id. An `ftp://` link is refused with its line, the run
  * buttons disabled while it shows. Both run buttons are disabled while an upload is in flight.
  */
-import { expect, test, type Page } from '@playwright/test';
+import assert from 'node:assert/strict';
+
+import { expect, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
 import { apiHeaders, LLM_PORT, seedCredential, uniq } from './helpers';
@@ -32,18 +34,24 @@ test.describe('', { tag: needs('helper:llm', 'mutable') }, () => {
   async function scriptModel(page: Page, answer: string): Promise<void> {
     const reset = await page.request.post(`${LLM}/_reset`);
     expect(reset.status()).toBe(200);
-    const scripted = await page.request.post(`${LLM}/_script`, { data: { turns: [{ content: answer }] } });
+    const scripted = await page.request.post(`${LLM}/_script`, {
+      data: { turns: [{ content: answer }] },
+    });
     expect(scripted.status()).toBe(200);
   }
 
   async function lastUserImages(page: Page): Promise<string[]> {
-    const recorded = (await (await page.request.get(`${LLM}/_requests`)).json()) as { requests: ChatRequest[] };
+    const recorded = (await (await page.request.get(`${LLM}/_requests`)).json()) as {
+      requests: ChatRequest[];
+    };
     const last = recorded.requests.at(-1);
-    expect(last).toBeDefined();
-    const users = (last as ChatRequest).messages.filter((message) => message.role === 'user');
+    assert(last, 'the model received a request');
+    const users = last.messages.filter((message) => message.role === 'user');
     const content = users.at(-1)?.content;
     if (!Array.isArray(content)) return [];
-    return content.flatMap((part) => (part.type === 'image_url' && part.image_url ? [part.image_url.url] : []));
+    return content.flatMap((part) =>
+      part.type === 'image_url' && part.image_url ? [part.image_url.url] : [],
+    );
   }
 
   async function attach(page: Page, name: string, mimeType: string, buffer: Buffer): Promise<void> {
@@ -85,14 +93,21 @@ test.describe('', { tag: needs('helper:llm', 'mutable') }, () => {
     await page.getByRole('button', { name: 'Run', exact: true }).click();
 
     await expect(page.getByText(answer)).toBeVisible();
-    expect(await lastUserImages(page)).toEqual([`data:image/png;base64,${PIXEL.toString('base64')}`]);
+    expect(await lastUserImages(page)).toEqual([
+      `data:image/png;base64,${PIXEL.toString('base64')}`,
+    ]);
   });
 
   test('a refused type shows its chip failed and the run buttons disabled', async ({ page }) => {
     await seedCredential(page);
     await page.goto('/tools?tool=model_call');
 
-    await attach(page, 'blob.bin', 'application/x-e2e-blob', Buffer.from(Array.from({ length: 63 }, (_, i) => i + 1)));
+    await attach(
+      page,
+      'blob.bin',
+      'application/x-e2e-blob',
+      Buffer.from(Array.from({ length: 63 }, (_, i) => i + 1)),
+    );
 
     await expect(chip(page, 'blob.bin').getByRole('alert')).toHaveText(
       'application/x-e2e-blob is not an accepted media type',

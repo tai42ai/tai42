@@ -71,6 +71,21 @@ PresetOutputMap = Annotated[
 Every surface that stores, edits, validates or reads back a preset's output map declares its field
 (or flat parameter) with this type, so each generated schema carries the same expression annotation."""
 
+_FixedKwargs = Annotated[
+    dict[str, Any],
+    Field(
+        description=(
+            "Baked kwargs, each a hidden fixed constant on the bound tool. A scalar-string "
+            "value written `!ENV ${VAR}` (or `!ENV ${VAR:default}`) is a SECRET REFERENCE: "
+            "the server resolves it from that environment variable server-side at bind and "
+            "bakes the resolved value, while the stored body, its versions and any export "
+            "keep only the reference — never the credential. A `:default` is baked and "
+            "stored in the clear, so a credential must never be written as a default."
+        )
+    ),
+]
+"""A preset's ``fixed_kwargs``, described the same in the stored body and in the author's seed."""
+
 
 class PresetBody(BaseModel):
     """The persisted body of a versioned preset.
@@ -127,17 +142,7 @@ class PresetBody(BaseModel):
 
     base_tool: str
     description: str
-    fixed_kwargs: dict[str, Any] = Field(
-        default_factory=dict,
-        description=(
-            "Baked kwargs, each a hidden fixed constant on the bound tool. A scalar-string "
-            "value written `!ENV ${VAR}` (or `!ENV ${VAR:default}`) is a SECRET REFERENCE: "
-            "the server resolves it from that environment variable server-side at bind and "
-            "bakes the resolved value, while the stored body, its versions and any export "
-            "keep only the reference — never the credential. A `:default` is baked and "
-            "stored in the clear, so a credential must never be written as a default."
-        ),
-    )
+    fixed_kwargs: _FixedKwargs = Field(default_factory=dict)
     extensions: list[ExtensionCombo] = Field(default_factory=list[ExtensionCombo])
     output_schema: TemplatedText | dict[str, Any] | None = None
     input_schema: TemplatedText | dict[str, Any] | None = None
@@ -180,6 +185,7 @@ class PresetSeedToolMeta(BaseModel):
     folder_path: str | None = None
 
 
+# jscpd:ignore-start — the schema document describes the seed and the stored body each whole
 class PresetSeed(BaseModel):
     """A declared default preset a plugin ships for import-time seeding.
 
@@ -195,20 +201,12 @@ class PresetSeed(BaseModel):
     and the store keeps only the reference — never the resolved value.
     """
 
+    # jscpd:ignore-end — the description ends here
+
     name: str
     description: str
     base_tool: str
-    fixed_kwargs: dict[str, Any] = Field(
-        default_factory=dict,
-        description=(
-            "Baked kwargs, each a hidden fixed constant on the bound tool. A scalar-string "
-            "value written `!ENV ${VAR}` (or `!ENV ${VAR:default}`) is a SECRET REFERENCE: "
-            "the server resolves it from that environment variable server-side at bind and "
-            "bakes the resolved value, while the stored body, its versions and any export "
-            "keep only the reference — never the credential. A `:default` is baked and "
-            "stored in the clear, so a credential must never be written as a default."
-        ),
-    )
+    fixed_kwargs: _FixedKwargs = Field(default_factory=dict)
     input_schema: TemplatedText | dict[str, Any] | None = None
     input_map: PresetInputMap = None
     output_map: PresetOutputMap = None

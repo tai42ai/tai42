@@ -5,13 +5,13 @@ package: tai42-e2e
 version: 0.0.0
 description: "The e2e suite's fake agent kinds, a scripted engine over the session runtime, fake channels and a fake tool."
 license: Apache-2.0
-contract: ">=46.0,<47"
+contract: '>=46.0,<47'
 categories: [dev]
 provides:
   - kind: agent-kind
     name: e2e-fake-kind
     module: tai42_e2e_kinds.fake_kind
-    description: "A scripted engine that answers each turn from its script."
+    description: 'A scripted engine that answers each turn from its script.'
     settings:
       - key: E2E_FAKE_KIND_KEY
         secret: true
@@ -30,52 +30,52 @@ provides:
       id: e2e_kind_signin
       ways:
         - id: form
-          label: "Sign in with a key"
+          label: 'Sign in with a key'
           credential:
             kind: form
             fields:
               - key: token
-                label: "Key"
+                label: 'Key'
                 target: env
                 secret: true
               - key: region
-                label: "Region"
+                label: 'Region'
                 target: env
                 required: false
               - key: base_url
-                label: "Gateway URL"
+                label: 'Gateway URL'
                 target: env
                 required: false
               - key: tier
-                label: "Tier"
+                label: 'Tier'
                 target: env
                 required: false
           hosts:
-            - "api.{region}.signin.e2e.test"
-            - "{base_url}"
+            - 'api.{region}.signin.e2e.test'
+            - '{base_url}'
             - field: tier
               hosts:
-                team: "team.signin.e2e.test"
-              otherwise: "solo.signin.e2e.test"
+                team: 'team.signin.e2e.test'
+              otherwise: 'solo.signin.e2e.test'
         - id: pair
-          label: "Sign in with a key pair"
+          label: 'Sign in with a key pair'
           credential:
             kind: form
             fields:
               - key: pair_key
-                label: "Pair key"
+                label: 'Pair key'
                 target: env
                 secret: true
         - id: signin
-          label: "Sign in"
+          label: 'Sign in'
           credential:
             kind: oauth
             oauth:
               endpoints:
-                authorize: "http://127.0.0.1:0/authorize"
-                token: "http://127.0.0.1:0/token"
-                revoke: "http://127.0.0.1:0/revoke"
-              issuer: "http://127.0.0.1:0"
+                authorize: 'http://127.0.0.1:0/authorize'
+                token: 'http://127.0.0.1:0/token'
+                revoke: 'http://127.0.0.1:0/revoke'
+              issuer: 'http://127.0.0.1:0'
   - kind: agent-kind
     name: e2e-hostless-kind
     module: tai42_e2e_kinds.declaring_kinds
@@ -95,19 +95,19 @@ provides:
   - kind: agent-kind
     name: e2e-zero-state-kind
     module: tai42_e2e_kinds.declaring_kinds
-    description: "A scripted engine declaring a state lifetime of zero."
+    description: 'A scripted engine declaring a state lifetime of zero.'
   - kind: agent-kind
     name: e2e-removing-kind
     module: tai42_e2e_kinds.declaring_kinds
-    description: "A scripted engine whose removal of a session raises at its first call."
+    description: 'A scripted engine whose removal of a session raises at its first call.'
   - kind: agent-kind
     name: e2e-once-removing-kind
     module: tai42_e2e_kinds.declaring_kinds
-    description: "A scripted engine whose removal of a session raises at every call after its first."
+    description: 'A scripted engine whose removal of a session raises at every call after its first.'
   - kind: agent-kind
     name: e2e-transient-kind
     module: tai42_e2e_kinds.transient_kind
-    description: "A scripted engine the deployment loads only while its setting is on."
+    description: 'A scripted engine the deployment loads only while its setting is on.'
   - kind: channel
     name: e2e-external-channel
     module: tai42_e2e_kinds.external_channel
@@ -129,7 +129,7 @@ provides:
             kind: form
             fields:
               - key: account
-                label: "Account"
+                label: 'Account'
                 target: env
     routes:
       base: e2e-external
@@ -140,7 +140,7 @@ provides:
   - kind: channel
     name: e2e-line-channel
     module: tai42_e2e_kinds.line_channel
-    description: "A fake channel whose accounts are lines, each connected by its key."
+    description: 'A fake channel whose accounts are lines, each connected by its key.'
     connector:
       id: e2e_line
       category: communication
@@ -150,15 +150,15 @@ provides:
         many: lines
       details_labels:
         - key: line_name
-          label: "Line name"
+          label: 'Line name'
       ways:
         - id: paste
-          label: "Enter the values yourself"
+          label: 'Enter the values yourself'
           credential:
             kind: form
             fields:
               - key: line_key
-                label: "Line key"
+                label: 'Line key'
                 target: env
                 secret: true
     routes:
@@ -185,17 +185,17 @@ provides:
             kind: external
             fields:
               - key: setup_pin
-                label: "Setup PIN"
+                label: 'Setup PIN'
                 target: env
                 secret: true
           page: /signup
         - id: paste
-          label: "Enter the values yourself"
+          label: 'Enter the values yourself'
           credential:
             kind: form
             fields:
               - key: account_key
-                label: "Account key"
+                label: 'Account key'
                 target: env
                 secret: true
     routes:
@@ -210,5 +210,5 @@ provides:
   - kind: tool
     name: e2e-line-account
     module: tai42_e2e_kinds.line_connection
-    description: "A fake tool that answers which line its call was given."
+    description: 'A fake tool that answers which line its call was given.'
     uses_connector: e2e_line

@@ -42,28 +42,32 @@ def test_principal_minimal_and_defaults():
 
 def test_principal_kind_is_a_closed_enum():
     with pytest.raises(ValidationError):
-        Principal(
-            user_id="usr-1",
-            kind="robot",  # pyright: ignore[reportArgumentType]
-            display_name="Alice",
-            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        Principal.model_validate(
+            {
+                "user_id": "usr-1",
+                "kind": "robot",
+                "display_name": "Alice",
+                "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+            }
         )
 
 
 def test_principal_forbids_unknown_keys():
     with pytest.raises(ValidationError):
-        Principal(
-            user_id="usr-1",
-            kind="service",
-            display_name="Batch runner",
-            created_at=datetime(2026, 1, 1, tzinfo=UTC),
-            nonsense=True,  # pyright: ignore[reportCallIssue]
+        Principal.model_validate(
+            {
+                "user_id": "usr-1",
+                "kind": "service",
+                "display_name": "Batch runner",
+                "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "nonsense": True,
+            }
         )
 
 
 def test_principal_created_at_is_required():
     with pytest.raises(ValidationError):
-        Principal(user_id="usr-1", kind="human", display_name="Alice")  # pyright: ignore[reportCallIssue]
+        Principal.model_validate({"user_id": "usr-1", "kind": "human", "display_name": "Alice"})
 
 
 def test_principal_rejects_naive_created_at():
@@ -90,7 +94,7 @@ def test_principal_normalizes_created_at_to_utc():
 
 def test_identity_record_requires_owner_user_id():
     with pytest.raises(ValidationError):
-        IdentityRecord(user_id="usr-1-key")  # pyright: ignore[reportCallIssue]
+        IdentityRecord.model_validate({"user_id": "usr-1-key"})
 
 
 def test_identity_record_carries_owner_and_extra_claims():

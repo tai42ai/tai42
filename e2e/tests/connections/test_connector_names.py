@@ -21,7 +21,7 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import out_of_reach
 from tai42_e2e.tool_calls import BIND_DEADLINE, call_as, refusal_text
 from tai42_e2e.tool_runs import run_refused
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._connector_reach_support import (
     PONG,

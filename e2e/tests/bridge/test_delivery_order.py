@@ -23,7 +23,7 @@ from tai42_e2e import wait_absent_async
 from tai42_e2e.channel_doors import WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_WHATSAPP_CLIENT, BRIDGE_WHATSAPP_PHONE_ID, BRIDGE_WHATSAPP_PHONE_ID_B
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import BridgeHarness, wait_channel_send_count
 

@@ -19,6 +19,7 @@ import logging
 import os
 import threading
 from collections.abc import Awaitable, Callable
+from importlib import import_module
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -26,9 +27,6 @@ import pytest
 from tai42_kit.fork_gate import fork_gate
 from tests._fakes.rebuild import empty_manifest, no_rebuild
 
-# ``bus_settings`` is imported for its registration side effect — the apply's recycle
-# classification reflects only IMPORTED settings classes, and TAI_BUS_* are recycle-class.
-import tai42_skeleton.app.bus_settings  # noqa: F401
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.admission import Admission
@@ -71,6 +69,10 @@ from .fake_pipeline import (
     MovedBus,
     _orchestrate_spy,
 )
+
+# ``bus_settings`` is imported for its registration side effect — the apply's recycle
+# classification reflects only IMPORTED settings classes, and TAI_BUS_* are recycle-class.
+import_module("tai42_skeleton.app.bus_settings")
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
@@ -466,8 +468,10 @@ async def test_an_applier_whose_swap_stated_no_drift_keeps_running_when_its_broa
 class _RaisingBus(FakeBus):
     """A fake bus whose reload broadcast raises: the error's report holds no worker row."""
 
-    async def publish(self, op: Any, targets: Any, local: Any, *, expected_at_start: Any = None) -> FleetResult:
-        await super().publish(op, targets, local, expected_at_start=expected_at_start)
+    async def publish(
+        self, op: Any, targets: Any, local: Any, *, expected_at_start: Any = None, sent: Any = None
+    ) -> FleetResult:
+        await super().publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)
         raise RuntimeError("ResponseError: WRONGTYPE")
 
 

@@ -9,9 +9,15 @@ from __future__ import annotations
 
 import asyncio
 from multiprocessing.connection import Connection
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tai42_contract.sessions import SessionOriginKind
 
 
-def first_fire_on_another_worker(agent: str, kind_name: str, record: str, name: str, key: str, out: Connection) -> None:
+def first_fire_on_another_worker(
+    agent: str, kind_name: str, record: SessionOriginKind, name: str, key: str, out: Connection
+) -> None:
     """Fire ``(record, name, key)``'s first fire at the template ``agent``; report the session's id, or the failure."""
     from tai42_contract.app import tai42_app
     from tai42_kit.loop_bound import release_loop_bound_resources
@@ -33,7 +39,7 @@ def first_fire_on_another_worker(agent: str, kind_name: str, record: str, name: 
             with execution_identity_scope(DEPLOYMENT_IDENTITY):
                 return await session_open.record_key_session_opened(
                     agent,
-                    RecordKeyClaim(kind=record, name=name, key=key),  # type: ignore[arg-type]
+                    RecordKeyClaim(kind=record, name=name, key=key),
                 )
         finally:
             await release_loop_bound_resources()
@@ -41,7 +47,7 @@ def first_fire_on_another_worker(agent: str, kind_name: str, record: str, name: 
     tai42_app.bind(build_app())
     kind = ScriptedKind(kind_name)
     register_agent_kind(kind, kind_item(kind_name))
-    session_open.hold_and_serve = held_by_the_parent  # type: ignore[assignment]
+    session_open.hold_and_serve = held_by_the_parent
     try:
         out.send(("opened", asyncio.run(fired())))
     except Exception as failure:

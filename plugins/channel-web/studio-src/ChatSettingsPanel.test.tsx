@@ -134,7 +134,7 @@ describe('ChatSettingsPanel — saving', () => {
 
   it('keeps the focus on "Save settings" while the save runs and after a refusal', async () => {
     const user = userEvent.setup();
-    let refuse = (_error: Error): void => {};
+    let refuse = (_error: Error): void => undefined;
     const replaceSettings = vi.fn(
       () =>
         new Promise((_resolve, reject) => {
@@ -145,7 +145,9 @@ describe('ChatSettingsPanel — saving', () => {
 
     const save = await screen.findByRole('button', { name: 'Save settings' });
     await user.click(save);
-    await waitFor(() => expect(save).toHaveTextContent('Saving…'));
+    await waitFor(() => {
+      expect(save).toHaveTextContent('Saving…');
+    });
     expect(save).toHaveFocus();
     expect(save).not.toBeDisabled();
     expect(save).toHaveAttribute('aria-disabled', 'true');

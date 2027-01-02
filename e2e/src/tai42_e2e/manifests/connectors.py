@@ -31,8 +31,8 @@ from tai42_e2e.manifests.tool_entries import (
     _builtin_entries,
     _probe_tools_entry,
 )
+from tai42_e2e.oauth_mcp_server import DEFAULT_SCOPE, WITHHELD_SCOPE
 from tai42_e2e.topology import StackConfig, StackResources, Topology
-from tai42_e2e_fixtures.oauth_mcp_server import DEFAULT_SCOPE, WITHHELD_SCOPE
 from tai42_e2e_kinds.names import (
     EXTERNAL_CHANNEL,
     EXTERNAL_CHANNEL_MODULE,

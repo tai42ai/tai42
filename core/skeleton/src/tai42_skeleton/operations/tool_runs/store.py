@@ -14,8 +14,8 @@ from .models import _RUNNING
 # while its stored ``status`` is still ``running``, making the read-decide-write
 # one atomic server-side step (a Python read-then-write across two awaits could
 # interleave with the other writer).
-#   KEYS[1] = run_key  # noqa: ERA001 (Lua param docs)
-#   ARGV[1] = record TTL (seconds); ARGV[2..] = HSET field/value pairs
+# Its one key is the run's record; its arguments are the record's lifetime in seconds, then
+# the fields written, each followed by its value.
 _TERMINAL_CAS_LUA = """
 -- tool_runs:terminal-cas
 if redis.call('HGET', KEYS[1], 'status') ~= 'running' then return 0 end

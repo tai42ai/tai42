@@ -19,7 +19,7 @@ import asyncio
 import logging
 import weakref
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -30,6 +30,7 @@ from tai42_kit.settings import unbind_respawn_class_env
 
 from tai42_skeleton.app.applied_env import clear_applied_env
 from tai42_skeleton.app.retired_generations import detach_retired_generations
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp
@@ -357,6 +358,42 @@ def current_epoch_or_none() -> Epoch | None:
     For a caller that runs outside a worker lifespan (an embedded read, a probe).
     """
     return _current
+
+
+def retire_with_current_epoch(task: asyncio.Task[None]) -> None:
+    """Register the periodic loop ``task`` with the live epoch, whose retire cancels it and awaits its end.
+
+    A no-op when no epoch is installed. ``task`` runs on the serving loop, the loop the retire runs on.
+    """
+    epoch = current_epoch_or_none()
+    if epoch is None:
+        return
+
+    async def _cancel() -> None:
+        if not task.done():
+            await cancel_and_wait(task)
+
+    epoch.register_periodic_loop(_cancel)
+
+
+def start_periodic_loop(
+    loop: Coroutine[Any, Any, None],
+    *,
+    name: str,
+    on_done: Callable[[asyncio.Task[None]], None],
+    replacing: asyncio.Task[None] | None = None,
+) -> asyncio.Task[None]:
+    """Start the periodic ``loop`` on the running loop, in place of ``replacing``, and retire it with the live epoch.
+
+    ``replacing`` is cancelled where it still runs, and not waited on. ``on_done`` is called with the
+    task at its end, a cancelled one's too.
+    """
+    if replacing is not None and not replacing.done():
+        replacing.cancel()
+    task = asyncio.create_task(loop, name=name)
+    task.add_done_callback(on_done)
+    retire_with_current_epoch(task)
+    return task
 
 
 def epoch_being_built() -> Epoch | None:

@@ -8,6 +8,7 @@ Needs the ``chain`` extra (jq, via ``tai42-kit[jq]``); the module fails loudly a
 import with an install hint when jq is absent, never a silent skip.
 """
 
+import importlib
 from typing import Any
 
 from tai42_contract.app import tai42_app
@@ -19,7 +20,7 @@ from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.render import render_templated_text
 
 try:
-    import jq  # noqa: F401
+    importlib.import_module("jq")
 except ImportError as exc:
     raise ImportError(
         "The 'chain' tool extension needs the jq library. Install it with: pip install 'tai42-toolbox[chain]'"

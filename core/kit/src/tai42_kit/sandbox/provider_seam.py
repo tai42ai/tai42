@@ -104,14 +104,14 @@ class ProviderPrimitives(ABC):
         """The cpu and memory caps a session of ``spec`` runs under: the spec's, unless the provider has defaults."""
         return spec.cpu, spec.memory_mb
 
-    async def _ready_for_disks(self, spec: SandboxSessionSpec) -> None:
+    async def _ready_for_disks(self, spec: SandboxSessionSpec) -> None:  # noqa: ARG002 - an overrider reads what disks the spec asks for; the default readies none
         """Ready what the disks of the persistent ``spec`` need before any is made, refusing what it cannot honour.
 
         Nothing unless the provider has some.
         """
         return
 
-    async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
+    async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:  # noqa: ARG002 - which disk an overrider looks for; the default refuses for every one
         """Whether the durable ``disk`` of ``workspace_key`` stands; reads none of its content.
 
         A disk whose removal is under way raises :class:`SandboxDiskGoneError`: it can be neither
@@ -119,7 +119,7 @@ class ProviderPrimitives(ABC):
         """
         raise SandboxVerbNotSupportedError("the disks of a persistent session", type(self).__name__)
 
-    async def _make_disk(self, workspace_key: str, disk: SandboxDisk, spec: SandboxSessionSpec) -> bool:
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk, spec: SandboxSessionSpec) -> bool:  # noqa: ARG002 - the disk an overrider makes and its create's spec; the default makes none
         """Make the durable ``disk`` of ``workspace_key``; ``False`` where it found another create made it first.
 
         ``spec`` is the persistent spec of the create the disk is made for.
@@ -153,10 +153,10 @@ class ProviderPrimitives(ABC):
 
     async def _materialise_environment(
         self,
-        provider_ref: ProviderRef,
-        spec: SandboxSessionSpec,
-        environment: ReadyEnvironment | None,
-        renew: ClaimRenewal,
+        provider_ref: ProviderRef,  # noqa: ARG002 - the compute an overrider works in; the default has no work in it
+        spec: SandboxSessionSpec,  # noqa: ARG002 - the session's spec, for an overrider's work; the default has none
+        environment: ReadyEnvironment | None,  # noqa: ARG002 - what an overrider puts in place; the default puts nothing
+        renew: ClaimRenewal,  # noqa: ARG002 - an overrider calls it as its work waits; the default waits for nothing
     ) -> None:
         """Do the provider's own work in the compute before it serves the session; none unless it has some.
 
@@ -168,7 +168,8 @@ class ProviderPrimitives(ABC):
         return
 
     async def _describe_compute(
-        self, provider_ref: ProviderRef
+        self,
+        provider_ref: ProviderRef,  # noqa: ARG002 - the compute an overrider reads; the default reports no reading of any
     ) -> tuple[SandboxResourceReading, SandboxResourceReading]:
         """The cpu and the memory the compute runs with, each its value or the reason it is not reported."""
         unreported = SandboxResourceReading(reason=f"{type(self).__name__} does not report it")
@@ -178,7 +179,7 @@ class ProviderPrimitives(ABC):
     async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
         """End the compute and every exec in it, its durable disks kept; return whether this call ended it."""
 
-    async def _remove_disk(self, workspace_key: str, disk: SandboxDisk) -> None:
+    async def _remove_disk(self, workspace_key: str, disk: SandboxDisk) -> None:  # noqa: ARG002 - which disk an overrider removes; the default refuses for every one
         """Remove the durable ``disk`` of ``workspace_key``; one already gone is removed."""
         raise SandboxVerbNotSupportedError("remove_workspace", type(self).__name__)
 
@@ -207,7 +208,12 @@ class ProviderPrimitives(ABC):
         """
 
     async def _prepare_environment(
-        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal, *, isolation: SandboxIsolation
+        self,
+        definition: PreparedEnvironment,  # noqa: ARG002 - what an overrider prepares; the default prepares nothing
+        cache_key: str,  # noqa: ARG002 - the name an overrider prepares under; the default makes no object to name
+        renew: ClaimRenewal,  # noqa: ARG002 - an overrider calls it as it waits; the default refuses at once
+        *,
+        isolation: SandboxIsolation,  # noqa: ARG002 - the floor an overrider prepares at; the default runs nothing
     ) -> ReadyEnvironment:
         """Prepare ``definition`` under the name of ``cache_key`` and return what a create on it needs.
 
@@ -219,13 +225,13 @@ class ProviderPrimitives(ABC):
         """
         raise SandboxVerbNotSupportedError("prepare_environment", type(self).__name__)
 
-    async def _environment_stands(self, cache_key: str, environment: ReadyEnvironment) -> bool:
+    async def _environment_stands(self, cache_key: str, environment: ReadyEnvironment) -> bool:  # noqa: ARG002 - the object an overrider looks for; the default refuses, having made none
         """Whether the object a create on ``environment`` needs, as the prepare of ``cache_key`` made it, still stands.
 
         Reads the object's presence and none of its content.
         """
         raise SandboxVerbNotSupportedError("the check of a prepared environment", type(self).__name__)
 
-    async def _remove_environment(self, cache_key: str) -> None:
+    async def _remove_environment(self, cache_key: str) -> None:  # noqa: ARG002 - the object an overrider removes; the default refuses, having made none
         """Remove the environment object this provider's prepare made for ``cache_key``, never one it did not make."""
         raise SandboxVerbNotSupportedError("the removal of a prepared environment", type(self).__name__)

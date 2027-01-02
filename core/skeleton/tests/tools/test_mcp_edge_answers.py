@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -15,14 +17,18 @@ from mcp.types import EmbeddedResource, ImageContent, TextContent
 from pydantic_core import to_jsonable_python
 from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
+from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.connectors.store import persistence
+from tai42_skeleton.connectors.store.persistence import open_record, sealed_connection
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.runs.recorded_values import row_json
 
 from .._fakes.mcp_surface import clean_server
 from .._fakes.recording_monitoring import RecordingMonitoring
 from .._fakes.sub_mcp_servers import build_sub_mcp_server
+from ..connectors.conftest import CID, TEST_KEK_B64, make_oauth_record
 
 pytestmark = pytest.mark.usefixtures(
     "process_app_bound",
@@ -90,7 +96,7 @@ def test_a_generators_values_are_the_list_its_schema_says() -> None:
 
     async def counting() -> list[int]:
         """Answer two numbers."""
-        return (number for number in (1, 2))  # type: ignore[return-value]
+        return (number for number in (1, 2))  # pyright: ignore[reportReturnType] - the edge has to turn a generator into the list its tool declares
 
     _serving(body, counting)
 
@@ -101,7 +107,7 @@ def test_an_answer_its_declared_schema_does_not_carry_is_refused_after_one_run_o
     async def mapping() -> dict:
         """Answer a list where an object is declared."""
         ran.append(1)
-        return [1]  # type: ignore[return-value]
+        return [1]  # pyright: ignore[reportReturnType] - a tool whose answer breaks its own declaration is the case
 
     async def body() -> None:
         result = await _called(app._fast_mcp, "mapping")
@@ -110,6 +116,29 @@ def test_an_answer_its_declared_schema_does_not_carry_is_refused_after_one_run_o
 
     _serving(body, mapping)
     assert ran == [1]
+
+
+def test_a_call_over_an_unreadable_connection_is_logged_with_its_id_and_answered_without_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("CONNECTORS_KEK", TEST_KEK_B64)
+    reset_all_settings()
+
+    async def sending() -> str:
+        """Open the connection the call is made with."""
+        connection = sealed_connection(make_oauth_record())
+        return open_record(replace(connection, blob=b"\x01" + b"\x00" * 39)).connection_id
+
+    async def body() -> None:
+        with caplog.at_level(logging.ERROR, logger="tai42_skeleton"):
+            result = await _called(app._fast_mcp, "sending")
+        text = result.content[0].text
+        assert text.startswith("Error calling tool 'sending': no key of the CONNECTORS_KEK ring opens this blob")
+        assert CID not in text
+
+    _serving(body, sending)
+    (unreadable,) = [record for record in caplog.records if record.name == persistence.logger.name]
+    assert CID in unreadable.getMessage()
 
 
 @pytest.mark.parametrize("number", [float("nan"), float("inf")], ids=str)
@@ -175,7 +204,7 @@ def test_a_list_holding_a_media_is_answered_with_its_blocks_and_its_json(name: s
 def test_a_list_holding_a_media_where_an_object_is_declared_is_refused() -> None:
     async def picturing() -> dict:
         """Answer a list where an object is declared."""
-        return [Image(data=b"png", format="png")]  # type: ignore[return-value]
+        return [Image(data=b"png", format="png")]  # pyright: ignore[reportReturnType] - media in a list, where the declared object is refused, is the case
 
     async def body() -> None:
         result = await _called(app._fast_mcp, "picturing")

@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
+from psycopg import sql
 from tai42_contract.monitoring import TokenUsage
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import Json, PostgresClient
@@ -38,7 +39,7 @@ from tai42_skeleton.runs.models import (
 )
 from tai42_skeleton.runs.nested_calls import entry_json
 
-_COLUMNS = (
+_COLUMNS = sql.SQL(
     "run_id, kind, door, principal, key, tool_name, preset_name, preset_version, trace_id, session_id, turn, "
     "interaction_id, outcome, error, started_at, ended_at, cost_usd, input_tokens, output_tokens, attempts, "
     "connections, resumed_interactions, order_key"
@@ -47,7 +48,7 @@ _COLUMNS = (
 # Whether the reader reads a row whole: every row, the rows whose ``key`` a restricted reader is, or
 # the rows whose ``principal`` an unrestricted reader is. ``COALESCE`` reads a NULL comparison (no
 # principal on either side) as false.
-_WHOLE = (
+_WHOLE = sql.SQL(
     "COALESCE(%(every)s::boolean OR (%(key)s::text IS NOT NULL AND key = %(key)s) "
     "OR (%(key)s::text IS NULL AND principal = %(principal)s::text), false)"
 )
@@ -58,8 +59,8 @@ _WHOLE = (
 # statement is one static shape. Newest-first with an ``order_key`` tie-break, paged by keyset after
 # the cursor's ``(started_at, order_key)``, so a row written between two reads moves no page. The
 # tie-break is not ``run_id``: a cursor names its boundary row, and a facts-only row withholds its id.
-_LIST_SQL = (
-    f"SELECT {_COLUMNS}, whole FROM (SELECT *, {_WHOLE} AS whole FROM run_index) AS scoped "  # noqa: S608 -- constant fragments
+_LIST_SQL = sql.SQL(
+    "SELECT {columns}, whole FROM (SELECT *, {whole} AS whole FROM run_index) AS scoped "
     "WHERE (whole OR (%(key)s::text IS NULL AND preset_name = ANY(%(presets)s::text[]))) "
     "AND (%(preset)s::text IS NULL OR preset_name = %(preset)s) "
     "AND (%(version)s::int IS NULL OR (whole AND preset_version = %(version)s)) "
@@ -72,9 +73,9 @@ _LIST_SQL = (
     "AND (%(after_started)s::timestamptz IS NULL "
     "OR (started_at, order_key) < (%(after_started)s::timestamptz, %(after_key)s::uuid)) "
     "ORDER BY started_at DESC, order_key DESC LIMIT %(limit)s"
-)
+).format(columns=_COLUMNS, whole=_WHOLE)
 
-_GET_SQL = f"SELECT {_COLUMNS} FROM run_index WHERE run_id = %s"  # noqa: S608 -- constant fragment
+_GET_SQL = sql.SQL("SELECT {columns} FROM run_index WHERE run_id = %s").format(columns=_COLUMNS)
 
 # One statement per entry, and an entry per row read: the entries of a run together may pass the size one value or one
 # message takes.
@@ -83,28 +84,32 @@ _CALLS_SQL = "SELECT run_id, entry FROM run_calls WHERE run_id = ANY(%s) ORDER B
 
 # A usage's figures added to the row's, read from ``f``: a figure the usage lacks leaves the row's as it is, and a
 # figure the row lacks takes the usage's.
-_ADDED_FIGURES = (
+_ADDED_FIGURES = sql.SQL(
     "cost_usd = COALESCE(run_index.cost_usd + f.cost_usd, run_index.cost_usd, f.cost_usd), "
     "input_tokens = COALESCE(run_index.input_tokens + f.input_tokens, run_index.input_tokens, f.input_tokens), "
     "output_tokens = COALESCE(run_index.output_tokens + f.output_tokens, run_index.output_tokens, f.output_tokens)"
 )
-_FIGURES_FROM = (
+_FIGURES_FROM = sql.SQL(
     "FROM (SELECT %s::double precision AS cost_usd, %s::bigint AS input_tokens, %s::bigint AS output_tokens) AS f"
 )
 
-_OUTCOME_SQL = (
-    "UPDATE run_index SET outcome = %s, error = %s, ended_at = %s, trace_id = COALESCE(%s, trace_id), "  # noqa: S608 -- constant fragments
+_OUTCOME_SQL = sql.SQL(
+    "UPDATE run_index SET outcome = %s, error = %s, ended_at = %s, trace_id = COALESCE(%s, trace_id), "
     "interaction_id = COALESCE(interaction_id, %s), "
     "resumed_interactions = COALESCE(%s::jsonb, resumed_interactions), "
     "attempts = COALESCE(%s::jsonb, attempts), "
     "connections = COALESCE(%s::jsonb, connections), "
-    f"{_ADDED_FIGURES} {_FIGURES_FROM} WHERE run_id = %s"
+    "{figures} {source} WHERE run_id = %s"
+).format(figures=_ADDED_FIGURES, source=_FIGURES_FROM)
+
+_ADD_USAGE_SQL = sql.SQL("UPDATE run_index SET {figures} {source} WHERE run_id = %s").format(
+    figures=_ADDED_FIGURES, source=_FIGURES_FROM
 )
 
-_ADD_USAGE_SQL = f"UPDATE run_index SET {_ADDED_FIGURES} {_FIGURES_FROM} WHERE run_id = %s"  # noqa: S608 -- constant fragments
-
 # Whether a row naming the trace is one the reader reads whole.
-_TRACE_READ_SQL = f"SELECT 1 FROM run_index WHERE trace_id = %(trace_id)s AND {_WHOLE} LIMIT 1"  # noqa: S608 -- constant fragment
+_TRACE_READ_SQL = sql.SQL("SELECT 1 FROM run_index WHERE trace_id = %(trace_id)s AND {whole} LIMIT 1").format(
+    whole=_WHOLE
+)
 
 
 def _scope_params(scope: RunScope) -> dict[str, Any]:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import nullcontext
+from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,7 +18,6 @@ from tai42_contract.media_formats import MediaConversionDeclare
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_kit.clients.background_end import wait_for_background_ends
 
-import tai42_skeleton.connectors.types  # noqa: F401 registers the record's type
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus.ops import FleetOp
 from tai42_skeleton.connectors import fleet
@@ -32,6 +32,9 @@ from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.ownership_check import every_role_reads_every_feature, set_ownership_gate
 from ._connector_run import NOTHING, WHOLE, ConnectorRun, real_connector_run
 from ._records import custom_record
+
+# Registers the deleted record's type.
+import_module("tai42_skeleton.connectors.types")
 
 
 @pytest.fixture

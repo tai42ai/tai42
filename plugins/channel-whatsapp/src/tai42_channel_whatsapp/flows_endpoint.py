@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.channels import ChannelInputError
@@ -211,15 +212,24 @@ def screen_data_refs(data_model: dict[str, Any]) -> dict[str, str]:
     return {key: f"${{data.{key}}}" for key in data_model}
 
 
+@dataclass(frozen=True)
+class ScreenAnswers:
+    """The answers a screen can hand on: its own fields' and those of the screens before it.
+
+    ``names`` are the fields' component names, ``variants`` the drawn cases of each of ``this_fields``
+    (:func:`~tai42_channel_whatsapp.flows_visibility.screen_field_variants`) and ``range_merges`` the
+    merged range pairs, END to START.
+    """
+
+    this_fields: list[str]
+    earlier_fields: list[str]
+    names: dict[str, str]
+    variants: dict[str, list[tuple[str, list[str]]]]
+    range_merges: dict[str, str]
+
+
 def event_payload(
-    kind: FormReactionEventKind,
-    marker_key: str | None,
-    marker_value: str | None,
-    this_fields: list[str],
-    earlier_fields: list[str],
-    names: dict[str, str],
-    variants: dict[str, list[tuple[str, list[str]]]],
-    range_merges: dict[str, str],
+    kind: FormReactionEventKind, marker_key: str | None, marker_value: str | None, answers: ScreenAnswers
 ) -> dict[str, Any]:
     """A ``data_exchange`` action payload: the event markers plus the values filled so far.
 
@@ -232,30 +242,22 @@ def event_payload(
     case's value under the schema name. A merged range END emits no value of its own (its START
     carries the pair's object, which the endpoint splits); later (unfilled) fields are omitted.
     """
-    merged_ends = set(range_merges)
     payload: dict[str, Any] = {REACTION_EVENT_KEY: kind.value}
     if marker_key is not None and marker_value is not None:
         payload[marker_key] = marker_value
-    for name in this_fields:
-        if name in merged_ends:
+    for name in answers.this_fields:
+        if name in answers.range_merges:
             continue
-        payload.update(answer_refs(name, variants[name], names))
-    for name in earlier_fields:
-        if name in merged_ends:
+        payload.update(answer_refs(name, answers.variants[name], answers.names))
+    for name in answers.earlier_fields:
+        if name in answers.range_merges:
             continue
-        payload[name] = f"${{data.{names[name]}__val}}"
+        payload[name] = f"${{data.{answers.names[name]}__val}}"
     return payload
 
 
 def attach_field_reaction(
-    component: dict[str, Any],
-    name: str,
-    this_fields: list[str],
-    earlier_fields: list[str],
-    names: dict[str, str],
-    variants: dict[str, list[tuple[str, list[str]]]],
-    range_merges: dict[str, str],
-    screen_data: dict[str, str],
+    component: dict[str, Any], name: str, answers: ScreenAnswers, screen_data: dict[str, str]
 ) -> dict[str, Any]:
     """Attach a ``field_changed`` ``data_exchange`` action to a selectable control, or raise.
 
@@ -264,16 +266,7 @@ def attach_field_reaction(
     ``on-select-action``, an OptIn on ``on-click-action``; a plain text or numeric input has no
     on-change event on WhatsApp and is refused loudly (never silently dropped).
     """
-    payload = event_payload(
-        FormReactionEventKind.FIELD_CHANGED,
-        REACTION_FIELD_KEY,
-        name,
-        this_fields,
-        earlier_fields,
-        names,
-        variants,
-        range_merges,
-    )
+    payload = event_payload(FormReactionEventKind.FIELD_CHANGED, REACTION_FIELD_KEY, name, answers)
     action = {"name": "data_exchange", "payload": {**payload, **screen_data}}
     ctype = component["type"]
     if ctype in _SELECTABLE_CONTROLS and ctype != "OptIn":

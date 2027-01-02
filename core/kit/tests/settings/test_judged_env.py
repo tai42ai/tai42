@@ -83,7 +83,7 @@ def test_the_judged_env_is_read_as_the_process_env_is() -> None:
 
 def test_an_option_given_to_one_construction_holds_in_the_block() -> None:
     with judged_settings_env({"OTHER_NAME": "other", "JUDGED_NAME": "judged"}):
-        assert _Sample(_env_prefix="OTHER_").name == "other"  # pyright: ignore[reportCallIssue]
+        assert _Sample(_env_prefix="OTHER_").name == "other"  # pyright: ignore[reportCallIssue] - pydantic-settings takes the option at run time
 
 
 def test_a_default_namespace_fallback_is_read_from_the_judged_env(monkeypatch: pytest.MonkeyPatch) -> None:

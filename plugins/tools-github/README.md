@@ -43,11 +43,11 @@ uv add --editable ../tai42/plugins/tools-github
 
 ## Catalog
 
-| Tool | Description |
-| --- | --- |
+| Tool                    | Description                                                                                                                                                             |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `create_github_webhook` | Creates a repository webhook on `owner/name` and returns its id, delivery url, events and active flag. The caller supplies the signing secret; GitHub never returns it. |
-| `list_github_webhooks` | Lists every webhook on `owner/name`, following the `Link` header to exhaustion, returning each hook's id, delivery url, events and active flag. |
-| `delete_github_webhook` | Deletes the webhook `hook_id` from `owner/name`; succeeds only on GitHub's `204`, otherwise raises. |
+| `list_github_webhooks`  | Lists every webhook on `owner/name`, following the `Link` header to exhaustion, returning each hook's id, delivery url, events and active flag.                         |
+| `delete_github_webhook` | Deletes the webhook `hook_id` from `owner/name`; succeeds only on GitHub's `204`, otherwise raises.                                                                     |
 
 ## The signing secret is the caller's
 
@@ -73,10 +73,10 @@ deployment's shared one. A call with no connection to act as is refused before a
 
 ## Configuration
 
-| Setting | Env var | Default | Purpose |
-| --- | --- | --- | --- |
-| API base | `TOOLS_GITHUB_API_BASE` | `https://api.github.com` | GitHub REST base. Privileged — receives the `Authorization` header. |
-| Request timeout | `TOOLS_GITHUB_REQUEST_TIMEOUT_SECONDS` | `20` | Per-request timeout. |
+| Setting         | Env var                                | Default                  | Purpose                                                             |
+| --------------- | -------------------------------------- | ------------------------ | ------------------------------------------------------------------- |
+| API base        | `TOOLS_GITHUB_API_BASE`                | `https://api.github.com` | GitHub REST base. Privileged — receives the `Authorization` header. |
+| Request timeout | `TOOLS_GITHUB_REQUEST_TIMEOUT_SECONDS` | `20`                     | Per-request timeout.                                                |
 
 The token needs the scope GitHub requires to administer repository webhooks
 (`admin:repo_hook` on a classic token, or repository `Webhooks` read/write on a

@@ -101,7 +101,7 @@ async def whatsapp_flow_data(request: Request) -> Response:
     try:
         envelope = json.loads(raw)
         if not isinstance(envelope, dict):
-            raise FlowPayloadDecryptError("flow endpoint body is not a JSON object")  # noqa: TRY301 caught by the shared 421 handler below alongside decrypt failures
+            raise FlowPayloadDecryptError("flow endpoint body is not a JSON object")  # noqa: TRY301 - answered 421 below with every body that does not decrypt
         payload, aes_key, iv = decrypt_request(envelope, private_key)
     except (ValueError, FlowPayloadDecryptError) as exc:
         logger.warning("whatsapp flow endpoint could not decrypt the request: %s", exc)

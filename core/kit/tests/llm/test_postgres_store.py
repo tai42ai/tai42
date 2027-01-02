@@ -20,7 +20,7 @@ from langgraph.checkpoint.base import empty_checkpoint
 
 from tai42_kit.llm.checkpoint import postgres_store
 
-from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_pg
 
 
 @pytest.fixture
@@ -52,7 +52,7 @@ async def _clear(pool: Any) -> None:
         await conn.execute("DELETE FROM checkpoint_writes")
         await conn.execute("DELETE FROM checkpoint_blobs")
         await conn.execute("DELETE FROM checkpoints")
-        await conn.execute(f"DELETE FROM {postgres_store.RETENTION_TABLE}")  # noqa: S608 -- constant table name
+        await conn.execute(f"DELETE FROM {postgres_store.RETENTION_TABLE}")
 
 
 async def _put(saver: Any, thread_id: str, ts: datetime) -> None:

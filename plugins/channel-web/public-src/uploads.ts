@@ -14,11 +14,12 @@
  * served url 404s until the message binds the id and a `blob:` url is outside the
  * page CSP.
  */
-import type { Dispatch, DragEvent, SetStateAction } from 'react';
+import type { Dispatch, DragEvent, RefObject, SetStateAction } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { ChatApiError, isSessionMissing, uploadAttachment } from '@/api';
 import type { MediaItem, MediaKind } from '@/transcript-model';
+import { useCommittedRef } from '@/use-committed-ref';
 import { replyText } from '@/words';
 
 /** Where one tray attachment is in its lifecycle: queued offline, uploading, ready
@@ -68,15 +69,15 @@ export function attachKind(file: File): MediaKind {
 
 /** A file size in the largest unit that keeps it readable. */
 export function formatBytes(size: number): string {
-  if (size < 1024) return `${size} B`;
-  const units = ['KB', 'MB', 'GB'];
+  if (size < 1024) return `${String(size)} B`;
   let value = size / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
+  let unit = 'KB';
+  for (const larger of ['MB', 'GB']) {
+    if (value < 1024) break;
     value /= 1024;
-    unit += 1;
+    unit = larger;
   }
-  return `${value.toFixed(value >= 10 || Number.isInteger(value) ? 0 : 1)} ${units[unit]}`;
+  return `${value.toFixed(value >= 10 || Number.isInteger(value) ? 0 : 1)} ${unit}`;
 }
 
 /** The reply for one upload failure, mapped from the door's `code` (then its
@@ -99,8 +100,12 @@ function reasonFor(error: unknown): string {
 function readImagePreview(file: File): Promise<string | null> {
   return new Promise((resolve) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-    reader.onerror = () => resolve(null);
+    reader.onload = () => {
+      resolve(typeof reader.result === 'string' ? reader.result : null);
+    };
+    reader.onerror = () => {
+      resolve(null);
+    };
     reader.readAsDataURL(file);
   });
 }
@@ -120,8 +125,8 @@ function toPreviewMedia(item: AttachItem): MediaItem {
 
 interface UploadCtx {
   readonly identity: string;
-  readonly controllers: Map<string, AbortController>;
-  readonly connectedRef: { current: boolean };
+  readonly controllers: RefObject<Map<string, AbortController>>;
+  readonly connectedRef: RefObject<boolean>;
   readonly patch: (id: string, partial: Partial<AttachItem>) => void;
   readonly announce: (message: string) => void;
   /** The visitor's session no longer resolves — the page enters its ended state. */
@@ -132,8 +137,8 @@ interface UploadCtx {
  * announcer — bound once per identity so the callbacks built on it stay stable. */
 function useUploadCtx(
   identity: string,
-  controllers: Map<string, AbortController>,
-  connectedRef: { current: boolean },
+  controllers: RefObject<Map<string, AbortController>>,
+  connectedRef: RefObject<boolean>,
   setItems: Dispatch<SetStateAction<readonly AttachItem[]>>,
   announce: (message: string) => void,
   onSessionEnded: () => void,
@@ -155,17 +160,17 @@ function useUploadCtx(
  * the item is already gone. */
 function runUpload(item: AttachItem, ctx: UploadCtx): void {
   const controller = new AbortController();
-  ctx.controllers.set(item.id, controller);
+  ctx.controllers.current.set(item.id, controller);
   ctx.patch(item.id, { status: 'uploading', reason: null });
   ctx.announce(`Uploading ${item.filename}…`);
   uploadAttachment(ctx.identity, item.file, controller.signal).then(
     (accepted) => {
-      ctx.controllers.delete(item.id);
+      ctx.controllers.current.delete(item.id);
       ctx.patch(item.id, { status: 'ready', mediaId: accepted.media_id, url: accepted.url });
       ctx.announce(`${item.filename} ready`);
     },
     (error: unknown) => {
-      ctx.controllers.delete(item.id);
+      ctx.controllers.current.delete(item.id);
       if (controller.signal.aborted) return;
       if (!ctx.connectedRef.current) {
         ctx.patch(item.id, { status: 'pending', reason: replyText('upload_offline') });
@@ -201,7 +206,9 @@ function performAdd(
     const item = makeAttachItem(file, online);
     setItems((prev) => [...prev, item]);
     if (item.kind === 'image')
-      void readImagePreview(file).then((url) => ctx.patch(item.id, { previewUrl: url }));
+      void readImagePreview(file).then((url) => {
+        ctx.patch(item.id, { previewUrl: url });
+      });
     if (online) runUpload(item, ctx);
     else ctx.announce(`${file.name} — ${replyText('upload_offline')}`);
   }
@@ -284,12 +291,11 @@ export function useUploads(params: {
   const [announcement, setAnnouncement] = useState('');
   const controllers = useRef(new Map<string, AbortController>());
   const connectedRef = useRef(connected);
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
+  const itemsRef = useCommittedRef(items);
 
   const ctx = useUploadCtx(
     identity,
-    controllers.current,
+    controllers,
     connectedRef,
     setItems,
     setAnnouncement,
@@ -297,9 +303,10 @@ export function useUploads(params: {
   );
 
   const addFiles = useCallback(
-    (files: readonly File[]): void =>
-      performAdd(files, maxAttachments, ctx, itemsRef.current.length, setItems),
-    [ctx, maxAttachments],
+    (files: readonly File[]): void => {
+      performAdd(files, maxAttachments, ctx, itemsRef.current.length, setItems);
+    },
+    [ctx, itemsRef, maxAttachments],
   );
 
   const remove = useCallback((id: string): void => {
@@ -325,7 +332,7 @@ export function useUploads(params: {
       const item = itemsRef.current.find((candidate) => candidate.id === id);
       if (item !== undefined) runUpload(item, ctx);
     },
-    [ctx],
+    [ctx, itemsRef],
   );
 
   const clear = useCallback((): void => {
@@ -338,7 +345,7 @@ export function useUploads(params: {
     connectedRef.current = connected;
     if (!connected) return;
     for (const item of itemsRef.current) if (item.status === 'pending') runUpload(item, ctx);
-  }, [connected, ctx]);
+  }, [connected, ctx, itemsRef]);
 
   const { readyMediaIds, readyMedia } = useMemo(() => readyExposed(items), [items]);
   const anyInFlight = useMemo(() => items.some((item) => item.status === 'uploading'), [items]);

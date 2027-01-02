@@ -3,8 +3,6 @@ turn answers one, and is dropped unapplied where it answers none, the binding's 
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 from tai42_contract.states import (
     StateAttach,
@@ -102,16 +100,17 @@ async def test_a_stored_text_of_an_input_s_update_is_read_as_its_binding_s_owner
     files = stage_gated_stored_files(monkeypatch)
     stage_stored_file(files, "a/save.jq", '[{op: "set", path: ["last"], value: .}]', owner="alice")
     states = FakeStates(record={}, ctx=_FIRE)
-    app = SimpleNamespace(states=states, storage=instance.app.storage)
+    app = fake_app(states)
+    app.storage = instance.app.storage
     update = StateUpdate(jq=TemplatedText(id="a/save.jq"))
     binding = StateBinding(
         states=[StateAttach(state="status", subject_expr=TemplatedText(content=".text"), updates=[update])]
     )
 
     with bound_caller_identity("alice"):
-        bound = await bind_input(app, binding, _FIRE, ShapedInput(text="k-1"), owner="alice")  # type: ignore[arg-type]
+        bound = await bind_input(app, binding, _FIRE, ShapedInput(text="k-1"), owner="alice")
     stored = InputBinding.model_validate_json(bound.binding.model_dump_json())
-    await BoundInput(stored, bound.shaped).apply_updates(app, "done", input_id="in-1", answers_reply=False)  # type: ignore[arg-type]
+    await BoundInput(stored, bound.shaped).apply_updates(app, "done", input_id="in-1", answers_reply=False)
 
     ((write,),) = states.enqueue_batch_calls
     assert write.ops == [{"op": "set", "path": ["last"], "value": "done"}]

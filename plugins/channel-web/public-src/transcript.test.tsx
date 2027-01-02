@@ -172,8 +172,8 @@ describe('buildRows', () => {
   });
 });
 
-const noop = (): void => {};
-const answer = async (): Promise<void> => {};
+const noop = (): void => undefined;
+const answer = (): Promise<void> => Promise.resolve();
 
 function transcript(
   entries: readonly TranscriptEntry[],
@@ -228,7 +228,12 @@ function stubResizeObserver(): { resize: (el: Element) => void } {
     'ResizeObserver',
     class implements ResizeObserver {
       constructor(callback: ResizeObserverCallback) {
-        live.set(this, { targets: new Set(), fire: () => callback([], this) });
+        live.set(this, {
+          targets: new Set(),
+          fire: () => {
+            callback([], this);
+          },
+        });
       }
       observe(el: Element): void {
         live.get(this)?.targets.add(el);
@@ -242,10 +247,11 @@ function stubResizeObserver(): { resize: (el: Element) => void } {
     },
   );
   return {
-    resize: (el) =>
+    resize: (el) => {
       act(() => {
         for (const { targets, fire } of live.values()) if (targets.has(el)) fire();
-      }),
+      });
+    },
   };
 }
 
@@ -309,9 +315,9 @@ describe('Transcript', () => {
     rerender(transcript([said('a', NOW), said('b', NOW)]));
     expect(screen.getByTestId('transcript')).toHaveAttribute('aria-live', 'off');
 
-    await waitFor(() =>
-      expect(screen.getByTestId('transcript')).toHaveAttribute('aria-live', 'polite'),
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('transcript')).toHaveAttribute('aria-live', 'polite');
+    });
   });
 
   it('re-dates its day dividers on a page left open across midnight', async () => {

@@ -29,7 +29,7 @@ import pytest
 from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import BridgeHarness, create_web_tool_route, open_visitor, wait_record_status, wait_send_to
 from ._overlap_support import joined, probe_start_expr, reply_matching, send_web, yield_start_expr

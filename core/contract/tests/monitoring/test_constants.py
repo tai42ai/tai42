@@ -29,6 +29,8 @@ from tai42_contract.monitoring import (
     TokenUsage,
 )
 
+from .._refusals import assert_frozen
+
 
 def test_lineage_keys():
     assert MONITORING_TRACE_ID_KEY == "monitoring_trace_id"
@@ -62,8 +64,7 @@ def test_generation_message_key_is_not_promoted():
 def test_token_usage_defaults_and_frozen():
     usage = TokenUsage(input_tokens=1, output_tokens=2)
     assert usage.model_dump() == {"input_tokens": 1, "output_tokens": 2, "total_tokens": None, "cost_usd": None}
-    with pytest.raises(ValidationError):
-        usage.input_tokens = 3  # type: ignore[misc]
+    assert_frozen(usage)
 
 
 @pytest.mark.parametrize("cost", [float("nan"), float("inf"), float("-inf")])
@@ -82,8 +83,7 @@ def test_export_health_starts_at_zero():
         "records_failed": 0,
         "last_error": None,
     }
-    with pytest.raises(ValidationError):
-        health.spans_dropped = 1  # type: ignore[misc]
+    assert_frozen(health)
 
 
 def test_new_errors_carry_their_kinds():

@@ -139,7 +139,7 @@ class PooledClient[T]:
     through :meth:`current`, which rebuilds it after a classified disconnection.
     """
 
-    def _connect_seconds(self, **kwargs) -> float | None:
+    def _connect_seconds(self, **kwargs) -> float | None:  # noqa: ARG002 - a client with a connect bound may read it off its connection
         """How long creating the client of ``kwargs`` may take; ``None`` sets no bound."""
         return None
 
@@ -147,11 +147,11 @@ class PooledClient[T]:
         """The error of a creation that did not end within its bound of ``seconds``."""
         return ClientConnectError(f"{type(self).__name__} connect did not complete within {seconds}s")
 
-    def _idle_seconds(self, client: T) -> float | None:
+    def _idle_seconds(self, client: T) -> float | None:  # noqa: ARG002 - a client with an idle bound may read it off the built client
         """How long ``client``, just created, stays pooled without a lease; ``None`` keeps it as long as its epoch."""
         return None
 
-    def _per_scope(self, **kwargs) -> bool:
+    def _per_scope(self, **kwargs) -> bool:  # noqa: ARG002 - a client may decide its scope by its connection, as the MCP one does
         """Whether the client of ``kwargs`` is leased per :data:`~tai42_kit.clients.scope.connection_scope`.
 
         ``False`` for a client whose connections never open in a caller's context: one client serves every scope.
@@ -459,7 +459,7 @@ class PooledClient[T]:
         A no-op here; a client whose driver signals its failures by value overrides it.
         """
 
-    def _request_was_not_run(self, exc: BaseException, *, alone: bool) -> bool:
+    def _request_was_not_run(self, exc: BaseException, *, alone: bool) -> bool:  # noqa: ARG002 - a driver that can tell reads the error and the lease
         """Whether the server cannot have run the request a lease lost its client on, ``exc`` the disconnection.
 
         ``alone`` is whether no other lease can have had a request on the client, so that a failure of

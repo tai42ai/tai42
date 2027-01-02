@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from dataclasses import dataclass
 from typing import Any, assert_never
 
 from tai42_contract.channels import ChannelInputError
@@ -702,56 +703,62 @@ def choice_list_decl(prop: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def field_data_decls(
-    name: str,
-    prop: dict[str, Any],
-    option_fields: set[str],
-    names: dict[str, str],
-    range_end: dict[str, Any] | None = None,
-    *,
-    floored: bool,
-) -> dict[str, Any]:
+@dataclass(frozen=True)
+class CarriedField:
+    """One form field as the screens' data carries it.
+
+    ``component`` is its identifier-safe component name, which keys every carrier. ``range_end`` is the END's
+    definition where the field is a merged range START; ``floored`` marks a date-range END whose picker draws
+    the floor its START gives.
+    """
+
+    name: str
+    component: str
+    prop: dict[str, Any]
+    option_fields: set[str]
+    range_end: dict[str, Any] | None
+    floored: bool
+
+
+def field_data_decls(field: CarriedField) -> dict[str, Any]:
     """The screen-``data`` declarations a field needs where it is RENDERED.
 
     Its ``init-value`` source, for a choice field its dynamic ``data-source``, and for a date field
     the bound carriers its ``CalendarPicker`` binds
     (:func:`~tai42_channel_whatsapp.flows_dates.control_bound_decls`; a ``floored`` date-range
-    END's floor among them) — keyed by the
-    field's identifier-safe component name. A merged range START (``range_end`` is its END's
-    definition) declares its ``init`` as the range object (two date strings), the pair's bound
-    carriers, and no ``data-source``.
+    END's floor among them) — keyed by the field's ``component`` name. A merged range START declares
+    its ``init`` as the range object (two date strings), the pair's bound carriers, and no
+    ``data-source``.
     """
-    cname = names[name]
-    init_decl = range_value_type_decl() if range_end is not None else value_type_decl(prop)
+    cname = field.component
+    init_decl = range_value_type_decl() if field.range_end is not None else value_type_decl(field.prop)
     decls: dict[str, Any] = {f"{cname}__init": init_decl}
-    if range_end is None and is_choice_field(name, prop, option_fields):
-        decls[f"{cname}__ds"] = choice_list_decl(prop)
-    decls.update(control_bound_decls(name, cname, prop, option_fields, range_end, floored=floored))
+    if field.range_end is None and is_choice_field(field.name, field.prop, field.option_fields):
+        decls[f"{cname}__ds"] = choice_list_decl(field.prop)
+    decls.update(
+        control_bound_decls(field.name, cname, field.prop, field.option_fields, field.range_end, floored=field.floored)
+    )
     return decls
 
 
-def forward_field_data(
-    name: str,
-    prop: dict[str, Any],
-    option_fields: set[str],
-    names: dict[str, str],
-    range_end: dict[str, Any] | None = None,
-    *,
-    floored: bool,
-) -> dict[str, str]:
+def forward_field_data(field: CarriedField) -> dict[str, str]:
     """The navigate-payload entries that carry a downstream field's ``init``/``ds`` and bounds on to the next screen.
 
     They enter only at the entry screen, so each step re-forwards the ones its successors
-    still need — keyed by the field's identifier-safe component name. The bounds are the carriers
-    the field's ``CalendarPicker`` binds
+    still need — keyed by the field's ``component`` name. The bounds are the carriers the field's
+    ``CalendarPicker`` binds
     (:func:`~tai42_channel_whatsapp.flows_dates.control_bound_forwards`); a merged range START
-    (``range_end`` is its END's definition) forwards the pair's.
+    forwards the pair's.
     """
-    cname = names[name]
+    cname = field.component
     forwarded = {f"{cname}__init": f"${{data.{cname}__init}}"}
-    if is_choice_field(name, prop, option_fields):
+    if is_choice_field(field.name, field.prop, field.option_fields):
         forwarded[f"{cname}__ds"] = f"${{data.{cname}__ds}}"
-    forwarded.update(control_bound_forwards(name, cname, prop, option_fields, range_end, floored=floored))
+    forwarded.update(
+        control_bound_forwards(
+            field.name, cname, field.prop, field.option_fields, field.range_end, floored=field.floored
+        )
+    )
     return forwarded
 
 

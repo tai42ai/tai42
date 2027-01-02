@@ -26,7 +26,8 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from ..._fakes.bus import FakeBus, OutageBus, fork_child_bus
 from ..._fakes.client_ctx import client_ctx_on_server, serve_bus
-from ._doubles import _EnvConfig, _Mixin
+from .._config_managers import EnvConfig, UnreadConfig
+from ._doubles import _Mixin
 
 
 async def test_a_reload_while_the_bus_cannot_answer_applies_by_the_names_last_read(
@@ -44,7 +45,7 @@ async def test_a_reload_while_the_bus_cannot_answer_applies_by_the_names_last_re
     bus.down = True
     mixin = _Mixin()
     mixin._bus = cast("Any", bus)
-    mixin._config_manager = _EnvConfig()  # pyright: ignore[reportAttributeAccessIssue]
+    mixin._config_manager = EnvConfig({"A": "1"})
     mixin.bind_serving_loop()
 
     with caplog.at_level(logging.WARNING):
@@ -71,7 +72,7 @@ async def test_a_gated_reload_that_blocks_the_serving_loop_keeps_the_bus_slot(
 
     monkeypatch.setattr(epoch_build, "build_and_swap_epoch", _blocking_build)
     mixin = _Mixin()
-    mixin._config_manager = _EnvConfig()  # pyright: ignore[reportAttributeAccessIssue]
+    mixin._config_manager = EnvConfig({"A": "1"})
     mixin.bind_serving_loop()
 
     bus = WorkerBus(
@@ -120,18 +121,15 @@ async def test_a_gated_reload_that_blocks_the_serving_loop_keeps_the_bus_slot(
         gc.enable()
 
 
-class _RecycleEnvConfig:
-    def read_env(self) -> dict[str, str]:
-        return {"TAI_BUS_HEARTBEAT_TTL": "7", "LOG_LEVEL": "debug"}
+def _recycle_config() -> EnvConfig:
+    """A stored env that moves one recycle-class key and one live one."""
+    return EnvConfig({"TAI_BUS_HEARTBEAT_TTL": "7", "LOG_LEVEL": "debug"})
 
 
 async def test_the_reload_states_the_recycle_class_keys_moved_off_their_bound_value_and_logs_nothing(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     import logging
-
-    # Imported for its registration side effect: the bus group is recycle-class.
-    import tai42_skeleton.app.bus_settings  # noqa: F401
 
     monkeypatch.setenv("TAI_BUS_HEARTBEAT_TTL", "15")
     monkeypatch.setenv("LOG_LEVEL", "info")
@@ -144,7 +142,7 @@ async def test_the_reload_states_the_recycle_class_keys_moved_off_their_bound_va
     monkeypatch.setattr(applied_env, "_loaded_env_keys", set())
     mixin = _Mixin()
     mixin._bus = cast("Any", FakeBus(origin="serve-1"))
-    mixin._config_manager = _RecycleEnvConfig()  # pyright: ignore[reportAttributeAccessIssue]
+    mixin._config_manager = _recycle_config()
     mixin.bind_serving_loop()
 
     with caplog.at_level(logging.ERROR):
@@ -164,7 +162,7 @@ def _refusing_mixin(monkeypatch: pytest.MonkeyPatch, refusal: Exception) -> _Mix
     monkeypatch.setattr(epoch_build, "build_and_swap_epoch", _build)
     mixin = _Mixin()
     mixin._bus = cast("Any", FakeBus(origin="serve-1"))
-    mixin._config_manager = _RecycleEnvConfig()  # pyright: ignore[reportAttributeAccessIssue]
+    mixin._config_manager = _recycle_config()
     mixin.bind_serving_loop()
     return mixin
 
@@ -172,9 +170,6 @@ def _refusing_mixin(monkeypatch: pytest.MonkeyPatch, refusal: Exception) -> _Mix
 async def test_a_reload_refused_at_its_epoch_build_states_the_drift_left_standing_after_the_discard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Imported for its registration side effect: the bus group is recycle-class.
-    import tai42_skeleton.app.bus_settings  # noqa: F401
-
     monkeypatch.setenv("TAI_BUS_HEARTBEAT_TTL", "15")
     bind_respawn_class_env()
     # An earlier change moved the key and no restart followed it: the drift stands.
@@ -191,16 +186,6 @@ async def test_a_reload_refused_at_its_epoch_build_states_the_drift_left_standin
         "status": DISCARDED_BUILD_STATUS,
         "awaiting_respawn": ["TAI_BUS_HEARTBEAT_TTL"],
     }
-
-
-class _UnreadConfig:
-    """A config manager no reload handed its env and manifest reads."""
-
-    def read_env(self) -> dict[str, str]:
-        raise AssertionError("the stored env is not read")
-
-    def read_manifest(self) -> dict[str, Any]:
-        raise AssertionError("the stored manifest is not read")
 
 
 @pytest.mark.parametrize(
@@ -236,7 +221,7 @@ async def test_a_reload_from_a_handed_config_builds_it_unread_and_swaps_only_on_
     monkeypatch.setattr(epoch_build, "build_and_discard_epoch", _recording("discard"))
     mixin = _Mixin()
     mixin._bus = cast("Any", bus)
-    mixin._config_manager = _UnreadConfig()  # pyright: ignore[reportAttributeAccessIssue]
+    mixin._config_manager = UnreadConfig()
     ownership, manifest = DeploymentOwnership(), Manifest.model_validate({})
 
     result = await mixin._reload_from(

@@ -131,7 +131,7 @@ def _served_door(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_the_served_document_is_public_on_a_lean_boot(monkeypatch: pytest.MonkeyPatch, shell_tier: str) -> None:
     monkeypatch.setenv("ACCESS_CONTROL_SPA_SHELL_PUBLIC", shell_tier)
     async with served(monkeypatch, manifest("none")) as server:
-        await app.sub_app.mcp_sub_app_router.register_sub_mcp_app("known", ["greet"], transport="http")  # type: ignore[attr-defined]
+        await app.sub_app.mcp_sub_app_router.register_sub_mcp_app("known", ["greet"], transport="http")
         async with httpx.AsyncClient(base_url=server.base_url, timeout=REQUEST_TIMEOUT_S) as client:
             main = await client.get(f"{DOC}/mcp", headers={"Host": "internal-host:9000"})
             head = await client.head(f"{DOC}/mcp")

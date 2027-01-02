@@ -67,9 +67,11 @@ from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from contextlib import ExitStack, asynccontextmanager
 from types import MethodType, ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import fakeredis
 import pytest
+from fastmcp import FastMCP
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from tai42_contract.app import tai42_app
 from tai42_contract.config.manager import CONFIG_DIR_ENV
@@ -624,9 +626,8 @@ def built_sub_mcp_servers(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     import tai42_skeleton.app.sub_mcp_app as sub_mcp_module
 
     built: list[Any] = []
-    real_fastmcp = sub_mcp_module.FastMCP
 
-    class _Recording(real_fastmcp):  # type: ignore[valid-type, misc]
+    class _Recording(FastMCP):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
             built.append(self)
@@ -1045,11 +1046,11 @@ def _offline_publication_settings(request: pytest.FixtureRequest, monkeypatch: p
 def _offline_media_conversions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every rename and delete of a tool reads the media conversions that name it whenever the skeleton database
     is configured. An offline test that drives one with the database on would otherwise reach a Postgres it never
-    provided. Report the database as unconfigured to the store's reads, so no conversion stands; a test of the
-    conversions serves its own. Under the live Postgres ``TAI42_SKELETON_REAL_PG`` gives this stands down."""
+    provided. Serve the store's reads no row, so no conversion stands; a test of the conversions serves its own.
+    Under the live Postgres ``TAI42_SKELETON_REAL_PG`` gives this stands down."""
     if real_pg_given():
         return
-    monkeypatch.setattr(media_conversions_store, "component_store_configured", lambda component: False)
+    monkeypatch.setattr(media_conversions_store, "read_owned_rows", AsyncMock(return_value=[]))
 
 
 @pytest.fixture(autouse=True)
@@ -1147,15 +1148,14 @@ def _offline_run_index_store(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _offline_access_control_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An access-control-enabled boot with the skeleton database configured audits the route
-    table (``check_route_rows_canonical``) through the policy store's own pooled
-    ``client_ctx`` and seeds the deployment's own principal, whose policy write bumps the
-    policy version on the access-control Redis; an offline app-boot test would otherwise open
-    a real Postgres and Redis. Fake the store's seam with an empty in-memory
-    ``FakeAccessControlPg`` and the policy-version counter's with an in-memory Redis so the
-    real audit and seed run against them; the access-control suites re-patch these seams with
-    their own fakes. Stands down under the live Postgres
-    ``TAI42_SKELETON_REAL_PG`` gives."""
+    """An access-control-enabled boot with the skeleton database configured audits the route table
+    (``check_route_rows_canonical``) through the access-control store and seeds the deployment's own
+    principal, whose policy write bumps the policy version on the access-control Redis; an offline
+    app-boot test would otherwise open a real Postgres and Redis. Serve the store from an empty
+    in-memory ``FakeAccessControlPg``, by :func:`install_access_control_pg`, and the policy-version
+    counter's seam with an in-memory Redis so the real audit and seed run against them; the
+    access-control suites re-patch these seams with their own fakes. Stands down under the live
+    Postgres ``TAI42_SKELETON_REAL_PG`` gives."""
     if real_pg_given():
         return
     install_access_control_pg(monkeypatch, FakeAccessControlPg())

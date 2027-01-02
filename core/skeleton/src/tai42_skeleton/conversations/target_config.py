@@ -14,17 +14,17 @@ through :meth:`~ConversationTargetConfigStore.list`.
 from __future__ import annotations
 
 import logging
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_key_text
 
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.store_snapshot import StoreSnapshot, new_write_token
+from tai42_skeleton.conversations.store_snapshot import StoreSnapshot, load_snapshot, new_write_token
 from tai42_skeleton.operations.errors import NotSupportedError
-from tai42_skeleton.utils.redis_typing import awaited, eval_script
+from tai42_skeleton.utils.redis_typing import eval_script
 
 if TYPE_CHECKING:
     from tai42_skeleton.tools.binding_save import BindingRegion
@@ -66,11 +66,6 @@ return removed
 """
 
 
-def _as_str(value: Any) -> str:
-    """Normalize Redis's ``bytes``-or-``str`` return to ``str``."""
-    return value.decode() if isinstance(value, bytes) else value
-
-
 def _member(target_kind: str, target_name: str) -> str:
     """The index member for a config key — the row-key suffix.
 
@@ -78,6 +73,11 @@ def _member(target_kind: str, target_name: str) -> str:
     row key it names.
     """
     return f"{target_kind}:{target_name}"
+
+
+def _keyed_config(_member: str, row: str) -> tuple[tuple[str, str], TargetConversationConfig]:
+    config = TargetConversationConfig.model_validate_json(row)
+    return (config.target_kind, config.target_name), config
 
 
 class ConversationTargetConfigStore:
@@ -127,10 +127,10 @@ class ConversationTargetConfigStore:
         snapshot = await self._load_configs()
         if _member(target_kind, target_name) in snapshot.unreadable:
             async with client_ctx(RedisClient, self.settings.redis) as r:
-                raw = await awaited(r.get(self.settings.keyspace.target_config_key(target_kind, target_name)))
+                raw = await redis_key_text(r, self.settings.keyspace.target_config_key(target_kind, target_name))
             if raw is None:
                 return None
-            return TargetConversationConfig.model_validate_json(_as_str(raw))
+            return TargetConversationConfig.model_validate_json(raw)
         return snapshot.rows.get((target_kind, target_name))
 
     async def delete(self, target_kind: str, target_name: str) -> bool:
@@ -161,37 +161,19 @@ class ConversationTargetConfigStore:
         return dict(snapshot.rows), len(snapshot.unreadable)
 
     async def _load_configs(self) -> StoreSnapshot[tuple[str, str], TargetConversationConfig]:
-        """The config snapshot current for the map's write token, re-loaded when the token moved.
-
-        The token is read FIRST: a write landing between it and the row reads leaves the new
-        snapshot tagged with the older token, so the next read loads again.
-        """
+        """The config snapshot current for the map's write token, re-loaded when the token moved."""
+        keyspace = self.settings.keyspace
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            token = await awaited(r.get(self.settings.keyspace.target_config_version_key))
-            token = None if token is None else _as_str(token)
-            held = self._snapshot
-            if held is not None and held.token == token:
-                return held
-            members = await awaited(r.smembers(self.settings.keyspace.target_config_names_key))
-            member_list = sorted(_as_str(member) for member in members)
-            prefix = self.settings.keyspace.target_config_key_prefix
-            raws = await awaited(r.mget([f"{prefix}{member}" for member in member_list])) if member_list else []
-        configs: dict[tuple[str, str], TargetConversationConfig] = {}
-        unreadable: set[str] = set()
-        for member, raw in zip(member_list, raws, strict=True):
-            if raw is None:
-                # Indexed member with no row: a corrupt state (the row key never expires).
-                logger.warning("conversations: config member %r is indexed but has no row; skipping", member)
-                unreadable.add(member)
-                continue
-            try:
-                config = TargetConversationConfig.model_validate_json(_as_str(raw))
-            except ValueError:
-                logger.warning("conversations: config member %r has an unparseable row and was skipped", member)
-                unreadable.add(member)
-                continue
-            configs[(config.target_kind, config.target_name)] = config
-        snapshot = StoreSnapshot(token=token, rows=MappingProxyType(configs), unreadable=frozenset(unreadable))
+            snapshot = await load_snapshot(
+                r,
+                self._snapshot,
+                version_key=keyspace.target_config_version_key,
+                index_key=keyspace.target_config_names_key,
+                row_key=lambda member: f"{keyspace.target_config_key_prefix}{member}",
+                parse=_keyed_config,
+                member_noun="config member",
+                logger=logger,
+            )
         self._snapshot = snapshot
         return snapshot
 

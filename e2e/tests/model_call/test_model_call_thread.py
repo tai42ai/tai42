@@ -27,7 +27,7 @@ from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.session_setup import person, person_key
 from tai42_e2e.stack import TaiStack
 
-from ._model_call_pause_support import HOLD, held, holding
+from ._model_call_pause_support import HOLD, held, holding, waiting_call
 from ._model_call_support import (
     called,
     ended_row,
@@ -85,9 +85,7 @@ async def test_two_calls_at_once_on_a_thread_run_one_after_the_other(
     running = asyncio.create_task(called(api, {"input": text_input(first), "tools": [HOLD], "thread": thread}))
     await held(stack, hold)
     other = api.at(stack.base_url(stack.port_b))
-    waiting = asyncio.create_task(called(other, {"input": text_input(second), "thread": thread}))
-    await asyncio.sleep(2)  # noqa: TID251 — the second call reaches the thread the first one holds
-    assert not waiting.done()
+    waiting = await waiting_call(other, {"input": text_input(second), "thread": thread})
     assert len(llm_stub.requests) == 1
     stack.infra.redis.release(hold)
 

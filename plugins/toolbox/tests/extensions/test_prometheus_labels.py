@@ -19,7 +19,7 @@ from fastmcp import Context
 from fastmcp.tools import FunctionTool
 from prometheus_client import REGISTRY, generate_latest
 from prometheus_client.parser import text_string_to_metric_families
-from pydantic import BaseModel, Field, RootModel
+from pydantic import BaseModel, ConfigDict, Field, RootModel, create_model
 from pydantic_core import to_jsonable_python
 from tai42_contract.secrets import SecretValue
 from tai42_kit.utils.data.json_schema_util import (
@@ -150,17 +150,20 @@ class _Items(BaseModel):
     items: Iterable[int]
 
 
-class _ExtraItems(BaseModel, extra="allow"):
-    __pydantic_extra__: dict[str, Iterable[int]]
+_ExtraItems = create_model(
+    "_ExtraItems",
+    __config__=ConfigDict(extra="allow"),
+    __pydantic_extra__=(dict[str, Iterable[int]], Field(init=False)),
+)
 
 
 class _RootItems(RootModel[Iterable[int]]):
-    def __iter__(self) -> Iterator[int]:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def __iter__(self) -> Any:
         return iter(self.root)
 
 
 class _Names(RootModel[list[str]]):
-    def __iter__(self) -> Iterator[str]:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def __iter__(self) -> Any:
         return iter(self.root)
 
 

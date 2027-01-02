@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import create_autospec
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -26,7 +27,11 @@ from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup import schedules_section
-from tai42_skeleton.conversations.target_config import restore_target_config, write_target_config
+from tai42_skeleton.conversations.target_config import (
+    ConversationTargetConfigStore,
+    restore_target_config,
+    write_target_config,
+)
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.presets import definition
@@ -45,6 +50,7 @@ from .._fakes.jq_owner_views import serve_owner_views
 from .._fakes.live_principals import every_owner_live
 from .._fakes.ownership_check import every_role_reads_every_feature
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
+from ..states.fake_service_store import fake_store_of
 from ._binding_save_fixtures import (
     STATE,
     TEMPLATE,
@@ -52,7 +58,6 @@ from ._binding_save_fixtures import (
     Stored,
     binding,
     door_app,
-    fake_store,
     guarded_service,
     owned_by,
     template,
@@ -78,7 +83,7 @@ def _scoped(program: str) -> StateBinding:
 
 async def _declared(svc: StatesService, owner: str = "bob", *, enabled: bool = True) -> None:
     await svc.put_declaration(STATE)
-    fake_store(svc).own_state(STATE.name, StateOwnership(owner=owner, enabled=enabled))
+    fake_store_of(svc).own_state(STATE.name, StateOwnership(owner=owner, enabled=enabled))
 
 
 # -- the use of a state ---------------------------------------------------------------------------
@@ -105,11 +110,11 @@ async def test_a_save_is_the_saver_s_use_of_the_state_it_names(
     with pytest.raises(RecordOutOfReachError, match=refusal):
         await save(svc)
 
-    fake_store(svc).own_state(STATE.name, StateOwnership(owner="bob", enabled=False))
+    fake_store_of(svc).own_state(STATE.name, StateOwnership(owner="bob", enabled=False))
     with pytest.raises(RecordDisabledError):
         await save(svc)
 
-    fake_store(svc).own_state(STATE.name, StateOwnership(owner="bob"))
+    fake_store_of(svc).own_state(STATE.name, StateOwnership(owner="bob"))
     await save(svc)
 
 
@@ -127,11 +132,11 @@ async def _attached(svc: StatesService) -> None:
     """``alice``'s template attached on ``bob``'s state, shared with him; no more once this returns."""
     await _declared(svc)
     await svc.put_template(template("free"), replace=False)
-    fake_store(svc).own_template(
+    fake_store_of(svc).own_template(
         TEMPLATE, StateTemplateOwnership(owner="alice", visibility="shared", shared_with=["bob"])
     )
     await svc.attach(STATE.name, TEMPLATE, AttachBody(path=[TEMPLATE]))
-    fake_store(svc).own_template(TEMPLATE, StateTemplateOwnership(owner="alice"))
+    fake_store_of(svc).own_template(TEMPLATE, StateTemplateOwnership(owner="alice"))
 
 
 _ATTACHES = binding(templates=[TEMPLATE])
@@ -146,21 +151,21 @@ async def test_a_save_that_uses_a_template_the_state_s_owner_can_no_longer_use_i
     with pytest.raises(RecordOutOfReachError, match=rf"^state template {TEMPLATE} is not yours or does not exist$"):
         await validate_binding(door_app(svc), used, holder=_HOOK)
 
-    fake_store(svc).own_template(TEMPLATE, StateTemplateOwnership(owner="bob", enabled=False))
+    fake_store_of(svc).own_template(TEMPLATE, StateTemplateOwnership(owner="bob", enabled=False))
     with pytest.raises(RecordDisabledError):
         await validate_binding(door_app(svc), used, holder=_HOOK)
 
 
 async def test_the_template_is_asked_of_the_state_s_owner_whoever_saves(svc: StatesService) -> None:
     await _attached(svc)
-    fake_store(svc).own_state(STATE.name, StateOwnership(owner="alice", visibility="shared", shared_with=["bob"]))
+    fake_store_of(svc).own_state(STATE.name, StateOwnership(owner="alice", visibility="shared", shared_with=["bob"]))
 
     await validate_binding(door_app(svc), _CALLS, holder=_HOOK)
 
 
 async def test_a_save_of_a_template_deleted_under_its_state_is_refused(svc: StatesService) -> None:
     await _attached(svc)
-    del fake_store(svc).templates[TEMPLATE]
+    del fake_store_of(svc).templates[TEMPLATE]
 
     with pytest.raises(StateNotFoundError, match=rf"^state template {TEMPLATE} does not exist \(deleted\)$"):
         await validate_binding(door_app(svc), _ATTACHES, holder=_HOOK)
@@ -198,9 +203,11 @@ async def _hook_restored(_svc: StatesService, binding: StateBinding) -> None:
     await InMemoryHooksManager(HooksSettings()).restore(_hook(binding))
 
 
-class _Configs:
-    async def upsert(self, _config: TargetConversationConfig) -> bool:
-        return True
+def _configs() -> ConversationTargetConfigStore:
+    """A config store that takes every config it is given."""
+    store = create_autospec(ConversationTargetConfigStore, instance=True)
+    store.upsert.return_value = True
+    return store
 
 
 def _config(binding: StateBinding) -> TargetConversationConfig:
@@ -208,11 +215,11 @@ def _config(binding: StateBinding) -> TargetConversationConfig:
 
 
 async def _config_saved(_svc: StatesService, binding: StateBinding) -> None:
-    await write_target_config(_config(binding), store=_Configs())  # type: ignore[arg-type]  # the upsert alone
+    await write_target_config(_config(binding), store=_configs())
 
 
 async def _config_restored(_svc: StatesService, binding: StateBinding) -> None:
-    await restore_target_config(_config(binding), store=_Configs())  # type: ignore[arg-type]  # the upsert alone
+    await restore_target_config(_config(binding), store=_configs())
 
 
 async def _schedule_saved(svc: StatesService, binding: StateBinding) -> None:

@@ -44,12 +44,12 @@ _WORKER_SCRIPT = textwrap.dedent(
 
     os.environ["TAI_PROCESS_PRELUDE"] = "gevent.monkey:patch_all"
 
-    import json, logging, sys, time
+    import importlib, json, logging, sys, time
     from pathlib import Path
 
     redis_url, tests_dir, liveness_path, body, seconds = sys.argv[1:6]
     sys.path.insert(0, tests_dir)
-    import conftest  # noqa: F401
+    importlib.import_module("conftest")
 
     from tai42_kit.liveness import LivenessFile
 

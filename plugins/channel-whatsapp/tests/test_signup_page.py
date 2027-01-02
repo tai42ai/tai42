@@ -10,8 +10,6 @@ from tai42_contract.app import tai42_app
 from tai42_kit.page_style import THEMED_PAGE_STYLE
 from tai42_kit.settings import reset_all_settings
 
-import tai42_channel_whatsapp.signup_page  # noqa: F401  (route registration side-effect)
-
 from .conftest import APP_SECRET, VERIFY_TOKEN, _StubApp, build_request, route_at
 
 _QUERY = {"state": "flow-state-1", "operation": "connect"}

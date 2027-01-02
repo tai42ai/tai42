@@ -152,11 +152,11 @@ def parse_packaged_spec(package_root: Traversable, read: InstalledDistribution) 
     try:
         return parse_plugin_spec(data, source=str(spec_file))
     except (PluginSpecLoadError, ValidationError) as exc:
-        verdict = distribution_compat(read)
-        if verdict.status == "incompatible":
+        refusal = distribution_compat(read).refusal
+        if refusal is not None:
             raise InstalledSpecError(
                 f"the plugin spec packaged in distribution {read.name!r} at {spec_file} is written for another "
-                f"contract and cannot be read: {verdict.reason}"
+                f"contract and cannot be read: {refusal}"
             ) from exc
         raise InstalledSpecError(
             f"invalid plugin spec packaged in distribution {read.name!r} at {spec_file}: {exc}"

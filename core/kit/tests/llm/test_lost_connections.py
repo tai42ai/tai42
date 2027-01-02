@@ -6,16 +6,19 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from importlib import import_module
 from typing import Any
 
 import pytest
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.tools.retry import FailureState, raised_state
 
-import tai42_kit.clients.error_kinds  # noqa: F401  (importing it registers the kinds)
 from tai42_kit.llm import models
 
 from ._provider_stub import PROVIDERS, VENDOR_IMPORT_WARNINGS
+
+# Importing the module registers the error kinds.
+import_module("tai42_kit.clients.error_kinds")
 
 pytestmark = VENDOR_IMPORT_WARNINGS
 
@@ -58,7 +61,7 @@ async def _hanging_up_inside_the_answer() -> AsyncIterator[str]:
 async def test_a_lost_connection_is_unavailable_and_leaves_the_run_not_known(provider: str, server: Any) -> None:
     async with server() as url:
         llm = models._build_llm(provider, model="m", **PROVIDERS[provider][0](url), **_ONE_TRY.get(provider, {}))
-        with pytest.raises(Exception) as raised:  # noqa: PT011 -- each provider raises its own class
+        with pytest.raises(Exception) as raised:  # noqa: PT011 - each provider's client raises its own class; its kind is read below
             await llm.ainvoke("go")
     assert error_kind(raised.value) is ErrorKind.UNAVAILABLE
     assert raised_state(raised.value) is FailureState.NOT_KNOWN

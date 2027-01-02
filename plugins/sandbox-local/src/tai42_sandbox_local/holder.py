@@ -247,6 +247,12 @@ def _write_whole(descriptor: int, data: bytes) -> None:
         data = data[os.write(descriptor, data) :]
 
 
+def _report(line: str) -> None:
+    """Write ``line`` to the holder's stdout, which whoever started it reads."""
+    sys.stdout.write(f"{line}\n")
+    sys.stdout.flush()
+
+
 def main(argument: str) -> int:
     """Set up, report, wait to be kept, and serve until killed; return the exit code of a holder not kept."""
     # The first process of a pid namespace takes no signal of the session's that it does not handle.
@@ -255,10 +261,10 @@ def main(argument: str) -> int:
     try:
         rules, result = _set_up(plan)
     except _SetUpError as error:
-        print(" ".join(str(error).split()), flush=True)  # noqa: T201 - the report is the holder's stdout
+        _report(" ".join(str(error).split()))
         return 1
     woken = _watch_children()
-    print(READY, flush=True)  # noqa: T201 - the report is the holder's stdout
+    _report(READY)
     if sys.stdin.readline() != f"{KEEP}\n":
         return 0
     _reap()

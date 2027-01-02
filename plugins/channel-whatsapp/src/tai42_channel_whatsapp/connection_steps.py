@@ -61,7 +61,7 @@ async def _account(phone_number_id: str, waba_id: str, access_token: SecretStr) 
     )
 
 
-async def verify(way: str, fields: Mapping[str, SecretStr]) -> Account:
+async def verify(way: str, fields: Mapping[str, SecretStr]) -> Account:  # noqa: ARG001 - a step is told the way; the pasted fields say all
     """The number the pasted values name, read with the pasted token."""
     with _refusing():
         return await _account(
@@ -70,7 +70,10 @@ async def verify(way: str, fields: Mapping[str, SecretStr]) -> Account:
 
 
 async def exchange(
-    code: str, extras: Mapping[str, str], values: Mapping[str, SecretStr], account: Account | None
+    code: str,
+    extras: Mapping[str, str],
+    values: Mapping[str, SecretStr],  # noqa: ARG001 - the step's parameter; the signup's code and extras say all
+    account: Account | None,
 ) -> ExternalCredential:
     """The access token the sign-up's ``code`` is exchanged for, and the number read with it.
 
@@ -87,7 +90,8 @@ async def exchange(
                 "entering its values yourself."
             )
         account = Account(identity=phone_number_id, details={"waba_id": waba_ids[0]})
-    assert account.identity is not None  # noqa: S101 every connection of this connector names its number
+    if account.identity is None:
+        raise RuntimeError("the connection's record names no number")
     settings = whatsapp_settings()
     with _refusing():
         response = await send_request(
@@ -117,7 +121,8 @@ async def after_connect(connection: ConnectionRecord) -> None:
     """
     settings = whatsapp_settings()
     phone_number_id = connection.account_identity
-    assert phone_number_id is not None  # noqa: S101 either way of connecting names the number
+    if phone_number_id is None:
+        raise RuntimeError("the connection's record names no number")
     access_token = connection.config_values["access_token"]
     with _refusing():
         await send_request(
@@ -136,7 +141,7 @@ async def after_connect(connection: ConnectionRecord) -> None:
         await provision_flow_encryption(phone_number_id, access_token)
 
 
-async def revoke(connection: ConnectionRecord) -> Literal["skipped"]:
+async def revoke(connection: ConnectionRecord) -> Literal["skipped"]:  # noqa: ARG001 - the step's parameter; no connection's token is ended here
     """Answer ``skipped``: Meta documents no call that ends one number's subscription or its token."""
     return "skipped"
 

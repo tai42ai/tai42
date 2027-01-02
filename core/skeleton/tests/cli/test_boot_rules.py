@@ -28,7 +28,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from tai42_kit.settings import reset_all_settings
@@ -45,6 +45,7 @@ from tai42_skeleton.manifest import Manifest as ConcreteManifest
 from .._deployment_env import recapture_deployment_env
 from .._fakes.bus import FakeBus
 from .._worker_bus import disable_bus, enable_bus
+from ..app._config_managers import EnvConfig
 
 if TYPE_CHECKING:
     from tai42_skeleton.manifest import Manifest
@@ -575,7 +576,7 @@ class _Lifecycle(TaiMCPLifecycleMixin):
     def __init__(self) -> None:
         super().__init__()
         self.started_with: object | None = None
-        self._scaffold_core = ServingCore(cast("object", self), args=(), auth=None, kwargs={"name": "boot-rules"})  # type: ignore[arg-type]
+        self._scaffold_core = ServingCore(cast("Any", self), args=(), auth=None, kwargs={"name": "boot-rules"})
 
     def _mcp_tools(self, config, tools):  # abstract in the mixin
         pass
@@ -634,16 +635,6 @@ class _BootRulesPassedError(Exception):
     """Raised once the last boot rule passed, in place of the boot steps that follow it."""
 
 
-class _StoredEnv:
-    """A config manager whose stored env is ``env``."""
-
-    def __init__(self, env: dict[str, str]) -> None:
-        self._env = env
-
-    def read_env(self) -> dict[str, str]:
-        return dict(self._env)
-
-
 def _booting_lifecycle(monkeypatch: pytest.MonkeyPatch, stored_env: dict[str, str]) -> _Lifecycle:
     """A lifecycle over ``stored_env`` whose boot stops with :class:`_BootRulesPassedError` after its boot rules."""
 
@@ -665,7 +656,7 @@ def _booting_lifecycle(monkeypatch: pytest.MonkeyPatch, stored_env: dict[str, st
         else:
             _unset(monkeypatch, name)
     lifecycle = _Lifecycle()
-    lifecycle._config_manager = cast("object", _StoredEnv(stored_env))  # type: ignore[assignment]
+    lifecycle._config_manager = EnvConfig(stored_env)
     # The boot env bridge builds the worker bus and reads the fleet's names on it.
     monkeypatch.setattr(lifecycle, "_build_bus", lambda kind: FakeBus(remotes=[]))
     return lifecycle

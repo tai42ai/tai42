@@ -118,7 +118,7 @@ async def resolve_caller() -> Caller:
     try:
         standing = await resolve_standing(enforcer, caller_id, version=version, verified_claims=None)
     except StandingDenied as denied:
-        logger.error(  # noqa: TRY400 a refusal outcome with its reason, not an unexpected error — no traceback
+        logger.error(  # noqa: TRY400 - the door answers a fixed 403: the person and the reason stand here alone
             "access_control: acting principal %s cannot carry authority (%s on %s); refusing the operation",
             caller_id,
             denied.reason.value,

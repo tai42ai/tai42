@@ -34,15 +34,6 @@ def test_with_fallbacks_empty_user_config():
     assert _Cfg().with_fallbacks(cast(dict, None)) == {"host": "localhost", "port": 8080}
 
 
-def test_load_with_fallbacks_parses_json():
-    merged = _Cfg().load_with_fallbacks('{"host": "remote"}')
-    assert merged == {"host": "remote", "port": 8080}
-
-
-def test_load_with_fallbacks_empty_string_uses_defaults():
-    assert _Cfg().load_with_fallbacks("") == {"host": "localhost", "port": 8080}
-
-
 def test_setup_logging_sets_root_level(root_logger_restored):
     setup_logging(LoggingSettings(log_level="WARNING"))
     assert root_logger_restored.level == logging.WARNING
@@ -61,7 +52,7 @@ def test_setup_logging_format_includes_logger_name(root_logger_restored):
     setup_logging(LoggingSettings(log_level="INFO"))
     formatter = root_logger_restored.handlers[0].formatter
     assert formatter is not None
-    assert "%(name)s" in formatter._fmt  # type: ignore[union-attr]
+    assert "%(name)s" in formatter._fmt
 
 
 def test_setup_logging_rejects_unknown_level():
@@ -79,13 +70,6 @@ def test_logging_settings_validates_and_uppercases():
 def test_logging_settings_rejects_unknown_level():
     with pytest.raises(ValueError, match="Invalid log level"):
         LoggingSettings(log_level="LOUD")
-
-
-def test_logging_settings_is_enabled_for():
-    s = LoggingSettings(log_level="WARNING")
-    assert s.is_enabled_for("ERROR") is True
-    assert s.is_enabled_for("DEBUG") is False
-    assert s._level_num() == logging.WARNING
 
 
 # -- access-log query-value masking --------------------------------------------

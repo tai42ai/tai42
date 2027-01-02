@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
+
+from langgraph.checkpoint.serde.types import _DeltaSnapshot
 
 from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, ValueChunker
+from tai42_kit.llm.checkpoint.pre_encoded import PreEncodedValue
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -46,6 +49,19 @@ class CheckpointWrite:
         It is the form the saver's guarded serializer stores, so the saver reads it back.
         """
         return cast("_GuardedSerializer", self.saver.serde).inline_form(encoded)
+
+    def encoded_form(self, value: Any, chunker: ValueChunker) -> PreEncodedValue:
+        """``value`` chunked by ``chunker``, as the saver is handed it: encoded once, its large values referenced."""
+        rewritten, encoded = chunker.chunk(value)
+        return PreEncodedValue(self.inline_form(encoded), references=rewritten is not value)
+
+    def channel_form(self, value: Any, chunker: ValueChunker) -> Any:
+        """The :meth:`encoded_form` of a channel's ``value``; a delta snapshot is handed back rebuilt."""
+        if isinstance(value, _DeltaSnapshot):
+            # The saver marks a snapshot by its type: it stays one, its payload chunked in place.
+            snapshot, _encoded = chunker.chunk(value)
+            return snapshot
+        return self.encoded_form(value, chunker)
 
     async def store(self, digests: Collection[str], blobs: Mapping[str, tuple[str, bytes]]) -> None:
         """Have every digest of ``digests`` held when the write lands, a missing one stored from ``blobs``."""

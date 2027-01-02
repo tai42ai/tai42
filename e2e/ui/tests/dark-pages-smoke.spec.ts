@@ -19,8 +19,9 @@
  * full-default-surface regression. A curated manifest that omits a router is what
  * leaves the corresponding page dark — the failure class this guards.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { seedCredential } from './helpers';
 
 test.describe('', { tag: needs('setting:default-routers-all') }, () => {
@@ -38,7 +39,7 @@ test.describe('', { tag: needs('setting:default-routers-all') }, () => {
    * must not assert. The Marketplace nav link still renders (its `/api/marketplace`
    * door is mounted under `default_routers="all"`); only its page is left uncovered.
    */
-  const NAV_PAGES: ReadonlyArray<{ readonly navLabel: string; readonly heading: string }> = [
+  const NAV_PAGES: readonly { readonly navLabel: string; readonly heading: string }[] = [
     // Dashboard lead row.
     { navLabel: 'Dashboard', heading: 'Dashboard' },
     // Capabilities.
@@ -71,7 +72,13 @@ test.describe('', { tag: needs('setting:default-routers-all') }, () => {
   ];
 
   /** The grouped nav's five section headers, in render order under the Dashboard row. */
-  const NAV_SECTIONS = ['Capabilities', 'Connections', 'Doors', 'Activity', 'Administration'] as const;
+  const NAV_SECTIONS = [
+    'Capabilities',
+    'Connections',
+    'Doors',
+    'Activity',
+    'Administration',
+  ] as const;
 
   /**
    * Assert the routed feature page came up cleanly: its own heading is visible and

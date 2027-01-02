@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from typing import Protocol
+from typing import Protocol, override
 
 from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary
 
@@ -38,12 +38,14 @@ class JqLibraryProvider(Protocol):
         ...
 
 
-class _NoLibrary:
+class _NoLibrary(JqLibraryProvider):
     """The provider of a process with no library: every view is :data:`NO_LIBRARY`."""
 
+    @override
     async def view_of(self, owner: str | None) -> JqLibrary:
         return NO_LIBRARY
 
+    @override
     def note_reads(self, files: Iterable[str]) -> None:
         """Nothing is recorded: no composition reaches a file."""
 

@@ -405,8 +405,8 @@ async def _resolve_principal_policies(
         )
         contexts = await live_contexts(enforcer, standing)
     except StandingDenied as denied:
-        if denied.reason is StandingDenyReason.FINGERPRINT_MISMATCH:
-            assert bound_fingerprint is not None  # noqa: S101 (a fingerprint is asserted only when one is bound)
+        # Only a bound fingerprint is ever found not to match.
+        if bound_fingerprint is not None and denied.reason is StandingDenyReason.FINGERPRINT_MISMATCH:
             raise identity_authority_refusal(user_id, denied, bound_fingerprint=bound_fingerprint) from denied
         raise PermissionDeniedError(STANDING_REFUSALS[denied.reason]) from denied
     except Exception as exc:

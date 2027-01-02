@@ -213,12 +213,11 @@ def _launch(descriptor: ConnectorDescriptor, sub_service: str) -> SubServiceLaun
     return SubServiceLaunchView(type=server.type, url=server.url)
 
 
-def _source_view(
-    source: MarketplaceSource | CustomSource, record: CustomConnectorRecord | None, told: _Told
-) -> MarketplaceSourceView | CustomSourceView:
+def _source_view(entry: ConnectorEntry, told: _Told) -> MarketplaceSourceView | CustomSourceView:
+    source = entry.source
     if isinstance(source, MarketplaceSource):
         return MarketplaceSourceView(item=source.item, plugin=source.plugin)
-    assert record is not None  # noqa: S101 a custom connector's record is read with it
+    record = told.records[entry.descriptor.id]
     return CustomSourceView(
         type=record.type,
         owner=record.owner,
@@ -249,7 +248,7 @@ def _view(entry: ConnectorEntry, told: _Told) -> ConnectorView:
     connection_settings = connection_steps(descriptor.id).connection_settings
     return ConnectorView(
         **_facts(entry, told),
-        source=_source_view(entry.source, record, told),
+        source=_source_view(entry, told),
         sub_services=[
             SubServiceView(**each.model_dump(), launch=_launch(descriptor, each.id))
             for each in _sub_services(descriptor)

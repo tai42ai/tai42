@@ -96,7 +96,7 @@ class PoolServer:
         except EndNotReceivedError:
             # The job's socket no longer exists, so its client reads it closed and raises; the
             # message is consumed, so serving goes on with the next one.
-            logger.error(  # noqa: TRY400 - the line names the cause; its traceback adds nothing
+            logger.error(  # noqa: TRY400 - the one report of it here; the text is the whole cause, no descriptor free
                 "a compute job was not taken: this process has no file descriptor free for its socket; "
                 "its caller raises"
             )
@@ -142,7 +142,7 @@ class PoolServer:
     async def _outcome(self, request: bytes) -> JobOutcome | Exception:
         name = "a compute job"
         try:
-            payload, name, timeout = pickle.loads(request)  # noqa: S301 - sent by a client holding the rendezvous
+            payload, name, timeout = pickle.loads(request)  # noqa: S301 - sent by a forked descendant holding the rendezvous, or by the process that started this host
             return await self._own_pool().run_packed(payload, name, timeout=timeout)
         except _POOL_ERRORS as exc:
             return exc
@@ -200,7 +200,7 @@ class ComputePoolClient:
             loop = asyncio.get_running_loop()
             try:
                 await loop.sock_sendall(mine, request)
-                reply = pickle.loads(await _read_frame(loop, mine))  # noqa: S301 - sent by the serving process
+                reply = pickle.loads(await _read_frame(loop, mine))  # noqa: S301 - the outcome the serving process sent over this job's own socket
             except (EOFError, BrokenPipeError, ConnectionResetError) as exc:
                 raise ComputePoolUnavailableError(
                     f"the process holding the compute pool gave no result for {name}: "

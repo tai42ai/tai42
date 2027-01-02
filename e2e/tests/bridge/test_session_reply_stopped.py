@@ -20,7 +20,7 @@ from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_log import events_named
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import (
     BridgeHarness,

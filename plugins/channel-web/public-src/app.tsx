@@ -16,7 +16,7 @@
  * and the visitor is asked to reload, which is the one thing that mints a new one.
  */
 import type { ReactElement } from 'react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { EndedBanner } from '@/chat-banner';
 import { BrokenBody } from '@/chat-broken-body';
@@ -29,6 +29,7 @@ import { buildTranscriptEntries } from '@/transcript-entries';
 import { useDropZone, useUploads } from '@/uploads';
 import { useAnswerSubmit } from '@/use-answer-submit';
 import { useChatStream } from '@/use-chat-stream';
+import { useCommittedRef } from '@/use-committed-ref';
 import { useConversationReset } from '@/use-conversation-reset';
 import { useOutbox } from '@/use-outbox';
 import { useTypingIndicator } from '@/use-typing-indicator';
@@ -115,14 +116,13 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
   // browser's cookie changed under this page (the link loaded twice, a new conversation
   // started in another tab). The stream reopens on the conversation the cookie now names;
   // after a send, its replay carries the message just sent and the reply that follows.
-  const streamVisitorIdRef = useRef<string | null>(null);
-  streamVisitorIdRef.current = stream.visitorId;
+  const streamVisitorIdRef = useCommittedRef(stream.visitorId);
   const { restartStream } = reset;
   const onEnteredConversation = useCallback(
     (visitorId: string) => {
       if (visitorId !== streamVisitorIdRef.current) restartStream();
     },
-    [restartStream],
+    [restartStream, streamVisitorIdRef],
   );
 
   const typing = useTypingIndicator({ working: stream.working, ended, streamHealthy });
@@ -149,12 +149,14 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
     onSessionEnded: reset.endConversation,
   });
 
-  resetLocalStateRef.current = () => {
-    outbox.clear();
-    uploads.clear();
-    setDraft('');
-    typing.clearTyping();
-  };
+  useLayoutEffect(() => {
+    resetLocalStateRef.current = () => {
+      outbox.clear();
+      uploads.clear();
+      setDraft('');
+      typing.clearTyping();
+    };
+  }, [outbox, uploads, typing]);
 
   const send = outbox.send;
   // The composer's own submission: send the draft with its ready attachments and,

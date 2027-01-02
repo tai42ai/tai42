@@ -16,21 +16,24 @@ that a mock twilio leg stays loopback whatever else is real and whether or not
 from __future__ import annotations
 
 from collections.abc import Iterable
-from types import SimpleNamespace
+from dataclasses import replace
 
 import pytest
 
-from ._support import TwilioCase  # pyright: ignore[reportMissingImports]
+from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.topology import Topology
+
+from ..harness._unbooted_stack import UnbootedStack, unbooted_config
+from ._support import TwilioCase
 
 pytestmark = pytest.mark.needs("no-stack")
 
 
 def _case(*, public_base_url: str | None, real: Iterable[str] = ()) -> TwilioCase:
-    real_services = frozenset(real)
-    settings = SimpleNamespace(is_real=lambda service: service in real_services)
-    config = SimpleNamespace(public_base_url=public_base_url)
-    stack = SimpleNamespace(config=config, infra=SimpleNamespace(settings=settings), host="127.0.0.1", port_b=8002)
-    return TwilioCase(stack, None)  # type: ignore[arg-type]
+    config = replace(unbooted_config(topology=Topology.REPLICAS), public_base_url=public_base_url)
+    stack = UnbootedStack(config, HarnessSettings(real=",".join(real)))
+    stack.app_ports = [8001, 8002]
+    return TwilioCase(stack, None)
 
 
 def test_mock_leg_binds_loopback_when_public_base_url_unset() -> None:

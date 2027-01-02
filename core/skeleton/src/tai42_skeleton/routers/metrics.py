@@ -54,6 +54,6 @@ register_door(METRICS_DOOR)
     authed=True,
     action="read",
 )
-async def metrics_scrape(request: Request) -> Response:
+async def metrics_scrape(request: Request) -> Response:  # noqa: ARG001 - the server hands every route handler its request
     """Render the Prometheus exposition text for a scrape."""
     return Response(render_metrics(), media_type="text/plain")

@@ -36,9 +36,13 @@ from tai42_contract.tools import (
 from tai42_kit.utils.error_text import error_text, failure_text
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
+from tai42_skeleton.access_control.management import shown_principal_name
 from tai42_skeleton.app.instance import running_app
 from tai42_skeleton.app.root_task import spawn_root_task
+from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.connectors.command_server.asking import OwnerAsking
+from tai42_skeleton.interactions.kill import kill_run_if_pending
+from tai42_skeleton.runs.chokepoint import summed_usage
 from tai42_skeleton.runs.connections_used import noting_call_connection
 from tai42_skeleton.runs.nested_calls import nested_call_entry, recorded_digest, recorded_error, recorded_result
 from tai42_skeleton.states.context import state_context
@@ -203,10 +207,6 @@ class CarryingCall:
 
         The entry's digest is of the arguments as recorded; the dispatch takes them as given.
         """
-        # Imported here: each reaches the tools' dispatch, which imports this module.
-        from tai42_skeleton.access_control.management import shown_principal_name
-        from tai42_skeleton.runs.chokepoint import summed_usage
-
         owner = self._asking.server.owner
         ran_as = None if owner == self._principal else await shown_principal_name(owner)
         digest: str | None = None
@@ -242,10 +242,6 @@ class CarryingCall:
 
     async def _dispatch(self, name: str, arguments: dict[str, Any], usage: list[TokenUsage]) -> Any:
         """Dispatch ``name`` as the outermost run of the door ``code``; one that pauses is taken down whole."""
-        # Imported here: each reaches the tools' dispatch, which imports this module.
-        from tai42_skeleton.authz.execution import bind_execution_identity
-        from tai42_skeleton.interactions.kill import kill_run_if_pending
-
         asking = self._asking
         async with bind_execution_identity(
             asking.runs_as,
@@ -255,7 +251,8 @@ class CarryingCall:
         ):
             with state_context(StateContext(door=CODE_DOOR.name, candidates=None, thread=None)), tool_call_frame():
                 run_delivery_id = get_run_delivery_id()
-                assert run_delivery_id is not None  # noqa: S101 the frame opened above binds it
+                if run_delivery_id is None:
+                    raise AssertionError("the frame opened above binds the run's delivery id")
                 try:
                     return await _run_to_its_end(name, arguments, usage)
                 except (asyncio.CancelledError, CallPausedError) as ended:

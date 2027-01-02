@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from tai42_contract.errors import ErrorKind
+from tai42_contract.webhooks.verifier_inputs import header_value, positive_int_from_config, secret_from_config
 
 
 class WebhookVerificationError(Exception):
@@ -147,4 +148,7 @@ __all__ = [
     "SeenSetClaim",
     "WebhookVerificationError",
     "WebhookVerifier",
+    "header_value",
+    "positive_int_from_config",
+    "secret_from_config",
 ]

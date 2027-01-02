@@ -48,7 +48,7 @@ class JqLibraryFileError(JqLibraryError):
         return f"jq library file {self.file!r}{self.reason}"
 
 
-class LibraryNeeded(Exception):  # noqa: N818 - a worker's answer, not a failure
+class LibraryNeeded(Exception):  # noqa: N818 - a worker's answer, on which the job is sent again with the library
     """A compute worker's answer to a job named with a jq library it does not hold."""
 
     def __init__(self, digest: str) -> None:

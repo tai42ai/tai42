@@ -12,8 +12,9 @@ live-orphan guard. A survivor that never dies raises loudly naming its pid.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
-from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -28,7 +29,7 @@ _WORKER = 12345
 def _handle() -> procs.ProcessHandle:
     handle = procs.ProcessHandle(name="serve-1", argv=[], cwd=Path("."), env={}, log_path=Path("unused.log"))
     handle._pgid = _SID
-    handle._proc = SimpleNamespace(pid=_SID)  # type: ignore[assignment]
+    handle._proc = mock.create_autospec(subprocess.Popen, instance=True, pid=_SID)
     return handle
 
 

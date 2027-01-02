@@ -11,6 +11,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NoReturn
 
 import pytest
 from click.testing import CliRunner, Result
@@ -115,10 +116,8 @@ def test_another_marketplace_operation_holding_the_lock_exits_non_zero(
 ) -> None:
     _seams(monkeypatch, tmp_path, [_ROW], LayingPip())
 
-    @asynccontextmanager
-    async def _held():
+    def _held() -> NoReturn:
         raise OperationInProgressError("another marketplace operation is in progress")
-        yield
 
     monkeypatch.setattr(locks, "fleet_lock", _held)
 
@@ -133,10 +132,8 @@ def test_a_refusal_prints_the_notes_added_to_it(monkeypatch: pytest.MonkeyPatch,
     refusal = OperationInProgressError("another marketplace operation is in progress")
     refusal.add_note("a note added to the refusal")
 
-    @asynccontextmanager
-    async def _held():
+    def _held() -> NoReturn:
         raise refusal
-        yield
 
     monkeypatch.setattr(locks, "fleet_lock", _held)
 

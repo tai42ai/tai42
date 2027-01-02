@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from ipaddress import ip_network
 from typing import Any
@@ -20,10 +20,11 @@ from tai42_contract.sandbox import (
     SandboxSpecRejectedError,
 )
 
-from tai42_kit.sandbox import ClaimRenewal, SandboxSettings
+from tai42_kit.sandbox import ClaimRenewal, ReadyEnvironment, SandboxSettings
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.ledger import CreateOutcome, SessionRow
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
+from tai42_kit.sandbox.provider_seam import ProviderRef
 from tai42_kit.sandbox.reach_in_force import (
     apply_reach,
     public_reach_in_force_is_list,
@@ -152,12 +153,16 @@ async def test_the_way_hosts_addresses_reach_the_providers_write(names: dict[str
     create_compute = sandbox._create_compute
 
     async def _recording(
-        row: SessionRow, spec: SandboxSessionSpec, addresses: Any, environment: Any, renew: ClaimRenewal
-    ) -> Any:
-        seen.append(tuple(addresses))
-        return await create_compute(row, spec, addresses, environment, renew)
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
+    ) -> ProviderRef:
+        seen.append(tuple(way_host_addresses))
+        return await create_compute(row, spec, way_host_addresses, environment, renew)
 
-    sandbox._create_compute = _recording  # type: ignore[method-assign]
+    sandbox._create_compute = _recording
     await sandbox.create_session(session_spec(way_hosts=["way.example.com", "other.example.com"]))
     await sandbox.create_session(session_spec(workspace_key="ws-2"))
 
@@ -476,7 +481,7 @@ async def test_a_trigger_that_finds_a_build_in_flight_waits_for_it_and_reads_eve
         await park_until(release)
         return await apply(reach)
 
-    sandbox._apply_reach_policy = _slow_apply  # type: ignore[method-assign]
+    sandbox._apply_reach_policy = _slow_apply
     first = asyncio.create_task(apply_reach(sandbox, lambda: installed[-1]))
     await wait_reached(applying, "the first build's apply")
     second = asyncio.create_task(apply_reach(sandbox, lambda: installed[-1]))
@@ -509,7 +514,7 @@ async def test_an_earlier_build_is_never_applied_after_a_later_one() -> None:
                 await asyncio.sleep(0)
         return await apply(reach)
 
-    sandbox._apply_reach_policy = _slow_first  # type: ignore[method-assign]
+    sandbox._apply_reach_policy = _slow_first
     earlier = asyncio.create_task(apply_reach(sandbox, _NO_KINDS))
     await wait_reached(applying, "the earlier build's apply")
     sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
@@ -538,10 +543,10 @@ async def _act_whose_apply_raises(sandbox: FakeSandbox) -> None:
     async def _unreadable(reach: ReachPolicy) -> list[str]:
         raise SandboxError("a record could not be read")
 
-    sandbox._apply_reach_policy = _unreadable  # type: ignore[method-assign]
+    sandbox._apply_reach_policy = _unreadable
     with pytest.raises(SandboxError, match="a record could not be read"):
         await apply_reach(sandbox, _NO_KINDS)
-    sandbox._apply_reach_policy = apply  # type: ignore[method-assign]
+    sandbox._apply_reach_policy = apply
 
 
 async def _act_whose_end_raises(sandbox: FakeSandbox) -> None:
@@ -554,7 +559,7 @@ async def _act_whose_end_raises(sandbox: FakeSandbox) -> None:
             raise failures.pop()
         return await destroy(provider_ref)
 
-    sandbox._destroy_compute = _failing_once  # type: ignore[method-assign]
+    sandbox._destroy_compute = _failing_once
     with pytest.raises(SandboxActsFailedError, match="the reach's apply: 1 act"):
         await apply_reach(sandbox, _NO_KINDS)
 
@@ -620,13 +625,13 @@ async def test_the_next_tick_applies_after_an_apply_cancelled_following_a_comple
         return await apply(reach)
 
     sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["198.51.100.0/24"])
-    sandbox._apply_reach_policy = _parked  # type: ignore[method-assign]
+    sandbox._apply_reach_policy = _parked
     cancelled = asyncio.create_task(apply_reach(sandbox, _NO_KINDS))
     await wait_reached(applying, "the second build's apply")
     cancelled.cancel()
     with pytest.raises(asyncio.CancelledError):
         await cancelled
-    sandbox._apply_reach_policy = apply  # type: ignore[method-assign]
+    sandbox._apply_reach_policy = apply
 
     await apply_reach(sandbox, _NO_KINDS)
 
@@ -696,8 +701,8 @@ async def test_a_create_in_flight_is_waited_on_and_its_running_session_ended() -
         return True
 
     read_row = sandbox.session_ledger.read_row
-    sandbox.session_ledger.read_row = _read_row  # type: ignore[method-assign]
-    sandbox.session_ledger.create_in_flight = _in_flight  # type: ignore[method-assign]
+    sandbox.session_ledger.read_row = _read_row
+    sandbox.session_ledger.create_in_flight = _in_flight
     sandbox.untaken_rows = [running.id]
 
     assert len(await apply_reach(sandbox, _NO_KINDS)) == 1
@@ -715,8 +720,8 @@ async def test_a_create_whose_claim_lapsed_is_left_to_the_recovery() -> None:
     async def _in_flight(row_id: str) -> bool:
         return False
 
-    sandbox.session_ledger.read_row = _read_row  # type: ignore[method-assign]
-    sandbox.session_ledger.create_in_flight = _in_flight  # type: ignore[method-assign]
+    sandbox.session_ledger.read_row = _read_row
+    sandbox.session_ledger.create_in_flight = _in_flight
     sandbox.untaken_rows = [running.id]
 
     assert await apply_reach(sandbox, _NO_KINDS) == []
@@ -734,7 +739,7 @@ async def test_every_returned_session_is_acted_on_and_the_failed_ends_raised_tog
             raise OSError("the runtime does not answer")
         return await destroy(provider_ref)
 
-    sandbox._destroy_compute = _failing_first  # type: ignore[method-assign]
+    sandbox._destroy_compute = _failing_first
     sandbox.untaken_rows = [first.id, second.id]
 
     with pytest.raises(SandboxActsFailedError, match="the reach's apply: 1 act"):

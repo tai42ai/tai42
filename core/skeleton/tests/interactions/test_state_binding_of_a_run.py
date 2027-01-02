@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -30,6 +31,7 @@ from tai42_contract.template import TemplatedText
 from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
 
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import ask
@@ -49,7 +51,7 @@ from .test_run_end import _WrittenStates
 
 HELD, HOLDER = "held", "holder"
 
-facet = InteractionsFacet(SimpleNamespace())  # type: ignore[arg-type]
+facet = InteractionsFacet(Mock(spec=TaiMCP))
 
 
 _SUBJECT = StateSubject(target_kind="agent", target_name="assistant", kind="thread", key="t")

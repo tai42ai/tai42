@@ -5,8 +5,9 @@
  * each thing is a card. A preset shared from its row is the named member's to run until its owner
  * unshares it, and stays its owner's alone in the list.
  */
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import {
   API_KEY,
   apiHeaders,
@@ -231,16 +232,17 @@ test.describe('', { tag: declared }, () => {
     test('the third is shown on asking for more', async ({ page, request }) => {
       test.slow();
       const member = await createMemberSession(request, 'editor');
-      const presets = [1, 2, 3].map((place) => uniq(`preset_${String(place)}`));
-      for (const preset of presets) await createPreset(request, member, preset, uniq('payload'));
+      const third = uniq('preset_3');
+      for (const preset of [uniq('preset_1'), uniq('preset_2'), third])
+        await createPreset(request, member, preset, uniq('payload'));
 
       await openMyThings(page, member);
       await expect(thingRows(page)).toHaveCount(2);
-      await expect(thingRow(page, presets[2])).toHaveCount(0);
+      await expect(thingRow(page, third)).toHaveCount(0);
       const more = page.getByRole('button', { name: 'Show more', exact: true });
       await more.click();
       await expect(thingRows(page)).toHaveCount(3);
-      await expect(thingRow(page, presets[2])).toBeVisible();
+      await expect(thingRow(page, third)).toBeVisible();
       await expect(more).toHaveCount(0);
     });
   });

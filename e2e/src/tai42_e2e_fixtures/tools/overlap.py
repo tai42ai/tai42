@@ -26,6 +26,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.conversations import TurnSupersededError, current_conversation_turn
 
 from tai42_e2e_fixtures.probe_record import push_probe_record
+from tai42_e2e_waiting import WaitTimeoutError, wait_for_async
 
 # Hard ceiling on a probe hold, mirroring the other sleeping probes: a mis-scripted spec can
 # never hang the turn engine on this tool.
@@ -57,7 +58,7 @@ async def e2e_overlap_probe(
         key, {"message": message, "messages": messages, "superseded": superseded, "pid": os.getpid()}
     )
     if hold_seconds > 0:
-        await asyncio.sleep(min(hold_seconds, _HOLD_SECONDS_MAX))  # noqa: TID251 — the held turn under test, bounded above
+        await asyncio.sleep(min(hold_seconds, _HOLD_SECONDS_MAX))  # noqa: TID251 - the turn a newer message overlaps
     return message
 
 
@@ -88,11 +89,15 @@ async def e2e_overlap_yield(
         raise RuntimeError("e2e_overlap_yield ran outside a conversation turn; no ambient turn ref was deposited")
     await push_probe_record(f"{key}:entered", {"lead": turn.message_id, "pid": os.getpid()})
 
-    deadline = asyncio.get_running_loop().time() + min(wait_seconds, _HOLD_SECONDS_MAX)
-    pending = await tai42_app.conversations.pending_messages(after=turn.message_id)
-    while not pending and asyncio.get_running_loop().time() < deadline:
-        await asyncio.sleep(0.05)  # noqa: TID251 — bounded poll for a newer pending message
-        pending = await tai42_app.conversations.pending_messages(after=turn.message_id)
+    try:
+        pending = await wait_for_async(
+            lambda: tai42_app.conversations.pending_messages(after=turn.message_id),
+            deadline=min(wait_seconds, _HOLD_SECONDS_MAX),
+            interval=0.05,
+        )
+    except WaitTimeoutError:
+        # No newer message came: the turn keeps its reply.
+        pending = []
 
     await push_probe_record(
         key,

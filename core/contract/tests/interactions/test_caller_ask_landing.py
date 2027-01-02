@@ -92,7 +92,7 @@ def test_the_no_landing_signal_is_a_terminal_failure_carrying_the_outcome_and_it
 
 
 def _pickle_round_trip(signal: CallerAskNoLanding) -> CallerAskNoLanding:
-    return pickle.loads(pickle.dumps(signal))  # noqa: S301 -- the test's own payload
+    return pickle.loads(pickle.dumps(signal))  # noqa: S301 - the bytes are this line's own pickle of the signal
 
 
 @pytest.mark.parametrize(

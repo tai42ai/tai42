@@ -15,7 +15,7 @@ import selectors
 import threading
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
-from typing import Any
+from typing import Any, override
 from unittest.mock import patch
 
 __all__ = [
@@ -171,6 +171,7 @@ class VirtualClockEventLoop(asyncio.SelectorEventLoop):
         """The loop's virtual time, in seconds."""
         return self._clock.now
 
+    @override
     async def shutdown_default_executor(self, timeout: float | None = None) -> None:
         """Join the default executor's threads with no bound on the loop's clock.
 

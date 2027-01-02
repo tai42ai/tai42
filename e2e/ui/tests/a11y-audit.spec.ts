@@ -19,11 +19,13 @@
  * firefox/webkit projects `testIgnore` it (a new project name would never run —
  * CI addresses the projects by engine name).
  */
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { MP_WEB_URL } from './helpers';
 
 test.describe('', { tag: needs('helper:marketplace-site') }, () => {

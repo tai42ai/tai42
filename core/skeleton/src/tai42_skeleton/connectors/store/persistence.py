@@ -56,7 +56,7 @@ def open_record(connection: StoredConnection) -> ConnectionRecord:
     except crypto.ConnectorEncryptionConfigError:
         raise
     except Exception as exc:
-        logger.error(  # noqa: TRY400 the id and the cause alone are logged
+        logger.error(  # noqa: TRY400 - the id and the cause are the whole fault; the frames are this function's own and add nothing
             "connectors: connection %r cannot be read: %s: %s",
             connection.facts.connection_id,
             type(exc).__name__,

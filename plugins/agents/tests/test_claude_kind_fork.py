@@ -93,8 +93,11 @@ class Forked:
         return {str(path.relative_to(self.home)): path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
 
 
-@pytest.fixture(autouse=True)
-def _pieces_of_300_bytes(claude_deployment: None, monkeypatch: pytest.MonkeyPatch) -> None:
+pytestmark = pytest.mark.usefixtures("claude_deployment", "_pieces_of_300_bytes")
+
+
+@pytest.fixture
+def _pieces_of_300_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS", "7")
     set_output_bytes(monkeypatch, 401)
 

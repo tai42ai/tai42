@@ -12,6 +12,7 @@ import multiprocessing
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from tai42_kit.compute.testing import read_report, report_to, wait_exit
 from tai42_kit.process_testing import kill_process
@@ -26,8 +27,8 @@ class ForkedChild:
     _report: int
     _reap: Callable[[float], int | None]
 
-    def result(self, timeout: float = WAIT_TIMEOUT_S) -> object:
-        """What the child's function returned; raises ``AssertionError`` with its traceback when it raised."""
+    def result(self, timeout: float = WAIT_TIMEOUT_S) -> Any:
+        """What the child's function returned, as JSON; raises ``AssertionError`` with its traceback when it raised."""
         value = read_report(self._report, self.pid, timeout)
         exit_code = self._reap(timeout)
         assert exit_code == 0, f"the forked child {self.pid} exited with {exit_code}"
@@ -74,7 +75,7 @@ def fork_daemonic_child(body: Callable[[], object]) -> ForkedChild:
     return ForkedChild(process.pid, read_fd, reap)
 
 
-def in_forked_process(body: Callable[[], object], timeout: float = WAIT_TIMEOUT_S) -> object:
+def in_forked_process(body: Callable[[], object], timeout: float = WAIT_TIMEOUT_S) -> Any:
     """Run ``body`` in a plain forked child and return what it returned."""
     return fork_child(body).result(timeout)
 

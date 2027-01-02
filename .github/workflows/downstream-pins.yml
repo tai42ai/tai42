@@ -15,11 +15,11 @@ on:
     # release.yml publishes (tai42-<package>-v<version>) is the trigger; the checker
     # cross-checks it against the checked-out tree and audits every core member.
     tags:
-      - "tai42-contract-v*"
-      - "tai42-kit-v*"
-      - "tai42-skeleton-v*"
-      - "tai42-cli-v*"
-      - "tai42-agents-v*"
+      - 'tai42-contract-v*'
+      - 'tai42-kit-v*'
+      - 'tai42-skeleton-v*'
+      - 'tai42-cli-v*'
+      - 'tai42-agents-v*'
   workflow_dispatch:
 
 permissions:
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
-          version: "0.11.26"
+          version: '0.11.26'
           enable-cache: true
       - run: uv python install 3.13
       # Pure stdlib + packaging; --no-project skips resolving the workspace just to

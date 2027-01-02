@@ -3,7 +3,7 @@
 import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
@@ -36,6 +36,7 @@ class CountingChatModel(BaseChatModel):
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
 
     @property
+    @override
     def _llm_type(self) -> str:
         return "counting"
 
@@ -83,6 +84,7 @@ class CountingChatModel(BaseChatModel):
         for chunk in self._chunks(self._answer("_astream", messages, stop, kwargs)):
             yield chunk
 
+    @override
     def bind_tools(self, tools, *, tool_choice=None, **kwargs: Any):
         return self.bind(tools=tools, **kwargs)
 

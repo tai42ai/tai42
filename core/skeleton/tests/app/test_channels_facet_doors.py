@@ -65,7 +65,7 @@ def test_register_declares_the_channel_door_with_its_row(facet: ChannelsFacet) -
 def test_declare_door_then_register_hold_one_declaration(facet: ChannelsFacet) -> None:
     facet.declare_door("probe", "acme_channel_probe.inbound")
     facet.register("probe", _ProbeChannel())
-    staged = door_registry._DOORS.write_target()  # pyright: ignore[reportPrivateUsage]
+    staged = door_registry._DOORS.write_target()
     assert [name for name in staged if name.startswith("channel:")] == ["channel:probe"]
     assert doors.lookup_door_staged("channel:probe") == _row("acme_channel_probe")
 

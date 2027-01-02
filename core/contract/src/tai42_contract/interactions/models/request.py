@@ -6,10 +6,10 @@ its per-answer-format payload validation and its sync/async park discipline.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from datetime import datetime
+from typing import Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 from tai42_contract.access_control.models import PrincipalKind
 from tai42_contract.interactions.caller_ask_landing import CallerAskLanding
@@ -28,12 +28,13 @@ from tai42_contract.interactions.models.forms import (
     check_form_reactions,
     check_form_wording_fields,
 )
-from tai42_contract.interactions.models.media import MediaItem, check_media_list, media_as_sent
+from tai42_contract.interactions.models.media import MediaItem, media_list_as_sent
 from tai42_contract.interactions.models.wording import Wording, check_wording_for_ask
 from tai42_contract.ownership.record_frame import RecordFrame
 from tai42_contract.preset_stages import PresetParkStages
 from tai42_contract.states import StateContext
 from tai42_contract.time_zone import normalize_optional_time_zone
+from tai42_contract.utc_instant import utc_instant
 
 # Cap on the question text stored verbatim into the interaction state hash and the
 # per-group stream — a prompt authored by a server tool, so a few KB is generous.
@@ -310,7 +311,7 @@ class InteractionRequest(BaseModel):
     # (a data:image served reference is absolute on that path so a vendor can fetch it
     # off-origin). None means no media; a present list is non-empty (a present-but-empty list
     # is a caller bug). Set per question by the tool author.
-    media: list[MediaItem] | None = None
+    media: Annotated[list[MediaItem], AfterValidator(media_list_as_sent)] | None = None
     # Wait discipline. ``sync`` blocks the asking caller until the answer or the
     # timeout; ``async`` PARKS the caller — the ask returns a SuspendedInteraction
     # and a later answer/expiry resumes work by invoking ``continuation_tool`` as
@@ -403,14 +404,6 @@ class InteractionRequest(BaseModel):
     def _check_time_zone(cls, value: str | None) -> str | None:
         return normalize_optional_time_zone(value)
 
-    @field_validator("media")
-    @classmethod
-    def _check_media(cls, value: list[MediaItem] | None) -> list[MediaItem] | None:
-        if value is not None:
-            check_media_list(value)
-            return [media_as_sent(item) for item in value]
-        return value
-
     @field_validator("reaction_tool")
     @classmethod
     def _check_reaction_tool(cls, value: str | None) -> str | None:
@@ -425,9 +418,7 @@ class InteractionRequest(BaseModel):
         # A naive timeout_at compared against an aware ``now()`` raises TypeError
         # at use time; reject it here and normalize to UTC (same strictness as
         # ConnectionRecord).
-        if value.tzinfo is None:
-            raise ValueError("datetime must be timezone-aware (UTC)")
-        return value.astimezone(UTC)
+        return utc_instant(value, "datetime")
 
     @field_validator("expiry_at")
     @classmethod
@@ -437,11 +428,7 @@ class InteractionRequest(BaseModel):
         # (a sync question carries no deadline); a set value is reject-naive +
         # UTC-normalized, the same strictness as its ``created_at``/``timeout_at``
         # siblings.
-        if value is None:
-            return None
-        if value.tzinfo is None:
-            raise ValueError("datetime must be timezone-aware (UTC)")
-        return value.astimezone(UTC)
+        return None if value is None else utc_instant(value, "datetime")
 
     @model_validator(mode="after")
     def _check_audience_kind(self) -> InteractionRequest:

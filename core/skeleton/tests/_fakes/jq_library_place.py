@@ -86,7 +86,7 @@ class LibraryPlace:
         self.bus = bus
         self.states_store = states_store
         self.rows = rows
-        self.states = StatesService(store=states_store)  # type: ignore[arg-type]
+        self.states = StatesService(store=states_store)
         self.holders: dict[str, list[ReferenceHolder]] = {}
 
     async def held_templates(self) -> dict[str, list[ReferenceHolder]]:

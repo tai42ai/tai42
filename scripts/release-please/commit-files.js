@@ -4,20 +4,17 @@
 // past that, so release-please would not release a package whose files are all
 // beyond them. Such a commit's list is read from the checkout instead.
 
-const {execFile} = require('node:child_process');
-const {promisify} = require('node:util');
-
-const run = promisify(execFile);
+import { git } from './git.js';
 
 // The most files GitHub lists for one commit.
 const GITHUB_FILE_LIMIT = 3000;
 
-async function git(checkout, ...args) {
-  const {stdout} = await run('git', args, {cwd: checkout, maxBuffer: 100 * 1024 * 1024});
-  return stdout;
-}
-
-// The files `sha` changes against its first parent, as GitHub lists them.
+/**
+ * The files `sha` changes against its first parent, as GitHub lists them.
+ *
+ * @param {string} checkout
+ * @param {string} sha
+ */
 async function filesInCheckout(checkout, sha) {
   // Git shows a shallow clone's oldest commit as adding the whole tree.
   if ((await git(checkout, 'rev-parse', '--is-shallow-repository')).trim() !== 'false') {
@@ -26,19 +23,35 @@ async function filesInCheckout(checkout, sha) {
         `reading them needs a checkout with its whole history, and ${checkout} is shallow`,
     );
   }
-  const names = await git(checkout, 'log', '-1', '--first-parent', '-m', '--format=', '--name-only', '-z', sha, '--');
+  const names = await git(
+    checkout,
+    'log',
+    '-1',
+    '--first-parent',
+    '-m',
+    '--format=',
+    '--name-only',
+    '-z',
+    sha,
+    '--',
+  );
   return names.split('\0').filter(Boolean);
 }
 
-// Makes a release-please GitHub client list every file of a commit, reading a
-// commit at GitHub's limit from `checkout`. Returns the client.
-function completeCommitFiles(github, checkout) {
+/**
+ * Makes a release-please GitHub client list every file of a commit, reading a
+ * commit at GitHub's limit from `checkout`. Returns the client.
+ *
+ * @template {{getCommitFiles: (sha: string) => Promise<string[]>}} Client
+ * @param {Client} github
+ * @param {string} checkout
+ * @returns {Client}
+ */
+export function completeCommitFiles(github, checkout) {
   const listedByGitHub = github.getCommitFiles;
-  github.getCommitFiles = async sha => {
+  github.getCommitFiles = async (sha) => {
     const files = await listedByGitHub(sha);
     return files.length < GITHUB_FILE_LIMIT ? files : filesInCheckout(checkout, sha);
   };
   return github;
 }
-
-module.exports = {completeCommitFiles};

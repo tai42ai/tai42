@@ -223,7 +223,7 @@ async def test_failed_version_bump_raises(pg: FakeAccessControlPg, provider: Spy
     async def _boom(*_a, **_k):
         raise RuntimeError("redis down")
 
-    fake.incr = _boom  # type: ignore[method-assign]
+    fake.incr = _boom
     monkeypatch.setattr(policy_version, "client_ctx", client_ctx_yielding(fake))
     with pytest.raises(RuntimeError, match="redis down"):
         await policy_version.bump_policy_version()

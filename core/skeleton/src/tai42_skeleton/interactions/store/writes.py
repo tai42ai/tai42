@@ -19,6 +19,7 @@ from tai42_contract.interactions import (
     ParkRunTakenDownError,
 )
 from tai42_contract.states import SubjectCandidates
+from tai42_kit.clients.redis_text import redis_key_text
 
 from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
@@ -202,10 +203,10 @@ class _StoreWrites(_StoreWritesBase):
             while True:
                 try:
                     await pipe.watch(withdrawn_key)
-                    cause = await pipe.get(withdrawn_key)
+                    cause = await redis_key_text(pipe, withdrawn_key)
                     if cause is not None:
                         await pipe.reset()
-                        return serde.as_str(cause)
+                        return cause
                     pipe.multi()
                     queue(pipe)
                     await pipe.execute()
@@ -395,13 +396,12 @@ class _StoreWrites(_StoreWritesBase):
             run_parks_key = self.run_parks_key(run_delivery_id)
             pipe.sadd(run_parks_key, request.interaction_id)
             index_keys.append(run_parks_key)
-        subjects_field = state_mapping.get("subjects")
-        if subjects_field is not None:
+        descriptor = records.decode_subjects(state_mapping)
+        if descriptor is not None:
             # Join the subject index for each of the run's subject keys (user asks
             # included): the interaction id in each per-subject SET, and the scope
             # in each ``(kind, key)`` scopes SET. Rides THIS atomic pipeline; the SET
             # TTLs are set-or-extended below.
-            descriptor = json.loads(subjects_field)
             for target_kind, target_name, kind, key in records.iter_subject_keys(descriptor):
                 pipe.sadd(self.subject_parks_key(target_kind, target_name, kind, key), request.interaction_id)
                 pipe.sadd(self.subject_scopes_key(kind, key), f"{target_kind}:{target_name}")

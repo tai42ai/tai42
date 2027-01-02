@@ -17,7 +17,7 @@ from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE, KillOutcome, KillResul
 from tai42_kit.sandbox.sibling_kill_handle import SiblingKillExecHandle
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until, wait_reached
 
-from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
+from ..stream_drain import drain
 
 _KILLED = 137
 
@@ -244,7 +244,7 @@ async def test_a_failed_kill_raises_to_the_caller_and_leaves_the_exec_as_it_was(
     async def failing_kill() -> KillResult:
         raise SandboxError("kill refused")
 
-    handle._kill_exec = failing_kill  # type: ignore[method-assign]
+    handle._kill_exec = failing_kill
     with pytest.raises(SandboxError, match=r"^kill refused$"):
         await handle.kill()
     await handle.write_stdin(b"still open")
@@ -361,7 +361,7 @@ async def test_a_deadline_stop_that_fails_is_noted_on_the_timeout_the_next_read_
         handle.kills += 1
         raise SandboxError("kill refused")
 
-    handle._kill_exec = failing_kill  # type: ignore[method-assign]
+    handle._kill_exec = failing_kill
     await asyncio.sleep(0.15)
     assert handle.kills == 1
     with pytest.raises(SandboxExecTimeoutError) as raised:
@@ -429,7 +429,7 @@ async def test_stdin_is_gone_once_the_stream_ends_while_the_exit_status_is_read(
         await park_until(release)
         return 0
 
-    handle._exit_status = slow_status  # type: ignore[method-assign]
+    handle._exit_status = slow_status
     handle.messages.put_nowait(None)
     reader = asyncio.ensure_future(drain(handle.output))
     await wait_reached(status_read, "the exit status read")
@@ -803,7 +803,7 @@ async def test_a_signalled_exec_with_no_holder_counts_its_whole_stream_and_keeps
         handle.end_stream()
         return result
 
-    handle._kill_exec = kill_then_flush  # type: ignore[method-assign]
+    handle._kill_exec = kill_then_flush
     await asyncio.sleep(0.15)
     with pytest.raises(SandboxExecTimeoutError) as raised:
         await asyncio.wait_for(drain(handle.output), WAIT_TIMEOUT_S)

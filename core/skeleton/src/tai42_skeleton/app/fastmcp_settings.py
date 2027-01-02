@@ -72,9 +72,9 @@ def _read_settings(env_file: str | None) -> Settings:
         if isinstance(field.default, BaseSettings)
     }
     current_read = create_model(Settings.__name__, __base__=Settings, __module__=Settings.__module__, **fresh_defaults)
-    # ``_env_file`` is pydantic-settings' init argument naming the env file one construction
-    # reads; the field-derived signature the type checker sees leaves it out.
-    return current_read(_env_file=env_file)  # pyright: ignore[reportCallIssue]
+    # The class's own configuration, which the library's class does not share, names the env file it reads.
+    current_read.model_config["env_file"] = env_file
+    return current_read()
 
 
 def apply_fastmcp_logging() -> None:

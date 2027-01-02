@@ -3,10 +3,6 @@ goes on in."""
 
 from __future__ import annotations
 
-import contextlib
-from collections.abc import AsyncIterator
-from typing import Any
-
 import pytest
 from tai42_contract.access_control import acting_identity, caller_may_read_secrets
 from tai42_contract.interactions import (
@@ -34,6 +30,7 @@ from tai42_skeleton.interactions.waiter_frame import door_frame, waiter_frame
 from tai42_skeleton.tools.stage_frames import current_record_frames
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.refused_entry import RefusedEntry
 
 _KEY = "tai42:chained-park:w1"
 _LANDS = CallerAskLanding(can_land=True, label="chat")
@@ -208,7 +205,9 @@ async def test_a_waiting_run_whose_identity_is_refused_goes_on_only_to_be_ended(
 
     monkeypatch.setattr(waiter_frame_module, "waiter_door", _read)
     refused = IdentityBindError(door="continuation", cause="its key is gone")
-    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _refusing(refused))
+    monkeypatch.setattr(
+        continuation_frame, "bind_execution_identity", lambda *_args, **_kwargs: RefusedEntry(lambda: refused)
+    )
 
     with pytest.raises(RunIdentityUnboundError, match="its key is gone"):
         async with waiter_frame(_KEY):
@@ -217,12 +216,3 @@ async def test_a_waiting_run_whose_identity_is_refused_goes_on_only_to_be_ended(
         seen = (get_run_delivery_id(), current_caller_ask_landing(), drive_is_redelivered(), capture_fire_identity()[0])
 
     assert seen == ("rd-1", _LANDS, True, None)
-
-
-def _refusing(refusal: IdentityBindError) -> Any:
-    @contextlib.asynccontextmanager
-    async def _bind(_identity: str, **_kwargs: Any) -> AsyncIterator[None]:
-        raise refusal
-        yield
-
-    return _bind

@@ -60,17 +60,12 @@ _REFERENCE_TEXTS = [
     TemplatedText(content=""),
     TemplatedText(content="Hi {{ who }}", kwargs={"who": "there"}),
     TemplatedText(content="{{ x | upper }}", kwargs={"x": "ada"}),
-    TemplatedText(id="g.j2", kwargs={"name": "Z"}),
-    TemplatedText(id="empty.j2"),
 ]
 
 
 async def _reference_render(manager: ResourceManager, text: TemplatedText, locales: tuple[str, ...]) -> str:
-    """The rendering path spelled out: a stored id resolves through the compiled-template
-    path, inline content compiles in the sandboxed engine, and both render with the
-    text's own kwargs under the resolved locale."""
-    if text.id is not None:
-        return await manager.render_by_id(text.id, text.kwargs, locales=locales)
+    """The rendering path of an inline text spelled out: its content compiles in the sandboxed
+    engine and renders with the text's own kwargs under the resolved locale."""
     assert text.content is not None
     context = with_locale(text.kwargs, locales)
     content = text.content
@@ -93,19 +88,26 @@ async def test_render_templated_text_matches_the_reference_render(
     assert await manager.render_templated_text(text, locales) == await _reference_render(manager, text, locales)
 
 
+@pytest.mark.parametrize(
+    ("text", "rendered"),
+    [(TemplatedText(id="g.j2", kwargs={"name": "Z"}), "Hi Z"), (TemplatedText(id="empty.j2"), "")],
+)
+@pytest.mark.parametrize("locales", [(), ("he",)])
+async def test_a_stored_text_with_no_variant_renders_as_stored_for_every_locale(
+    text: TemplatedText, rendered: str, locales: tuple[str, ...]
+) -> None:
+    manager, _ = _manager({"g.j2": "Hi {{ name }}", "empty.j2": ""})
+    assert await manager.render_templated_text(text, locales) == rendered
+
+
 # --- fetch + compile error path ---------------------------------------------
-
-
-async def test_fetch_template_returns_content() -> None:
-    manager, _ = _manager({"t.j2": "body"})
-    assert await manager.fetch_template("t.j2") == "body"
 
 
 async def test_fetch_and_compile_empty_content_renders_empty() -> None:
     """A present-but-empty stored template is valid: it renders to empty, never
     mistaken for a missing template."""
     manager, _ = _manager({"empty.j2": ""})
-    assert await manager.render_by_id("empty.j2") == ""
+    assert await manager.render_templated_text(TemplatedText(id="empty.j2")) == ""
 
 
 async def test_fetch_and_compile_missing_template_raises() -> None:
@@ -113,4 +115,4 @@ async def test_fetch_and_compile_missing_template_raises() -> None:
     as a typed ``TemplateNotFoundError`` (mapped to 404 by the HTTP surface)."""
     manager, _ = _manager({"present.j2": "x"})
     with pytest.raises(TemplateNotFoundError, match="not found"):
-        await manager.render_by_id("absent.j2")
+        await manager.render_templated_text(TemplatedText(id="absent.j2"))

@@ -43,6 +43,13 @@ export interface ChatStreamState {
   readonly sessionExpired: boolean;
 }
 
+/** A state with the subscription that published it. */
+interface PublishedState {
+  readonly identity: string;
+  readonly epoch: number;
+  readonly state: ChatStreamState;
+}
+
 const INITIAL_STATE: ChatStreamState = {
   visitorId: null,
   items: EMPTY_MODEL.items,
@@ -56,6 +63,13 @@ const INITIAL_STATE: ChatStreamState = {
   sessionExpired: false,
 };
 
+/** The state of one subscription: what it published, or the initial one until it has. */
+function stateOf(published: PublishedState, identity: string, epoch: number): ChatStreamState {
+  return published.identity === identity && published.epoch === epoch
+    ? published.state
+    : INITIAL_STATE;
+}
+
 /**
  * Subscribe to the visitor's transcript for as long as the page is mounted.
  *
@@ -66,43 +80,49 @@ const INITIAL_STATE: ChatStreamState = {
  * it.
  */
 export function useChatStream(identity: string, epoch: number): ChatStreamState {
-  const [state, setState] = useState<ChatStreamState>(INITIAL_STATE);
+  const [published, setPublished] = useState<PublishedState>({
+    identity,
+    epoch,
+    state: INITIAL_STATE,
+  });
   const modelRef = useRef<StreamModel>(EMPTY_MODEL);
 
   useEffect(() => {
     const controller = new AbortController();
     modelRef.current = EMPTY_MODEL;
-    setState(INITIAL_STATE);
     let streamed: string | null = null;
+    const publish = (next: (prev: ChatStreamState) => ChatStreamState): void => {
+      setPublished((prev) => ({ identity, epoch, state: next(stateOf(prev, identity, epoch)) }));
+    };
 
     const sink: TranscriptSink = {
       onConnected(visitorId) {
         if (streamed !== null && streamed !== visitorId) {
           modelRef.current = EMPTY_MODEL;
-          setState(INITIAL_STATE);
+          publish(() => INITIAL_STATE);
         }
         streamed = visitorId;
-        setState((prev) => ({ ...prev, visitorId, connected: true, error: null }));
+        publish((prev) => ({ ...prev, visitorId, connected: true, error: null }));
       },
       onFrame(frame) {
         const outcome = applyFrame(modelRef.current, frame);
         if (outcome.kind === 'malformed') {
-          setState((prev) => ({
+          publish((prev) => ({
             ...prev,
             error: new Error(`malformed transcript frame: ${outcome.event}`),
           }));
           return;
         }
         if (outcome.kind === 'backlog-done') {
-          setState((prev) => ({ ...prev, backlogLoaded: true, error: null }));
+          publish((prev) => ({ ...prev, backlogLoaded: true, error: null }));
           return;
         }
         if (outcome.kind === 'working') {
-          setState((prev) => ({ ...prev, working: outcome.working, error: null }));
+          publish((prev) => ({ ...prev, working: outcome.working, error: null }));
           return;
         }
         modelRef.current = outcome.model;
-        setState((prev) => ({
+        publish((prev) => ({
           ...prev,
           items: outcome.model.items,
           settled: outcome.model.settled,
@@ -111,16 +131,16 @@ export function useChatStream(identity: string, epoch: number): ChatStreamState 
         }));
       },
       onDisconnected() {
-        setState((prev) => ({ ...prev, connected: false }));
+        publish((prev) => ({ ...prev, connected: false }));
       },
       onError(error) {
-        setState((prev) => ({ ...prev, connected: false, error }));
+        publish((prev) => ({ ...prev, connected: false, error }));
       },
       onSessionExpired(error) {
-        setState((prev) => ({ ...prev, connected: false, sessionExpired: true, error }));
+        publish((prev) => ({ ...prev, connected: false, sessionExpired: true, error }));
       },
       onStoreOff(error) {
-        setState((prev) => ({ ...prev, connected: false, disabled: true, error }));
+        publish((prev) => ({ ...prev, connected: false, disabled: true, error }));
       },
     };
 
@@ -130,5 +150,5 @@ export function useChatStream(identity: string, epoch: number): ChatStreamState 
     };
   }, [identity, epoch]);
 
-  return state;
+  return stateOf(published, identity, epoch);
 }

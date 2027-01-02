@@ -35,7 +35,7 @@ from tai42_e2e.probe_records import record_values
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = [
     pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),

@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field, SecretStr, TypeAdapter
 from tai42_contract.connectors.service import FlowOperation
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.settings import connector_store_settings
@@ -218,6 +219,4 @@ async def get_and_delete(flow_id: str) -> FlowState | None:
         raw, _ = await pipe.execute()
     if raw is None:
         return None
-    if isinstance(raw, bytes):
-        raw = raw.decode("utf-8")
-    return _FLOW_STATE.validate_json(raw)
+    return _FLOW_STATE.validate_json(redis_text(raw))

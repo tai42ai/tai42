@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import quote
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 
 async def declare_state(api: ApiClient, name: str, default_kind: str, properties: dict[str, Any]) -> None:

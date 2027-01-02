@@ -14,7 +14,7 @@ from tai42_kit.interactions import (
     media_ingest_settings,
 )
 
-from ..registered_groups import registered_fields  # noqa: TID252 shared across the suite's packages
+from ..registered_groups import registered_fields
 
 
 @pytest.fixture(autouse=True)

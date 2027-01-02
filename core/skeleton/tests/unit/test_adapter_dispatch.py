@@ -28,22 +28,22 @@ from tai42_skeleton.manifest.transport import detect_transport
 # -- detect_transport --------------------------------------------------------
 
 
-def testdetect_transport_http():
+def test_detect_transport_http():
     cfg = MCPConfig(type="http", url="https://x.test/sse")
     assert detect_transport(cfg) == "http"
 
 
-def testdetect_transport_stdio():
+def test_detect_transport_stdio():
     cfg = MCPConfig(type="stdio", command="uvx", args=["tool"])
     assert detect_transport(cfg) == "stdio"
 
 
-def testdetect_transport_uds():
+def test_detect_transport_uds():
     cfg = MCPConfig(type="uds", uds="/tmp/mcp.sock")
     assert detect_transport(cfg) == "uds"
 
 
-def testdetect_transport_ambiguous_raises():
+def test_detect_transport_ambiguous_raises():
     # MCPConfig._exactly_one_transport now rejects this at
     # construction; bypass it via model_construct to verify detect_transport
     # is still defensive (programmatic mutation could in principle bypass
@@ -57,7 +57,7 @@ def testdetect_transport_ambiguous_raises():
         detect_transport(cfg)
 
 
-def testdetect_transport_empty_raises():
+def test_detect_transport_empty_raises():
     cfg = MCPConfig(type=None)
     with pytest.raises(RuntimeError, match="no transport"):
         detect_transport(cfg)

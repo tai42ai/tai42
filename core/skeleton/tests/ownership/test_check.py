@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 import pytest
 from tai42_contract.ownership import (
@@ -61,10 +61,10 @@ class WidgetOfAnotherFeature(OwnedRecord):
     ownership_kind: ClassVar[OwnedKind] = KIND.model_copy(update={"feature": "another-feature"})
 
 
-def _widget(*, shared_with: list[str] | str | None = None, enabled: bool = True) -> Widget:
+def _widget(*, shared_with: list[str] | Literal["*"] | None = None, enabled: bool = True) -> Widget:
     if shared_with is None:
         return Widget(owner="alice", enabled=enabled)
-    return Widget(owner="alice", visibility="shared", shared_with=shared_with, enabled=enabled)  # pyright: ignore[reportArgumentType]
+    return Widget(owner="alice", visibility="shared", shared_with=shared_with, enabled=enabled)
 
 
 _OF_ANOTHER_FEATURE = WidgetOfAnotherFeature(owner="alice", visibility="shared", shared_with="*")
@@ -103,7 +103,7 @@ async def test_a_minted_key_acts_as_its_principal(role_reads: list[Collection[st
 @pytest.mark.parametrize("shared_with", [["bob"], "*"])
 @pytest.mark.parametrize("act", [OwnershipAct.READ, OwnershipAct.USE])
 async def test_a_sharee_reads_and_uses_an_enabled_record(
-    role_reads: list[Collection[str]], shared_with: list[str] | str, act: OwnershipAct
+    role_reads: list[Collection[str]], shared_with: list[str] | Literal["*"], act: OwnershipAct
 ):
     with bound_caller_identity("bob"):
         await check_act(_widget(shared_with=shared_with), act, name="w1")

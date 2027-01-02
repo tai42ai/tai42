@@ -508,7 +508,7 @@ def test_an_engine_is_told_nothing_of_what_another_asked() -> None:
 def test_a_down_frame_json_has_no_form_for_is_not_kept() -> None:
     async def scenario(hold: Hold) -> None:
         with pytest.raises(UnsendableFrameError):
-            await hold.delivery.post(InterruptFrame(id="1", turn=float("inf")))  # type: ignore[arg-type]
+            await hold.delivery.post(AnswerFrame(id="1", ask_id="a", outcome="answered", answer=float("inf")))
         handle = await hold.opened(event(1))
         assert await read(handle) == ack(1)
 
@@ -822,7 +822,9 @@ def test_a_killed_relay_is_told_and_the_kind_says_whether_the_next_is_started(go
     run(scenario)
 
 
-async def _killed_between_turns(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> tuple[FakeExecHandle, asyncio.Event]:
+async def _killed_between_turns(
+    monkeypatch: pytest.MonkeyPatch, kind: ClaudeCodeKind, rt: FakeSessionRuntime
+) -> tuple[FakeExecHandle, asyncio.Event]:
     """A relay killed with no turn open, its close waiting for the event."""
     relay = await started(kind, rt)
     closing, release = asyncio.Event(), asyncio.Event()
@@ -833,17 +835,19 @@ async def _killed_between_turns(kind: ClaudeCodeKind, rt: FakeSessionRuntime) ->
         await release.wait()
         await kill()
 
-    relay.kill = held_kill  # type: ignore[method-assign]
+    monkeypatch.setattr(relay, "kill", held_kill)
     relay.exit(137, output_truncated=True)
     await closing.wait()
     return relay, release
 
 
 @pytest.mark.usefixtures("claude_deployment")
-def test_a_turn_that_opens_as_a_killed_relay_ends_the_relays_is_ended_failed_and_is_never_sent() -> None:
+def test_a_turn_that_opens_as_a_killed_relay_ends_the_relays_is_ended_failed_and_is_never_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def scenario() -> None:
         kind, rt = ClaudeCodeKind(), FakeSessionRuntime()
-        _, release = await _killed_between_turns(kind, rt)
+        _, release = await _killed_between_turns(monkeypatch, kind, rt)
 
         async def events() -> list[KindEvent]:
             return [event async for event in kind.turn(rt, ResolvedInput(turn=3, text="Go"))]
@@ -862,7 +866,7 @@ def test_a_turn_that_opens_as_a_killed_relay_ends_the_relays_is_ended_failed_and
 
 
 @pytest.mark.usefixtures("claude_deployment")
-def test_the_relays_have_ended_when_a_killed_relay_is_reported() -> None:
+def test_the_relays_have_ended_when_a_killed_relay_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     async def scenario() -> None:
         kind, rt = ClaudeCodeKind(), FakeSessionRuntime()
         reporting, release = asyncio.Event(), asyncio.Event()
@@ -871,7 +875,7 @@ def test_the_relays_have_ended_when_a_killed_relay_is_reported() -> None:
             reporting.set()
             await release.wait()
 
-        rt.fail = held_fail  # type: ignore[method-assign]
+        monkeypatch.setattr(rt, "fail", held_fail)
         relay = await started(kind, rt)
         relay.exit(137, output_truncated=True)
         await reporting.wait()

@@ -128,7 +128,7 @@ def _with_interactions_store(run: Any) -> Any:
 
     fake_client_ctx = client_ctx_yielding(redis)
 
-    settings = InteractionsSettings(redis={"redis_url": "redis://fake"})  # type: ignore[arg-type]
+    settings = InteractionsSettings.model_validate({"redis": {"redis_url": "redis://fake"}})
     with pytest.MonkeyPatch.context() as patched:
         wire_ask_client(patched, fake_client_ctx)
         wire_ask_settings(patched, settings)

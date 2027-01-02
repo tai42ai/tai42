@@ -134,7 +134,7 @@ def test_an_unclassifiable_dispatch_is_refused_instead_of_passed_through(monkeyp
 
 
 def test_an_unsettled_surface_is_not_refused_when_access_control_disabled(monkeypatch):
-    # With access control off nothing is resolved, so a rebuilding surface answers no ``reloading``.
+    # With access control off nothing is resolved, so an empty surface answers no ``reloading``.
     import tai42_skeleton.authz.resolver as resolver_mod
 
     monkeypatch.setattr(resolver_mod, "operation_registry", OperationRegistry())

@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import pairwise
 from pathlib import Path
-from typing import Final, cast
+from typing import Final, cast, override
 
 from .asks import QUESTION_EXPIRED
 from .env_prefix import ENV_PREFIX
@@ -128,6 +128,7 @@ class _AuthProcess(asyncio.SubprocessProtocol):
             lines = (self._stderr + data).splitlines(keepends=True)
             self._stderr = b"".join(lines[-self._log_tail_lines :])
 
+    @override
     def pipe_connection_lost(self, fd: int, exc: Exception | None) -> None:
         if fd == 1:
             self.stdout.feed_eof()

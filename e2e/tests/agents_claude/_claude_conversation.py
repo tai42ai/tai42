@@ -20,7 +20,7 @@ from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_log import event, event_names, events_named, input_reply
 from tai42_e2e.session_rows import state
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for, wait_for_async
+from tai42_e2e_waiting import wait_for, wait_for_async
 
 from ._claude_home import conversation, hook_entry, kept_entries, spoken
 from ._claude_support import (

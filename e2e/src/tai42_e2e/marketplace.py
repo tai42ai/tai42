@@ -30,7 +30,7 @@ from tai42_e2e import diagnostics, ports
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.procs import ProcessHandle
 from tai42_e2e.spawning import KEEP_ALIVE_SECONDS
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 if TYPE_CHECKING:
     from tai42_e2e.settings import HarnessSettings

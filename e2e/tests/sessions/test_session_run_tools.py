@@ -134,10 +134,10 @@ async def test_a_restricted_key_reads_its_own_input_s_turn_in_its_principal_s_se
 # A fire on a backend whose job loop is not the serving loop takes no hold, so the walk starts the turn: fast here.
 @pytest.mark.needs("kind:backend", "setting:backend-scheduler-process", "setting:extension:schedule_task")
 async def test_an_input_from_a_schedule_s_fire_records_the_schedule_door_and_runs_as_a_turn(
-    sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
+    session_routes_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    key = person_key(sessions_takeover_stack, uniq)
-    api = key.api(sessions_takeover_stack.base_url())
+    key = person_key(session_routes_stack, uniq)
+    api = key.api(session_routes_stack.base_url())
     session_id = await _session(api, uniq)
     schedule_name = uniq("session-input").replace("_", "-")
     await api.post(
@@ -253,7 +253,7 @@ async def test_an_ask_withdrawn_worker_lost_under_the_run_s_answer_is_refused_an
     own_id, ask_id = asks[own_question]["ask_id"], asks[call_question]["ask_id"]
     call_id = asks[call_question]["call_id"]
 
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
 
     withdrawn = await event(api, session_id, "ask.withdrawn", deadline=TAKE_OVER_DEADLINE)
     assert withdrawn["data"] == {"ask_id": ask_id, "cause": "worker lost"}

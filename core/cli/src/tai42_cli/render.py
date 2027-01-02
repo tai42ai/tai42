@@ -36,12 +36,12 @@ def write_text(text: str, *, err: bool = False, nl: bool = True, file: IO[str] |
     It goes to ``file`` where one is given, else to stderr under ``err``, else to stdout; ``nl`` ends it with a
     line break.
     """
-    typer.echo(strip_control(text), file=file, nl=nl, err=err)  # noqa: TID251 the one human-readable write
+    typer.echo(strip_control(text), file=file, nl=nl, err=err)  # noqa: TID251 - the one writer the rule sends every other to
 
 
 def write_exact(body: bytes) -> None:
     """Write ``body`` to stdout byte for byte: nothing stripped, no line break added."""
-    typer.echo(body, nl=False)  # noqa: TID251 a file's body is written exact
+    typer.echo(body, nl=False)  # noqa: TID251 - a file's bytes, which stripping would change
 
 
 def one_line(text: str) -> str:
@@ -100,7 +100,7 @@ def render_table(records: Sequence[Mapping[str, Any]], columns: Sequence[str]) -
 
 def print_json(data: Any, *, file: IO[str] | None = None) -> None:
     """Print ``data`` as pretty JSON to ``file`` (stdout by default), and flush it."""
-    typer.echo(render_json(data), file=file)  # noqa: TID251 the raw JSON is written exact
+    typer.echo(render_json(data), file=file)  # noqa: TID251 - raw JSON for a pipe, which stripping would change
 
 
 def print_records(

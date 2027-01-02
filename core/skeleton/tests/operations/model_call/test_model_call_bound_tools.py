@@ -42,7 +42,7 @@ class _KeepsBoundTools(ScriptedChatModel):
     def __init__(self, script: list[Any]) -> None:
         super().__init__(script)
 
-    def bind_tools(self, tools: Any, **kwargs: Any) -> _KeepsBoundTools:  # type: ignore[override]
+    def bind_tools(self, tools: Any, **kwargs: Any) -> _KeepsBoundTools:
         self._binds.append((list(tools), kwargs))
         return self
 

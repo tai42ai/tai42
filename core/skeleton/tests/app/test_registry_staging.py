@@ -1,10 +1,12 @@
 """Every per-generation global stages, commits and aborts in lockstep through ``registry_staging``.
 
-Each global is swapped for a fresh instance of its kit primitive so the test owns its state.
+Each global is swapped for a fresh instance of its kit primitive, or emptied, so the test owns its state.
 """
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -34,12 +36,16 @@ class _MarkedMonitoring:
 
 
 @pytest.fixture
-def globals_(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def globals_(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    # A module that hands out its generation's own staging acts keeps that generation, emptied for the test.
+    kept: dict[str, Any] = {
+        "connector": connector_registry._GENERATION,
+        "connect_ask": connect_ask_steps._GENERATION,
+        "connection_steps": connection_steps._GENERATION,
+        "page_kinds": page_kinds._GENERATION,
+    }
     fresh: dict[str, Any] = {
-        "connector": StagedGeneration(dict),
-        "connect_ask": StagedGeneration(list),
-        "connection_steps": StagedGeneration(dict),
-        "page_kinds": StagedGeneration(dict),
+        **kept,
         "schedule_store": StagedGeneration(stored_schedules._StoreSlot),
         "identity": NamedFactoryRegistry("Identity provider"),
         "accounts": NamedFactoryRegistry("Accounts provider"),
@@ -48,10 +54,6 @@ def globals_(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "monitoring": StagedSlot(),
         "studio": StagedSlot(),
     }
-    monkeypatch.setattr(connector_registry, "_GENERATION", fresh["connector"])
-    monkeypatch.setattr(connect_ask_steps, "_GENERATION", fresh["connect_ask"])
-    monkeypatch.setattr(connection_steps, "_GENERATION", fresh["connection_steps"])
-    monkeypatch.setattr(page_kinds, "_GENERATION", fresh["page_kinds"])
     monkeypatch.setattr(stored_schedules, "_STORE", fresh["schedule_store"])
     monkeypatch.setattr(identity_registry, "_PROVIDERS", fresh["identity"])
     monkeypatch.setattr(accounts_registry, "_PROVIDERS", fresh["accounts"])
@@ -59,7 +61,10 @@ def globals_(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(route_registry, "_generation", fresh["routes"])
     monkeypatch.setattr(monitoring_registry, "_BACKEND", fresh["monitoring"])
     monkeypatch.setattr(studio_registry, "_REGISTRY", fresh["studio"])
-    return fresh
+    with contextlib.ExitStack() as emptied:
+        for generation in kept.values():
+            emptied.enter_context(generation.fresh())
+        yield fresh
 
 
 def _write(fresh: dict[str, Any], marker: str) -> None:

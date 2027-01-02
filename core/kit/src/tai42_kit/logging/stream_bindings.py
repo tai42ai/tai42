@@ -47,7 +47,7 @@ def read_stream(binder: Binder) -> object:
 
     What reading a handler's ``stream`` raises propagates, an ``AttributeError`` included.
     """
-    return vars(sys).get(binder.name) if type(binder) is SysName else binder.stream  # pyright: ignore[reportAttributeAccessIssue]
+    return vars(sys).get(binder.name) if type(binder) is SysName else binder.stream  # pyright: ignore[reportAttributeAccessIssue] - a handler of any class may have a stream; the raise of one with none is the answer
 
 
 def stream_of(binder: Binder) -> object:
@@ -134,4 +134,4 @@ def _bind_one(binder: Binder, stream: io.TextIOWrapper) -> None:
     if type(binder) is SysName:
         setattr(sys, binder.name, stream)
     else:
-        binder.stream = stream  # pyright: ignore[reportAttributeAccessIssue]
+        binder.stream = stream  # pyright: ignore[reportAttributeAccessIssue] - any class of handler is offered its stream; a raise is its refusal

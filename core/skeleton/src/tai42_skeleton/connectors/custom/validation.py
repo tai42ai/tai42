@@ -41,7 +41,7 @@ def _refused(name: str, text: str) -> ValueError:
 
 def _check_text(field: str, value: object) -> None:
     if not isinstance(value, str):
-        raise ValueError(f"{field} must be a text")  # noqa: TRY004 a refused value, answered as every other refusal
+        raise ValueError(f"{field} must be a text")  # noqa: TRY004 - the definition's door reads every refused field as a ValueError
     if value:
         check_one_line(value, field=field)
 
@@ -73,7 +73,7 @@ def _check_pairs(field: str, value: object) -> None:
 
 def _check_code(field: str, value: object) -> None:
     if not isinstance(value, str):
-        raise ValueError(f"{field} must be a source text")  # noqa: TRY004 a refused value, answered as every other
+        raise ValueError(f"{field} must be a source text")  # noqa: TRY004 - the text a request sent; the check around it answers a ValueError as a bad request
 
 
 _KIND_CHECKS: Final[dict[DefinitionFieldKind, Callable[[str, object], None]]] = {

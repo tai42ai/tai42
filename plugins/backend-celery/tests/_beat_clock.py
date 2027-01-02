@@ -30,6 +30,16 @@ TO_THE_HOUR = 2400.0
 
 #: The ownership fields every schedule a test stores carries: the one principal's, access control off.
 SCHEDULE_OWNERSHIP = ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None)
+SCHEDULE_OWNERSHIP_JSON = SCHEDULE_OWNERSHIP.model_dump_json()
+
+#: The ownership fields a listed schedule row carries for :data:`SCHEDULE_OWNERSHIP`.
+SCHEDULE_OWNERSHIP_ROW = {
+    **SCHEDULE_OWNERSHIP.model_dump(mode="json"),
+    "runs_as": None,
+    "runs_as_fingerprint": None,
+    "transferred_by": None,
+    "transferred_at": None,
+}
 
 
 class Beat:
@@ -136,8 +146,8 @@ class Beat:
         self.now = START + timedelta(seconds=seconds)
 
 
-@pytest.fixture
-def beat(stub_app: Any, monkeypatch: pytest.MonkeyPatch) -> Beat:
+def beat_on_one_store(stub_app: Any, monkeypatch: pytest.MonkeyPatch) -> Beat:
+    """A beat whose entries and the plugin's reads of them are on one Redis stand-in, its clock the app's."""
     server = fakeredis.FakeServer()
     stub_app.clients.client = fakeredis.FakeAsyncRedis(server=server)
     monkeypatch.setattr(
@@ -156,11 +166,6 @@ def beat(stub_app: Any, monkeypatch: pytest.MonkeyPatch) -> Beat:
 
     monkeypatch.setattr(ScheduledEntry, "from_key", from_key)
     return beat
-
-
-@pytest.fixture
-def store() -> CeleryScheduleStore:
-    return CeleryScheduleStore()
 
 
 def record(name: str, cadence: IntervalCadence | CrontabCadence, *, paused: bool = False) -> ScheduleRecord:

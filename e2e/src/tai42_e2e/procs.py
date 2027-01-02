@@ -16,7 +16,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tai42_e2e.waiting import WaitTimeoutError, wait_for
+from tai42_e2e_waiting import WaitTimeoutError, wait_for
 
 
 @dataclass
@@ -89,9 +89,18 @@ class ProcessHandle:
             raise RuntimeError(f"process {self.name!r} not started")
         return self._last_lines(lines, offset=self._life_offset)
 
+    def log_size(self) -> int:
+        """The size of the process log now, in bytes: where what is written from here begins."""
+        return self.log_path.stat().st_size if self.log_path.exists() else 0
+
+    def log_since(self, offset: int) -> str:
+        """What stands in the process log from the byte ``offset`` on."""
+        with self.log_path.open("rb") as log:
+            log.seek(offset)
+            return log.read().decode("utf-8", errors="replace")
+
     def _last_lines(self, lines: int, *, offset: int) -> str:
-        text = self.log_path.read_bytes()[offset:].decode("utf-8", errors="replace")
-        return "\n".join(text.splitlines()[-lines:])
+        return "\n".join(self.log_since(offset).splitlines()[-lines:])
 
     def terminate(self, *, sigterm_grace: float = 10.0) -> None:
         """Stop the whole process group: SIGTERM, wait up to ``sigterm_grace``,

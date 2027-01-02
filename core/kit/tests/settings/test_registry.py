@@ -24,6 +24,7 @@ from pydantic import (
     JsonValue,
     SecretStr,
     StringConstraints,
+    create_model,
 )
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -61,7 +62,14 @@ from tai42_kit.settings.registry import (
 )
 from tai42_kit.settings.testing import registered_only, registrations_kept
 
-from ..registered_groups import registered_group  # noqa: TID252 shared across the suite's packages
+from ..registered_groups import registered_group
+
+
+def _settings_class(name: str, env_prefix: str, **fields: Any) -> type[TaiBaseSettings]:
+    """A settings class whose fields' types are known only as the test runs."""
+    return create_model(
+        name, __base__=TaiBaseSettings, __module__=__name__, __cls_kwargs__={"env_prefix": env_prefix}, **fields
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -75,11 +83,11 @@ def _clean_registry():
         yield
 
 
-def _field(group_name: str, field_name: str):
-    for f in registered_group(group_name).fields:
+def _field(settings: type[BaseSettings], field_name: str):
+    for f in registered_group(settings.__name__).fields:
         if f.name == field_name:
             return f
-    raise AssertionError(f"field {field_name!r} not on group {group_name!r}")
+    raise AssertionError(f"field {field_name!r} not on group {settings.__name__!r}")
 
 
 def test_subclass_appears_with_extracted_fields():
@@ -89,14 +97,14 @@ def test_subclass_appears_with_extracted_fields():
         host: str = "localhost"
         port: int = 8080
 
-    host = _field("WidgetSettings", "host")
+    host = _field(WidgetSettings, "host")
     assert host.env_var == "WIDGET_HOST"
     assert host.type == "string"
     assert host.required is False
     assert host.secret is False
     assert host.default == "localhost"
 
-    port = _field("WidgetSettings", "port")
+    port = _field(WidgetSettings, "port")
     assert port.env_var == "WIDGET_PORT"
     assert port.type == "integer"
     assert port.default == 8080
@@ -108,7 +116,7 @@ def test_required_field_has_no_default():
 
         token: str
 
-    token = _field("NeedsSettings", "token")
+    token = _field(NeedsSettings, "token")
     assert token.required is True
     assert token.default is None
 
@@ -119,7 +127,7 @@ def test_optional_field_reports_underlying_type():
 
         count: int | None = None
 
-    count = _field("MaybeSettings", "count")
+    count = _field(MaybeSettings, "count")
     assert count.type == "integer"  # null-union resolves to the underlying type
     assert count.default is None
 
@@ -130,7 +138,7 @@ def test_validation_alias_overrides_prefixed_env_var():
 
         manifest_path: str = Field(default="/m", validation_alias="TAI_MANIFEST_PATH")
 
-    field = _field("AliasSettings", "manifest_path")
+    field = _field(AliasSettings, "manifest_path")
     assert field.env_var == "TAI_MANIFEST_PATH"  # alias wins over prefix formula
 
 
@@ -140,7 +148,7 @@ def test_secretstr_field_is_secret_and_hides_default():
 
         api_key: SecretStr = SecretStr("baked-in")
 
-    field = _field("SecretSettings", "api_key")
+    field = _field(SecretSettings, "api_key")
     assert field.secret is True
     assert field.default is None  # a secret default is never emitted
 
@@ -166,15 +174,14 @@ class _FlaggedEntry(BaseModel):
     ],
 )
 def test_a_secret_anywhere_in_a_field_s_type_marks_it_secret_and_hides_its_default(annotation):
-    class HeldSecretSettings(TaiBaseSettings):
-        model_config = SettingsConfigDict(env_prefix="HELDSECRET_")
-        held: annotation = cast(Any, None)  # pyright: ignore[reportInvalidTypeForm]
-        plain: list[str] = Field(default_factory=list)
+    settings = _settings_class(
+        "HeldSecretSettings", "HELDSECRET_", held=(annotation, None), plain=(list[str], Field(default_factory=list))
+    )
 
-    held = _field("HeldSecretSettings", "held")
+    held = _field(settings, "held")
     assert held.secret is True
     assert held.default is None
-    assert _field("HeldSecretSettings", "plain").secret is False
+    assert _field(settings, "plain").secret is False
 
 
 def test_json_schema_extra_marks_secret():
@@ -183,7 +190,7 @@ def test_json_schema_extra_marks_secret():
 
         token: str = Field(default="t", json_schema_extra={"secret": True})
 
-    field = _field("FlaggedSettings", "token")
+    field = _field(FlaggedSettings, "token")
     assert field.secret is True
     assert field.default is None
 
@@ -196,7 +203,7 @@ def test_registry_exclude_base_does_not_appear():
 
         shared: str = "x"
 
-    assert all(info.name != "AbstractBase" for info in registered_settings())
+    assert all(info.name != AbstractBase.__name__ for info in registered_settings())
 
 
 def test_concrete_subclass_of_excluded_base_registers():
@@ -205,8 +212,8 @@ def test_concrete_subclass_of_excluded_base_registers():
     class AppRedisSettings(RedisConnectionSettings):
         model_config = SettingsConfigDict(env_prefix="APP_REDIS_")
 
-    group = registered_group("AppRedisSettings")
-    redis_url = _field("AppRedisSettings", "redis_url")
+    group = registered_group(AppRedisSettings.__name__)
+    redis_url = _field(AppRedisSettings, "redis_url")
     assert redis_url.env_var == "APP_REDIS_REDIS_URL"
     assert any(f.name == "decode_responses" for f in group.fields)
 
@@ -228,7 +235,7 @@ def test_nested_settings_field_references_own_group_once():
     assert len(child_groups) == 1
 
     # The parent's field is a non-editable reference to that group.
-    child_field = _field("ParentSettings", "child")
+    child_field = _field(ParentSettings, "child")
     assert child_field.nested_group == "ChildSettings"
     assert child_field.env_var == ""
     assert child_field.type == "object"
@@ -254,9 +261,9 @@ def test_optional_enum_reports_underlying_scalar_type():
         opt_enum: Color | None = None
         opt_int_enum: Priority | None = None
 
-    opt = _field("OptEnumSettings", "opt_enum")
+    opt = _field(OptEnumSettings, "opt_enum")
     assert opt.type == "string"  # str-Enum $ref resolved to its underlying scalar
-    opt_int = _field("OptEnumSettings", "opt_int_enum")
+    opt_int = _field(OptEnumSettings, "opt_int_enum")
     assert opt_int.type == "integer"  # IntEnum $ref resolved to its underlying scalar
 
 
@@ -266,7 +273,7 @@ def test_plain_enum_reports_underlying_scalar_type():
 
         plain_enum: Color = Color.RED
 
-    field = _field("PlainEnumSettings", "plain_enum")
+    field = _field(PlainEnumSettings, "plain_enum")
     assert field.type == "string"
 
 
@@ -276,7 +283,7 @@ def test_plain_int_enum_reports_integer_type():
 
         plain_int_enum: Priority = Priority.LOW
 
-    field = _field("PlainIntEnumSettings", "plain_int_enum")
+    field = _field(PlainIntEnumSettings, "plain_int_enum")
     assert field.type == "integer"  # non-optional IntEnum resolves to its underlying scalar
 
 
@@ -286,7 +293,7 @@ def test_enum_default_uses_value():
 
         plain_enum: Color = Color.RED
 
-    field = _field("EnumDefaultSettings", "plain_enum")
+    field = _field(EnumDefaultSettings, "plain_enum")
     assert field.default == "red"  # the JSON-safe ``.value``, not None
 
 
@@ -296,7 +303,7 @@ def test_alias_choices_reports_first_choice_as_env_var():
 
         probe: str = Field(default="x", validation_alias=AliasChoices("A_ONE", "A_TWO"))
 
-    field = _field("ChoiceSettings", "probe")
+    field = _field(ChoiceSettings, "probe")
     # pydantic-settings ignores env_prefix once a validation_alias is set; the
     # primary env var is the first choice, not the prefix formula.
     assert field.env_var == "A_ONE"
@@ -308,7 +315,7 @@ def test_a_field_also_read_by_its_own_name_lists_that_name_after_its_aliases(mon
         model_config = cast(SettingsConfigDict, {"env_prefix": "BYNAME_", option: True})
         port: int = Field(default=1, validation_alias=AliasChoices("BYNAME_LISTEN", "ELSEWHERE_PORT"))
 
-    assert _field("ByNameSettings", "port").accepted_env_vars == ["BYNAME_LISTEN", "ELSEWHERE_PORT", "BYNAME_PORT"]
+    assert _field(ByNameSettings, "port").accepted_env_vars == ["BYNAME_LISTEN", "ELSEWHERE_PORT", "BYNAME_PORT"]
     monkeypatch.setenv("BYNAME_PORT", "7")
     assert ByNameSettings().model_dump()["port"] == 7
 
@@ -324,7 +331,7 @@ def test_an_aliased_nested_group_lists_the_names_its_alias_declares(monkeypatch)
             default_factory=AliasedInnerSettings, validation_alias=AliasChoices("ALIASED_A", "ALIASED_B")
         )
 
-    assert _field("AliasedOuterSettings", "inner").accepted_env_vars == ["ALIASED_A", "ALIASED_B"]
+    assert _field(AliasedOuterSettings, "inner").accepted_env_vars == ["ALIASED_A", "ALIASED_B"]
     monkeypatch.setenv("ALIASEDOUTER_INNER", json.dumps({"url": "unread"}))
     assert AliasedOuterSettings().inner.url == ""
     monkeypatch.setenv("ALIASED_B", json.dumps({"url": "read"}))
@@ -348,7 +355,7 @@ def test_case_sensitive_env_var_is_not_upper_cased():
 
         Endpoint: str = "x"
 
-    field = _field("CaseSettings", "Endpoint")
+    field = _field(CaseSettings, "Endpoint")
     assert field.env_var == "probe_Endpoint"  # declared casing preserved
 
 
@@ -363,7 +370,7 @@ def test_validated_data_default_factory_registers_without_crashing():
 
     # Registration must not crash even though the factory raises when invoked
     # with no validated data; the display default is simply absent.
-    field = _field("FactorySettings", "value")
+    field = _field(FactorySettings, "value")
     assert field.default is None
 
 
@@ -390,7 +397,7 @@ def test_list_builtin_default_factory_reports_empty_list():
     # ``list`` is a builtin whose signature cannot be introspected; it is the
     # plain no-arg factory pydantic calls, so its default is an empty list — not
     # silently absent as if it needed validated data.
-    field = _field("ListFactorySettings", "tags")
+    field = _field(ListFactorySettings, "tags")
     assert field.default == []
 
 
@@ -400,7 +407,7 @@ def test_dict_builtin_default_factory_reports_empty_dict():
 
         meta: dict[str, str] = Field(default_factory=dict)
 
-    field = _field("DictFactorySettings", "meta")
+    field = _field(DictFactorySettings, "meta")
     assert field.default == {}
 
 
@@ -423,7 +430,7 @@ def test_single_defaulted_positional_factory_is_called():
 
     # A lone positional parameter that carries a default is genuinely callable
     # with no args (pydantic calls it), so its real value is reported, not None.
-    field = _field("DefaultedPosSettings", "value")
+    field = _field(DefaultedPosSettings, "value")
     assert field.default == "resolved"
 
 
@@ -450,7 +457,7 @@ def test_non_json_safe_default_is_emitted_as_none():
     # A non-secret default with no JSON representation (bytes) cannot go on the
     # wire for the settings-schema, so extraction emits None rather than the raw
     # value.
-    field = _field("BinaryDefaultSettings", "blob")
+    field = _field(BinaryDefaultSettings, "blob")
     assert field.default is None
 
 
@@ -464,14 +471,14 @@ def test_path_duration_and_set_defaults_are_emitted_in_their_env_form(monkeypatc
 
     # A path is emitted as its string, a duration as its ISO 8601 form, and a set as
     # a sorted list, so the emitted value is stable across processes.
-    assert _field("TypedDefaultSettings", "state_path").default == "/srv/state"
-    assert _field("TypedDefaultSettings", "session_ttl").default == "P180D"
-    assert _field("TypedDefaultSettings", "mime_allowlist").default == ["application/pdf", "image/png", "text/plain"]
+    assert _field(TypedDefaultSettings, "state_path").default == "/srv/state"
+    assert _field(TypedDefaultSettings, "session_ttl").default == "P180D"
+    assert _field(TypedDefaultSettings, "mime_allowlist").default == ["application/pdf", "image/png", "text/plain"]
 
     # Each emitted form is one the field reads back from the environment as the
     # same default (a scalar as the raw value, a collection as JSON).
     defaults = TypedDefaultSettings()
-    for info in registered_group("TypedDefaultSettings").fields:
+    for info in registered_group(TypedDefaultSettings.__name__).fields:
         value = info.default
         monkeypatch.setenv(info.env_var, value if isinstance(value, str) else json.dumps(value))
     assert TypedDefaultSettings() == defaults
@@ -483,7 +490,7 @@ def test_fieldless_subclass_is_not_registered():
 
     # No fields means nothing env-configurable, so the empty-model_fields guard
     # skips the class — it never appears as a group.
-    assert all(info.name != "MarkerSettings" for info in registered_settings())
+    assert all(info.name != MarkerSettings.__name__ for info in registered_settings())
 
 
 def test_reload_class_defaults_to_hot():
@@ -492,9 +499,9 @@ def test_reload_class_defaults_to_hot():
 
         value: int = 1
 
-    group = registered_group("HotSettings")
+    group = registered_group(HotSettings.__name__)
     assert group.reload_class == "hot"  # kit default when nothing is declared
-    assert _field("HotSettings", "value").reload_class == "hot"
+    assert _field(HotSettings, "value").reload_class == "hot"
 
 
 def test_reload_class_class_var_declares_group_and_fields():
@@ -504,10 +511,10 @@ def test_reload_class_class_var_declares_group_and_fields():
 
         value: int = 1
 
-    group = registered_group("RecycleSettings")
+    group = registered_group(RecycleSettings.__name__)
     assert group.reload_class == "recycle"
     # A field with no override takes its class's disposition.
-    assert _field("RecycleSettings", "value").reload_class == "recycle"
+    assert _field(RecycleSettings, "value").reload_class == "recycle"
 
 
 def test_reload_class_is_inherited_by_subclass():
@@ -522,9 +529,9 @@ def test_reload_class_is_inherited_by_subclass():
 
     # Inheriting getattr semantics: the subclass carries the base's declaration
     # even though it never restates it (unlike the own-attribute registry_exclude).
-    group = registered_group("ChildRecycleSettings")
+    group = registered_group(ChildRecycleSettings.__name__)
     assert group.reload_class == "recycle"
-    assert _field("ChildRecycleSettings", "value").reload_class == "recycle"
+    assert _field(ChildRecycleSettings, "value").reload_class == "recycle"
 
 
 def test_reload_field_override_wins_over_class():
@@ -536,10 +543,10 @@ def test_reload_field_override_wins_over_class():
         pinned: int = Field(default=2, json_schema_extra={"reload": "excluded"})
 
     # The per-field override wins; sibling fields keep the class disposition.
-    assert _field("MixedReloadSettings", "rebuilt").reload_class == "recycle"
-    assert _field("MixedReloadSettings", "pinned").reload_class == "excluded"
+    assert _field(MixedReloadSettings, "rebuilt").reload_class == "recycle"
+    assert _field(MixedReloadSettings, "pinned").reload_class == "excluded"
     # The group-level value is unaffected by a field override.
-    assert registered_group("MixedReloadSettings").reload_class == "recycle"
+    assert registered_group(MixedReloadSettings.__name__).reload_class == "recycle"
 
 
 def test_nested_group_reference_inherits_class_reload_class():
@@ -556,7 +563,7 @@ def test_nested_group_reference_inherits_class_reload_class():
 
     # A nested-group reference inherits its owning class's disposition, exactly
     # like a sibling scalar field would — not the "hot" default.
-    child_field = _field("RecycleParentSettings", "child")
+    child_field = _field(RecycleParentSettings, "child")
     assert child_field.nested_group == "NestedChildSettings"
     assert child_field.reload_class == "recycle"
     assert child_field.key_material is False  # a group reference is not key material
@@ -578,10 +585,10 @@ def test_a_field_a_thing_may_own_names_the_thing():
         )
         plain_group: OwnedChildSettings = OwnedChildSettings()
 
-    assert _field("OwnedSettings", "marked").own_of == "widget"
-    assert _field("OwnedSettings", "plain").own_of is None
-    assert _field("OwnedSettings", "marked_group").own_of == "widget"
-    assert _field("OwnedSettings", "plain_group").own_of is None
+    assert _field(OwnedSettings, "marked").own_of == "widget"
+    assert _field(OwnedSettings, "plain").own_of is None
+    assert _field(OwnedSettings, "marked_group").own_of == "widget"
+    assert _field(OwnedSettings, "plain_group").own_of is None
 
 
 def test_invalid_reload_override_raises():
@@ -602,12 +609,12 @@ def test_key_material_field_is_flagged_and_secret():
         kek: KeyMaterial
         note: str = "n"
 
-    kek = _field("CryptoSettings", "kek")
+    kek = _field(CryptoSettings, "kek")
     assert kek.key_material is True
     assert kek.secret is True  # KeyMaterial is a SecretStr, so masking still applies
     assert kek.default is None
 
-    note = _field("CryptoSettings", "note")
+    note = _field(CryptoSettings, "note")
     assert note.key_material is False  # plain fields are not key material
 
 
@@ -617,7 +624,7 @@ def test_key_material_masks_a_baked_in_default():
 
         kek: KeyMaterial = SecretStr("baked-in")
 
-    kek = _field("SeededCryptoSettings", "kek")
+    kek = _field(SeededCryptoSettings, "kek")
     assert kek.key_material is True
     assert kek.secret is True
     assert kek.default is None  # a secret default is never emitted on the wire
@@ -629,7 +636,7 @@ def test_optional_key_material_keeps_both_flags():
 
         kek: KeyMaterial | None = None
 
-    kek = _field("OptionalCryptoSettings", "kek")
+    kek = _field(OptionalCryptoSettings, "kek")
     # The flags live on Annotated metadata nested inside the Optional; extraction
     # hoists them so a nullable key-material field is not silently unmasked.
     assert kek.key_material is True
@@ -644,7 +651,7 @@ def test_optional_secretstr_stays_secret():
 
         api_key: SecretStr | None = None
 
-    field = _field("OptionalSecretSettings", "api_key")
+    field = _field(OptionalSecretSettings, "api_key")
     # A plain ``SecretStr | None`` is detected via the annotation subclass check;
     # unwrapping Annotated must not regress this path.
     assert field.secret is True
@@ -660,9 +667,9 @@ def test_a_templated_text_field_is_marked_and_a_plain_field_is_not():
         required_prompt: TemplatedText
         note: str = "n"
 
-    assert _field("PromptedSettings", "prompt").names_stored_refs is True
-    assert _field("PromptedSettings", "required_prompt").names_stored_refs is True
-    assert _field("PromptedSettings", "note").names_stored_refs is False
+    assert _field(PromptedSettings, "prompt").names_stored_refs is True
+    assert _field(PromptedSettings, "required_prompt").names_stored_refs is True
+    assert _field(PromptedSettings, "note").names_stored_refs is False
 
 
 def test_a_nested_group_reference_is_not_a_templated_text():
@@ -676,8 +683,8 @@ def test_a_nested_group_reference_is_not_a_templated_text():
 
         child: PromptedChild = Field(default_factory=PromptedChild)
 
-    assert _field("PromptedParent", "child").names_stored_refs is False
-    assert _field("PromptedChild", "prompt").names_stored_refs is True
+    assert _field(PromptedParent, "child").names_stored_refs is False
+    assert _field(PromptedChild, "prompt").names_stored_refs is True
 
 
 class _Wrapped(BaseModel):
@@ -704,12 +711,9 @@ class _WrappedBesidePlain(BaseModel):
     ids=["list", "sequence", "dict", "model", "optional-model", "union-with-list", "model-with-a-plain-sibling"],
 )
 def test_a_templated_text_nested_in_another_shape_marks_the_field_as_holding_one(annotation):
-    class NestedPromptSettings(TaiBaseSettings):
-        model_config = SettingsConfigDict(env_prefix="NESTEDPROMPT_")
+    settings = _settings_class("NestedPromptSettings", "NESTEDPROMPT_", prompts=(annotation | None, None))
 
-        prompts: annotation | None = None  # pyright: ignore[reportInvalidTypeForm]
-
-    field = _field("NestedPromptSettings", "prompts")
+    field = _field(settings, "prompts")
     assert field.names_stored_refs is True
     assert field.annotation == (annotation | None)
 
@@ -753,11 +757,7 @@ class _JsonValueBeside(BaseModel):
 def _refused(annotation: Any, position: str, fault: str) -> None:
     refusal = f"field 'prompts' names stored files and its position {position!r} {fault}"
     with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
-
-        class UnreadPromptSettings(TaiBaseSettings):
-            model_config = SettingsConfigDict(env_prefix="UNREADPROMPT_")
-
-            prompts: annotation | None = None  # pyright: ignore[reportInvalidTypeForm]
+        _settings_class("UnreadPromptSettings", "UNREADPROMPT_", prompts=(annotation | None, None))
 
 
 _UNTYPED = "takes a value of any shape, so the stored files it names cannot be read; declare its type"
@@ -834,11 +834,7 @@ def test_a_field_holding_a_templated_text_beside_a_kind_the_platform_does_not_re
 def test_a_field_of_a_kind_the_platform_does_not_read_is_refused_naming_it_though_it_declares_no_text(annotation):
     refusal = f"field 'holder' at its position 'holder' {_UNREAD_KIND}"
     with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
-
-        class HolderSettings(TaiBaseSettings):
-            model_config = SettingsConfigDict(env_prefix="HOLDER_")
-
-            holder: annotation | None = None  # pyright: ignore[reportInvalidTypeForm]
+        _settings_class("HolderSettings", "HOLDER_", holder=(annotation | None, None))
 
 
 def test_a_field_holding_a_model_that_allows_extra_fields_is_refused_naming_it():
@@ -855,12 +851,9 @@ def test_a_field_holding_a_model_that_allows_extra_fields_is_refused_naming_it()
     ids=["mapping-of-str", "list-of-int", "set-of-str"],
 )
 def test_a_typed_position_beside_a_templated_text_is_accepted_and_flagged(annotation):
-    class TypedPromptSettings(TaiBaseSettings):
-        model_config = SettingsConfigDict(env_prefix="TYPEDPROMPT_")
+    settings = _settings_class("TypedPromptSettings", "TYPEDPROMPT_", prompts=(annotation | None, None))
 
-        prompts: annotation | None = None  # pyright: ignore[reportInvalidTypeForm]
-
-    assert _field("TypedPromptSettings", "prompts").names_stored_refs is True
+    assert _field(settings, "prompts").names_stored_refs is True
 
 
 @pytest.mark.parametrize(
@@ -869,12 +862,9 @@ def test_a_typed_position_beside_a_templated_text_is_accepted_and_flagged(annota
     ids=["mapping-of-any", "any", "bare-dict", "frozenset-of-str", "json-value"],
 )
 def test_a_field_naming_no_stored_reference_registers_unflagged(annotation):
-    class UntypedSettings(TaiBaseSettings):
-        model_config = SettingsConfigDict(env_prefix="UNTYPED_")
+    settings = _settings_class("UntypedSettings", "UNTYPED_", params=(annotation, None))
 
-        params: annotation = None  # pyright: ignore[reportInvalidTypeForm]
-
-    assert _field("UntypedSettings", "params").names_stored_refs is False
+    assert _field(settings, "params").names_stored_refs is False
 
 
 class _Handler(BaseModel):
@@ -910,7 +900,7 @@ def test_a_templated_text_beside_tool_kwargs_declared_for_their_tool_registers_m
 
         handler: _Handler | None = None
 
-    assert _field("HandlerSettings", "handler").names_stored_refs is True
+    assert _field(HandlerSettings, "handler").names_stored_refs is True
 
 
 def test_the_same_tool_kwargs_undeclared_are_refused_naming_the_position():
@@ -932,7 +922,7 @@ def test_a_field_whose_only_stored_reference_is_a_declared_tool_call_is_marked()
 
         call: _CallOnly | None = None
 
-    assert _field("CallSettings", "call").names_stored_refs is True
+    assert _field(CallSettings, "call").names_stored_refs is True
 
 
 @pytest.mark.parametrize("shape", [_NoSibling, _NumberSibling], ids=["absent", "not-a-string"])
@@ -943,11 +933,7 @@ def test_tool_kwargs_whose_named_sibling_is_no_string_field_are_refused_naming_t
         "read; declare 'tool' a string field beside it"
     )
     with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
-
-        class BadSiblingSettings(TaiBaseSettings):
-            model_config = SettingsConfigDict(env_prefix="BADSIBLING_")
-
-            handler: shape | None = None  # pyright: ignore[reportInvalidTypeForm]
+        _settings_class("BadSiblingSettings", "BADSIBLING_", handler=(shape | None, None))
 
 
 class _AliasedSibling(BaseModel):
@@ -967,12 +953,9 @@ class _NullableMarked(BaseModel):
 
 @pytest.mark.parametrize("shape", [_AliasedSibling, _NullableMarked], ids=["aliased-sibling", "nullable-mapping"])
 def test_tool_kwargs_declared_for_a_string_sibling_by_its_field_name_register_marked(shape):
-    class PairedSettings(TaiBaseSettings):
-        model_config = SettingsConfigDict(env_prefix="PAIRED_")
+    settings = _settings_class("PairedSettings", "PAIRED_", handler=(shape | None, None))
 
-        handler: shape | None = None  # pyright: ignore[reportInvalidTypeForm]
-
-    assert _field("PairedSettings", "handler").names_stored_refs is True
+    assert _field(settings, "handler").names_stored_refs is True
 
 
 def test_tool_kwargs_naming_their_sibling_by_its_alias_are_refused_naming_the_field():
@@ -1059,8 +1042,8 @@ def test_reload_override_on_optional_field_is_honored():
 
     # The override rides Annotated metadata nested in the Optional and still wins;
     # a sibling nullable field with no override keeps the class disposition.
-    assert _field("OptionalReloadSettings", "pinned").reload_class == "excluded"
-    assert _field("OptionalReloadSettings", "rebuilt").reload_class == "recycle"
+    assert _field(OptionalReloadSettings, "pinned").reload_class == "excluded"
+    assert _field(OptionalReloadSettings, "rebuilt").reload_class == "recycle"
 
 
 @pytest.mark.parametrize("disposition", ["recycle", "excluded"])

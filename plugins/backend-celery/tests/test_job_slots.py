@@ -50,13 +50,13 @@ def test_with_no_watch_a_job_runs_unchanged() -> None:
 
 
 @pytest.fixture
-def short_tick(monkeypatch: pytest.MonkeyPatch) -> float:
+def short_tick(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tick of 0.01 s, so a job is wedged 0.01 s past its budget."""
     monkeypatch.setattr(job_slots, "PROGRESS_TICK_SECONDS", 0.01)
-    return 0.01
 
 
-def test_a_job_past_the_budget_wedges_the_solo_worker(short_tick: float) -> None:
+@pytest.mark.usefixtures("short_tick")
+def test_a_job_past_the_budget_wedges_the_solo_worker() -> None:
     _watch(budget=0.05)
 
     async def _job() -> None:
@@ -82,7 +82,8 @@ def test_a_job_within_the_budget_wedges_nothing() -> None:
     asyncio.run(job_slots.in_job(celery_app, _job(), label="tool t1"))
 
 
-def test_on_threads_one_overdue_job_wedges_the_worker(short_tick: float) -> None:
+@pytest.mark.usefixtures("short_tick")
+def test_on_threads_one_overdue_job_wedges_the_worker() -> None:
     _watch(budget=0.05, pool_name="threads")
 
     async def _overdue() -> None:
@@ -99,7 +100,8 @@ def test_on_threads_one_overdue_job_wedges_the_worker(short_tick: float) -> None
     asyncio.run(_main())
 
 
-def test_on_threads_every_overdue_job_is_named(short_tick: float) -> None:
+@pytest.mark.usefixtures("short_tick")
+def test_on_threads_every_overdue_job_is_named() -> None:
     _watch(budget=0.05, pool_name="threads")
 
     async def _both() -> None:
@@ -258,7 +260,8 @@ def test_a_cancelled_job_frees_its_slot_and_ends_its_ticks(monkeypatch: pytest.M
     job_slots.check_wedged(celery_app)
 
 
-def test_a_second_watch_in_the_same_process_keeps_the_running_jobs(short_tick: float) -> None:
+@pytest.mark.usefixtures("short_tick")
+def test_a_second_watch_in_the_same_process_keeps_the_running_jobs() -> None:
     _watch(budget=0.05)
 
     async def _job() -> None:

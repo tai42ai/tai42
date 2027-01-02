@@ -6,7 +6,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 
 async def listed(api: ApiClient, **query: str | int) -> list[dict[str, Any]]:

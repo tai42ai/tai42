@@ -10,7 +10,6 @@ bot's connection.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
@@ -21,6 +20,7 @@ from pydantic import SecretStr
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError, ChannelInputError
 from tai42_kit.clients.impl.http import HttpxClient
+from tai42_kit.net import error_fields_text
 
 from tai42_channel_slack.connection import SlackBot, write_credential_refusal
 from tai42_channel_slack.settings import slack_settings
@@ -106,7 +106,9 @@ async def _call(
     error = body.get("error")
     if isinstance(error, str):
         await write_credential_refusal(bot, error)
-    raise SlackCallError(f"{method} failed: {_error_detail(body)}", error=error if isinstance(error, str) else None)
+    raise SlackCallError(
+        f"{method} failed: {error_fields_text(body, _ERROR_FIELDS)}", error=error if isinstance(error, str) else None
+    )
 
 
 async def post_message(bot: SlackBot, target: str, text: str, blocks: list[dict[str, Any]]) -> PostedMessage:
@@ -211,32 +213,11 @@ _ERROR_FIELDS = ("error", "warning", "needed", "provided", "response_metadata")
 _ERROR_TEXT_MAX_CHARS = 500
 
 
-def _error_detail(body: dict[str, Any]) -> str:
-    """Slack's full documented error fields from a refusal's body, in one deterministic format.
-
-    Each present field renders as a ``name=<render>`` token in Slack's fixed order —
-    ``repr(value)`` for a scalar, compact sorted JSON for ``response_metadata`` —
-    joined by one space and bounded to 500 chars. ``response_metadata`` carries the
-    per-field validation ``messages`` a scope or block error reports.
-    """
-    tokens: list[str] = []
-    for name in _ERROR_FIELDS:
-        if name not in body:
-            continue
-        value = body[name]
-        if isinstance(value, (list, dict)):
-            render = json.dumps(value, sort_keys=True, separators=(",", ":"))
-        else:
-            render = repr(value)
-        tokens.append(f"{name}={render}")
-    return " ".join(tokens)[:_ERROR_TEXT_MAX_CHARS]
-
-
 def _response_detail(response: httpx.Response) -> str:
     """Slack's error fields where ``response``'s body holds any, else its raw text, bounded; empty for no text."""
     try:
         body = response.json()
     except ValueError:
         body = None
-    fields = _error_detail(body) if isinstance(body, dict) else ""
+    fields = error_fields_text(body, _ERROR_FIELDS) if isinstance(body, dict) else ""
     return fields or response.text.strip()[:_ERROR_TEXT_MAX_CHARS]

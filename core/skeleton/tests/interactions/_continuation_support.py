@@ -12,7 +12,7 @@ import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 from tai42_contract.conversations import channel_door
 from tai42_contract.interactions import (
@@ -179,7 +179,7 @@ def async_req(
     iid: str,
     gid: str = "ag",
     expiry_at: datetime | None = None,
-    on_expiry: str = "resume",
+    on_expiry: Literal["kill", "resume"] = "resume",
     state_context: StateContext | None = None,
 ):
     # These continuation suites exercise the RESUME expiry path (the reaper fires the stored
@@ -199,7 +199,7 @@ def async_req(
         continuation_identity="svc-key",
         continuation_state_context=state_context,
         expiry_at=deadline,
-        on_expiry=on_expiry,  # type: ignore[arg-type]
+        on_expiry=on_expiry,
     )
 
 

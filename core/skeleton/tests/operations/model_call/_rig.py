@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from fakeredis import aioredis
@@ -324,10 +324,8 @@ def without_pause_index_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     thread is held by the process's own lock."""
     settings = ModelCallRedisSettings(redis_url=None)
 
-    @contextlib.asynccontextmanager
-    async def _none() -> AsyncIterator[Any]:
+    def _none() -> NoReturn:
         raise AssertionError("the pause index was reached with no Redis configured")
-        yield
 
     monkeypatch.setattr(pause_index_module, "model_call_redis_settings", lambda: settings)
     monkeypatch.setattr(pause_index_module, "ParkIndex", functools.partial(_UnreachedIndex, client=_none))

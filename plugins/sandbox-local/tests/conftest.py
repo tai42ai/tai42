@@ -11,18 +11,23 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import fakeredis
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.sandbox import SandboxNetwork, SandboxSessionSpec
+from tai42_contract.sandbox import SandboxDurability, SandboxNetwork, SandboxSessionSpec
 from tai42_kit.process_testing import process_has_ended
 from tai42_kit.sandbox import ClaimRenewal, ProviderRef
 from tai42_kit.sandbox.conformance_harness import ledger_on, no_claim_to_lose, with_permissive_policy
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
 from tai42_kit.time_testing import poll_until
+
+from .fake_host import FakeHost, install_fake_tools
+
+if TYPE_CHECKING:
+    from tai42_sandbox_local.provider import LocalSandbox
 
 
 class StubSandboxes:
@@ -39,14 +44,9 @@ class StubApp:
         self.sandboxes = StubSandboxes()
 
 
+# Bound before anything imports the provider, whose import registers it.
 _stub_app = StubApp()
 tai42_app.bind(_stub_app)
-
-# Imported AFTER the bind so the import-time registration lands in the stub.
-from tai42_sandbox_local import host_tools  # noqa: E402
-from tai42_sandbox_local.provider import LocalSandbox  # noqa: E402
-
-from .fake_host import FakeHost, install_fake_tools  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -72,7 +72,7 @@ def fake_host(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Monk
     """
     host = install_fake_tools(tmp_path_factory.mktemp("bin"))
     monkeypatch.setenv("PATH", str(host.bin))
-    monkeypatch.setattr(host_tools, "_SYSTEM_DIRECTORIES", ())
+    monkeypatch.setattr("tai42_sandbox_local.host_tools._SYSTEM_DIRECTORIES", ())
     yield host
     host.end_holders()
 
@@ -112,6 +112,8 @@ def local_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path
 def local_sandbox() -> LocalSandbox:
     """A ``LocalSandbox`` with a permissive policy bound, so only a provider inability, never the policy chokepoint,
     rejects a spec."""
+    from tai42_sandbox_local.provider import LocalSandbox  # imported after the stub app binds
+
     return with_permissive_policy(LocalSandbox())
 
 
@@ -136,13 +138,15 @@ def session_spec(**fields: Any) -> SandboxSessionSpec:
     return SandboxSessionSpec(**spec)
 
 
-def session_row(key: str = "ws", *, durability: str = "ephemeral", network: SandboxNetwork = "egress") -> SessionRow:
+def session_row(
+    key: str = "ws", *, durability: SandboxDurability = "ephemeral", network: SandboxNetwork = "egress"
+) -> SessionRow:
     """The ledger row a create of :func:`session_spec` on ``key`` serves."""
     return SessionRow(
         id=f"sbx-{key}",
         workspace_key=key,
         state="creating",
-        durability=durability,  # pyright: ignore[reportArgumentType]
+        durability=durability,
         state_cause=None,
         state_detail=None,
         image="host",

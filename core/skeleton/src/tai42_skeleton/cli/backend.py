@@ -37,7 +37,7 @@ def main(ctx: click.Context, manifest_path: str | None, extra_args: tuple[str, .
     imported (a green worker pool) starts once, reads its configuration, and then
     restarts itself in place with that patch applied first: same process id, same
     arguments, one "restarting with process prelude" log line.
-    """  # noqa: D301 - a plain backslash-b is Click's no-rewrap marker
+    """  # noqa: D301 - Click keeps the lines after a real backspace, which a raw text would not hold
     from tai42_skeleton.cli.backend_runtime import launch_backend
 
     launch_backend(manifest_path, list(ctx.args) + list(extra_args))

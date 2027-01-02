@@ -138,7 +138,7 @@ class SaveRun:
         """Delete every row made under the run's names."""
         for name in self.names:
             for table in _TABLES:
-                await execute_store_sql(f"DELETE FROM {table} WHERE connector_id LIKE %s || '\\_%%'", (name,))  # noqa: S608 constant tables  # pyright: ignore[reportArgumentType]
+                await execute_store_sql(f"DELETE FROM {table} WHERE connector_id LIKE %s || '\\_%%'", (name,))
             await execute_store_sql("DELETE FROM tool_meta WHERE tool_name LIKE %s || '\\_\\_%%'", (name,))
 
 

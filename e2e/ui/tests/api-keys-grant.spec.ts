@@ -10,8 +10,9 @@
  * member (an admin's named owner is kept; a non-admin lists only the keys it owns), and
  * mints the scoped owned key. The browser reads only what the tab draws.
  */
-import { type APIRequestContext, expect, test, type Page } from '@playwright/test';
+import { type APIRequestContext, expect, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { apiHeaders, createMemberSession, mintKey, seedCredential, uniq } from './helpers';
 
 test.describe('', { tag: needs('kind:identity', 'kind:accounts', 'mutable') }, () => {
@@ -49,7 +50,9 @@ test.describe('', { tag: needs('kind:identity', 'kind:accounts', 'mutable') }, (
 
       await expect(page.getByRole('button', { name: 'Create key' })).toBeVisible();
       await expect(page.getByRole('button', { name: `Edit key ${keyId}` })).toBeVisible();
-      await expect(page.getByRole('button', { name: `Policy history for ${keyId}` })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: `Policy history for ${keyId}` })).toHaveCount(
+        0,
+      );
     });
   }
 
@@ -64,7 +67,9 @@ test.describe('', { tag: needs('kind:identity', 'kind:accounts', 'mutable') }, (
 
       await openApiKeysTab(page, ownedKey);
 
-      await expect(page.getByRole('status').filter({ hasText: 'Your access does not permit minting keys.' })).toBeVisible();
+      await expect(
+        page.getByRole('status').filter({ hasText: 'Your access does not permit minting keys.' }),
+      ).toBeVisible();
       await expect(page.getByRole('button', { name: 'Create key' })).toHaveCount(0);
     });
   });

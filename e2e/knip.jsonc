@@ -1,0 +1,18 @@
+{
+  // A name its own module uses is not dead.
+  "ignoreExportsUsedInFile": true,
+  // `knip --production` reads the files marked `!`: `ui` is a test suite and has none.
+  "workspaces": {
+    "playwright-target": {
+      "entry": [
+        // The package's `exports` name the built files.
+        "src/index.ts!",
+        "src/left-out-reporter.ts!",
+        // The reporter's test starts Playwright on it.
+        "tests/fixtures/left-out/playwright.config.ts",
+      ],
+      "project": ["src/**!", "tests/**"],
+    },
+    "ui": { "project": ["tests/**"] },
+  },
+}

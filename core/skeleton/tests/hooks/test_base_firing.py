@@ -550,14 +550,14 @@ def test_base_manager_cannot_be_constructed():
     # ``BaseHooksManager`` is an ABC: a backend that forgets one of the nine
     # abstract ops fails at CONSTRUCTION (TypeError), not deferred to call time.
     with pytest.raises(TypeError):
-        BaseHooksManager(_settings())  # type: ignore[abstract]
+        BaseHooksManager(_settings())  # pyright: ignore[reportAbstractUsage] - the refusal of the abstract class is what is tested
 
 
 def test_partial_subclass_is_abstract():
     # A subclass implementing only some ops is still abstract and cannot be built.
     class _Partial(BaseHooksManager):
-        async def _store_hook(self, params):  # type: ignore[override]
+        async def _store_hook(self, params):
             return True
 
     with pytest.raises(TypeError):
-        _Partial(_settings())  # type: ignore[abstract]
+        _Partial(_settings())  # pyright: ignore[reportAbstractUsage] - a subclass missing operations has to be refused as it is built

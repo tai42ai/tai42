@@ -23,6 +23,7 @@ from pydantic import SecretStr
 from tai42_contract.sandbox import (
     PreparedEnvironment,
     ProviderCapabilities,
+    SandboxDurability,
     SandboxError,
     SandboxFileNotFoundError,
     SandboxPolicy,
@@ -217,7 +218,7 @@ def conformance_spec(
     config: SandboxConformanceConfig,
     *,
     workspace_key: str | None = "conf-ws",
-    durability: str = "ephemeral",
+    durability: SandboxDurability = "ephemeral",
     ttl_seconds: int | None = 300,
     env: dict[str, SecretStr] | None = None,
     labels: dict[str, str] | None = None,
@@ -230,7 +231,7 @@ def conformance_spec(
     return SandboxSessionSpec(
         image=config.image,
         workspace_key=workspace_key,
-        durability=durability,  # pyright: ignore[reportArgumentType]
+        durability=durability,
         network="egress",
         ttl_seconds=ttl_seconds,
         env=env or {},
@@ -247,7 +248,8 @@ def persistent_spec(config: SandboxConformanceConfig, workspace_key: str, **fiel
 def environment_template_of(config: SandboxConformanceConfig) -> EnvironmentTemplate:
     """The config's environment template, which it names wherever the provider prepares environments."""
     template = config.environment_template
-    assert template is not None  # noqa: S101 (the config names a template wherever the provider prepares environments)
+    if template is None:
+        raise AssertionError("the config names no environment template")
     return template
 
 
@@ -362,7 +364,7 @@ def ledger_on(client: AsyncRedis) -> Iterator[None]:
 @contextlib.contextmanager
 def moved_clock(sandbox: ManagedSandbox, instant: datetime) -> Iterator[None]:
     """Hold the kit's clock of ``sandbox`` at ``instant`` for the block (its ``_now`` seam)."""
-    sandbox._now = lambda: instant  # type: ignore[method-assign]
+    sandbox._now = lambda: instant
     try:
         yield
     finally:

@@ -223,7 +223,7 @@ class ServingCore:
         register_core_sections(self._backup_registry)
 
         # The ``tool`` deferred-call kind registers itself at import; a unit's ``defer_call`` uses it.
-        import tai42_skeleton.tools.deferred  # noqa: F401
+        import tai42_skeleton.tools.deferred  # noqa: F401 - importing it registers the ``tool`` kind
 
         # The preset register/reload engine, rehydrated per epoch from the store by the
         # startup/reload handler.

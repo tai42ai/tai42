@@ -24,6 +24,7 @@ from tai42_kit.utils.data.json_schema_util import schema_validator
 
 from tai42_skeleton.ownership import acting_owner
 from tai42_skeleton.states.service.base import _StatesServiceBase
+from tai42_skeleton.states.store.cursors import subject_fields
 
 # The jq variable a migration program reads the record's subject from, beside its binding's variables.
 _SUBJECT_VARIABLE = "subject"
@@ -128,12 +129,7 @@ def record_migrator(
     validator = schema_validator(effective_schema)
 
     async def migrate(row: dict[str, Any]) -> dict[str, Any]:
-        subject = {
-            "target_kind": row["target_kind"],
-            "target_name": row["target_name"],
-            "kind": row["subject_kind"],
-            "key": row["subject_key"],
-        }
+        subject = subject_fields(row)
 
         def failed(reason: str) -> MigrationFailedError:
             return MigrationFailedError(

@@ -16,7 +16,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from tai42_contract.channels import AnswerClaimOutcome, ChannelSettlement
+from tai42_contract.channels import AnswerClaimOutcome, ChannelSettlement, SettlementEnd
 from tai42_contract.interactions import (
     AnswerFormat,
     AskAnswer,
@@ -81,14 +81,14 @@ def _delivered(request: InteractionRequest) -> InteractionRequest:
     return request.model_copy(update={"channel": "neutral", "recipient": "r1", "sender_identity": "line-1"})
 
 
-def _settled(request: InteractionRequest, end: str) -> tuple[str, ChannelSettlement]:
+def _settled(request: InteractionRequest, end: SettlementEnd) -> tuple[str, ChannelSettlement]:
     """The settle the channel that delivered ``request`` is handed for ``end``."""
     settlement = ChannelSettlement(
         interaction_id=request.interaction_id,
         recipient="r1",
         sender_identity="line-1",
         timeout_at=request.timeout_at,
-        end=end,  # type: ignore[arg-type]
+        end=end,
     )
     return ("neutral", settlement)
 

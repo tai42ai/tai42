@@ -10,11 +10,13 @@ one is refused rather than ignored. The audit runs over the env names a boot rea
 
 from __future__ import annotations
 
+import importlib
+
 import pytest
 from tai42_kit.settings import UnknownOwnedSettingError, refuse_unknown_owned_env
 
 # Importing the plugin's settings module registers its owning group with the audit.
-import tai42_monitoring_langfuse.settings  # noqa: F401
+importlib.import_module("tai42_monitoring_langfuse.settings")
 
 _SOURCE = "boot (process environment)"
 

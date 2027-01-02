@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -49,8 +50,8 @@ def target(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Restore]:
         yield restore
 
 
-def _file_row(**ownership: object) -> dict[str, object]:
-    record = StoredFileOwnership(owner="x", **ownership)  # pyright: ignore[reportArgumentType]
+def _file_row(**ownership: Any) -> dict[str, object]:
+    record = StoredFileOwnership(owner="x", **ownership)
     return {"content_text": ".", "content_type": None, "ownership": record.model_dump(mode="json")}
 
 

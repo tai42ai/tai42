@@ -16,7 +16,6 @@ import json
 import pytest
 from tai42_contract.channels import ChannelAddress, ChannelAddressError, ChannelDeliveryError, ReplyOption
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.channel import WebChannel
 
 from .conftest import (

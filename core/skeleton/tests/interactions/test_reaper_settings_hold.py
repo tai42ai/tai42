@@ -14,8 +14,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Coroutine
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from redis.asyncio import Redis
 
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import kill as kill_module
@@ -88,7 +90,7 @@ async def test_kill_park_suspended_on_the_kill_enqueue_holds_no_retired_settings
     store = InteractionStore(interactions_settings().key_prefix)
 
     async def _door() -> str:
-        return await kill_module.kill_park(object(), store, "i-1", "g-1", reason="expired")  # type: ignore[arg-type]
+        return await kill_module.kill_park(Mock(spec=Redis), store, "i-1", "g-1", reason="expired")
 
     held = await held_while_parked(_door, gate, caplog, held_types=(".InteractionsSettings",))
 

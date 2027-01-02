@@ -54,7 +54,7 @@ def _reporting_in_place_credentials(world: SessionWorld, *, raises: str | None =
         if raises is not None:
             raise RuntimeError(raises)
 
-    world.kind.place_credentials = place  # type: ignore[method-assign]
+    world.kind.place_credentials = place
 
 
 def _shown(event: LoggedEvent) -> tuple[str, int, dict[str, Any]]:

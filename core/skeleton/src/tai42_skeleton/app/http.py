@@ -29,7 +29,8 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.route_registry.metadata import CORE_OWNER, RouteOwner
 from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.route_registry.route_action import MOUNT_METHODS
-from tai42_skeleton.app.sub_mcp_app import SUB_MCP_DOOR
+from tai42_skeleton.app.route_server import RouteServingApp
+from tai42_skeleton.app.sub_mcp_app import SUB_MCP_DOOR, SubMcpAppRouter
 from tai42_skeleton.app.writer_exit import WorkerLeavingError, current_writer_exit_scope
 from tai42_skeleton.plugins.settings import hosted_ui_settings
 from tai42_skeleton.settings.public_base_url import public_base_url_settings
@@ -38,7 +39,6 @@ if TYPE_CHECKING:
     from tai42_contract.app import DeclaredRouteMetadata
 
     from tai42_skeleton.app.route_registry.route_action import RouteAction
-    from tai42_skeleton.app.server import TaiMCP
 
 
 def _fastmcp_route_table(fast_mcp: object) -> list[BaseRoute] | None:
@@ -124,8 +124,8 @@ def _mount_before_spa_fallback(routes: list[BaseRoute], mount: Mount) -> None:
 class HttpSurface:
     """Middleware + custom-route registration over the app's FastMCP server."""
 
-    def __init__(self, app: "TaiMCP") -> None:
-        """Bind the FastMCP ``app`` this surface registers middleware and custom routes on."""
+    def __init__(self, app: RouteServingApp) -> None:
+        """Bind the ``app`` whose FastMCP server this surface registers middleware and custom routes on."""
         self._app = app
         # Every registration in order, hence stack order, one class registered twice included.
         # A rebuild registers each into a surface of its own, so nothing accumulates here.
@@ -379,8 +379,8 @@ class HttpSurface:
         """The page addresses of the hosted UI, as the deployment declares them (``HOSTED_UI_*``)."""
         return hosted_ui_settings().paths()
 
-    def finalize(self, app):
-        """Mount the sub-MCP router and wrap the registered middleware stack.
+    def finalize(self, app, sub_mcp_router: SubMcpAppRouter):
+        """Mount ``sub_mcp_router`` and wrap the registered middleware stack.
 
         The sub-MCP mount is matched immediately before the Studio SPA catch-all, so a request
         under the mount prefix that no other route claims reaches the sub-MCP router whatever
@@ -396,8 +396,8 @@ class HttpSurface:
         so the FastMCP lifespan is entered regardless of any middleware wrapping.
         """
         lifespan_app = app
-        prefix = self._app._mcp_sub_app_router.root_prefix
-        _mount_before_spa_fallback(app.router.routes, Mount(prefix, app=self._app._mcp_sub_app_router))
+        prefix = sub_mcp_router.root_prefix
+        _mount_before_spa_fallback(app.router.routes, Mount(prefix, app=sub_mcp_router))
         record_sub_mcp_mount(prefix)
 
         for mw in self._middlewares:

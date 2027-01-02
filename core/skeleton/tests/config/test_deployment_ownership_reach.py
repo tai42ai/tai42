@@ -13,16 +13,13 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Iterator
+from importlib import import_module
 from types import SimpleNamespace
 
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_kit.settings import registered_settings
 
-# Import the settings modules so their groups register.
-import tai42_skeleton.app.bus_settings
-import tai42_skeleton.hooks.settings
-import tai42_skeleton.settings.rate_limit  # noqa: F401
 from tai42_skeleton.app import applied_env, instance
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, published_deployment_keys
 from tai42_skeleton.hooks.settings import HooksSettings
@@ -31,6 +28,11 @@ from tai42_skeleton.operations import config as config_ops
 from .._deployment_env import env_cleared_of, recapture_deployment_env
 from .._fakes.bus import FakeBus
 from .fake_pipeline import FakeConfigStore, _service
+
+# Import the settings modules so their groups register.
+import_module("tai42_skeleton.settings.rate_limit")
+import_module("tai42_skeleton.hooks.settings")
+import_module("tai42_skeleton.app.bus_settings")
 
 _PREFIXES = ("HOOKS_", "TAI_RATE_LIMIT_", "TAI_BUS_", "OWNERSHIP_REACH_TEST_")
 _HOOKS_REDIS = "tai42_skeleton.hooks.settings.HooksRedisSettings"

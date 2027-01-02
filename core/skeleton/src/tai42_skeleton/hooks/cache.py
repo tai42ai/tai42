@@ -21,7 +21,7 @@ _HOOKS_MANAGER_CACHE: LRUCache = LRUCache(maxsize=1)
 _HOOKS_MANAGER_LOCK = RLock()
 
 
-@cached(_HOOKS_MANAGER_CACHE, key=lambda *args, **kwargs: _HOOKS_MANAGER_KEY, lock=_HOOKS_MANAGER_LOCK)
+@cached(_HOOKS_MANAGER_CACHE, key=lambda *_args, **_kwargs: _HOOKS_MANAGER_KEY, lock=_HOOKS_MANAGER_LOCK)
 def get_hooks_manager() -> BaseHooksManager:
     """The process-wide hooks manager, selected from ``HOOKS_*`` config.
 

@@ -1,5 +1,5 @@
 """The dispatch resolver: branch, preset, preset-over-branch, the arguments a preset makes
-of the call's, the non-operation / cycle cases, and the refusal that keeps a rebuilding
+of the call's, the non-operation / cycle cases, and the refusal that keeps an empty
 operation surface from reading as "capability"."""
 
 from __future__ import annotations
@@ -20,8 +20,6 @@ from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.tools.binding.preset_tool import AuthoredArguments, PresetTool
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
-
-from .._operation_faces import faced_operation
 
 
 async def _wipe(target: str = "", mark: str = "") -> None:
@@ -279,47 +277,11 @@ async def test_resolution_cycle_terminates():
 
 
 async def test_an_empty_operation_registry_refuses_instead_of_reading_as_a_capability():
-    # A started app always holds leaf operations, so an empty registry is only ever the
-    # cleared half of a rebuild; answering from it would classify a fenced operation as a
+    # A started app always holds leaf operations, so an empty registry is one no build has
+    # filled; answering from it would classify a fenced operation as a
     # capability tool and dispatch it undecided.
     with pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
         await resolve_dispatch("wipe", {}, tools=None, preset_manager=None, registry=OperationRegistry())
-
-
-async def test_an_in_flight_rebuild_refuses_even_a_populated_registry():
-    # The replay populates the registry as it goes, so only the rebuild mark says it is done.
-    reg = _reg_with_op("wipe")
-
-    with reg.rebuilding(), pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
-        await resolve_dispatch("toolbox_thing", {}, tools=None, preset_manager=None, registry=reg)
-
-    # Finished: the settled surface classifies the same name as a capability again.
-    assert await resolve_dispatch("toolbox_thing", {}, tools=None, preset_manager=None, registry=reg) is None
-
-
-async def test_a_record_held_mid_rebuild_refuses_rather_than_resolving_without_its_route():
-    # The replay restores records BEFORE the routers re-attach their route templates, so a
-    # record held mid-rebuild has no template to synthesize a resource path from.
-    reg = _reg_with_op("wipe")
-    assert faced_operation(reg, "wipe").route_template is None
-
-    with reg.rebuilding(), pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
-        await resolve_dispatch("wipe", {}, tools=None, preset_manager=None, registry=reg)
-
-    # Settled again: the same name resolves to its record and the edge decision runs.
-    resolved = await resolve_dispatch("wipe", {}, tools=None, preset_manager=None, registry=reg)
-    assert resolved is not None
-    assert resolved.operation.name == "wipe"
-
-
-async def test_a_rebuild_that_raises_still_releases_the_unsettled_mark():
-    # A reload that fails mid-rebuild must not refuse every dispatch for the process lifetime.
-    reg = _reg_with_op("wipe")
-
-    with pytest.raises(RuntimeError), reg.rebuilding():
-        raise RuntimeError("reload body failed")
-
-    assert await resolve_dispatch("toolbox_thing", {}, tools=None, preset_manager=None, registry=reg) is None
 
 
 async def test_a_reload_gate_held_without_touching_the_operation_surface_does_not_refuse():

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from datetime import timedelta
-from typing import Any, Literal, LiteralString, cast
+from typing import Any, Literal, LiteralString, cast, override
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -94,6 +94,7 @@ class McpServerDescriptor(BaseModel):
             raise ValueError("MCP server url must use http(s):// scheme")
         return value
 
+    @override
     def model_post_init(self, _ctx: Any) -> None:
         """Enforce that the launch has what its ``type`` needs and nothing of another's."""
         if self.type == "http":

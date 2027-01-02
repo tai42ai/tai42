@@ -457,7 +457,7 @@ async def test_a_message_with_no_channel_is_logged_and_acked(channel, fake_redis
 
 
 async def test_event_callback_without_event_object_raises(fake_redis):
-    with pytest.raises(ValueError, match="without an event object"):
+    with pytest.raises(TypeError, match="without an event object"):
         await slack_inbound(_signed(_event_body()))
 
     assert _DEDUPE_KEY not in fake_redis.store

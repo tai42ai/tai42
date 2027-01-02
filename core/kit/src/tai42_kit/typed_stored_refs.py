@@ -321,7 +321,7 @@ def _tool_call(values: Mapping[str, Any], name: str, marker: ToolKwargsOf, path:
     raw = values.get(name)
     tool = values.get(marker.tool_field)
     if not isinstance(tool, str | None):
-        raise ValueError(f"{_joined_path(path, marker.tool_field)} is no tool name")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(f"{_joined_path(path, marker.tool_field)} is no tool name")  # noqa: TRY004 - ``typed_stored_refs`` promises a ValueError, and its callers catch that
     kwargs = raw or {}
     if tool:
         return ToolCall(path=path, tool=tool, kwargs=dict(kwargs))

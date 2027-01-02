@@ -152,7 +152,7 @@ def test_a_backend_without_dispatch_settings_cannot_be_instantiated() -> None:
         runtimes: ClassVar[_Runtimes] = {"worker": FakeThreadWorker}
 
     with pytest.raises(TypeError, match="dispatch_settings"):
-        _NoSettingsBackend()  # pyright: ignore[reportAbstractUsage]
+        _NoSettingsBackend()  # pyright: ignore[reportAbstractUsage] - the refusal to build it is the test
 
 
 # -- budget -------------------------------------------------------------------

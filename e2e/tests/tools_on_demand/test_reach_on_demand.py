@@ -21,9 +21,9 @@ from tai42_e2e.session_log import event, events, events_named, final_text, input
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.engine import UNLISTED_EVENT
 from tai42_e2e_kinds.names import FAKE_KIND
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind", "probe-tools")
 

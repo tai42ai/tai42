@@ -564,7 +564,7 @@ def advisories(ctx: typer.Context) -> None:
 
 # The placeholder token every template file carries where the listing name goes;
 # ``init`` substitutes the given NAME for it.
-_TEMPLATE_NAME_TOKEN = "__PLUGIN_NAME__"  # noqa: S105 constant identifier, not a secret value
+_TEMPLATE_NAME_TOKEN = "__PLUGIN_NAME__"  # noqa: S105 - a template's placeholder for the plugin's name
 # The package-data subdirectory shipping the plugin skeletons, navigated from the ``tai42_cli``
 # package (never a filesystem path — read from the wheel via importlib.resources). Each kind has
 # its tree (``<kind>/``, whose ``tai-plugin.yml`` ends at ``provides:``) and its items

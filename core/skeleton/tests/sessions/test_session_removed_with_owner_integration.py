@@ -65,17 +65,17 @@ async def test_a_session_whose_expiry_failed_stays_due_and_the_walk_removes_it(w
     session_id = await world.opened_with_a_turn()
     sleep_session = world.sandbox.sleep_session
 
-    async def failing_sleep(sandbox_session_id: str) -> None:
+    async def failing_sleep(session_id: str) -> None:
         raise RuntimeError("provider down")
 
-    world.sandbox.sleep_session = failing_sleep  # type: ignore[method-assign]
+    world.sandbox.sleep_session = failing_sleep
     await _removed_with_its_owner(session_id)
 
     async def remove_left() -> bool:
         return await commands_taken_and_done(session_id, "remove") == [(True, True)] and held_here(session_id) is None
 
     await poll_until(remove_left)
-    world.sandbox.sleep_session = sleep_session  # type: ignore[method-assign]
+    world.sandbox.sleep_session = sleep_session
     await walked(session_id)
     await world.until_event(session_id, "session.expired")
     await world.released(session_id)

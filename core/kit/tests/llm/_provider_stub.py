@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Literal
+from typing import Any, Literal, override
 
 import httpx
 import pytest
@@ -162,7 +162,8 @@ class ProviderStub:
         class _Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
-            def log_message(self, *args: object) -> None:
+            @override
+            def log_message(self, format: str, *args: object) -> None:
                 return
 
             def do_POST(self) -> None:

@@ -13,6 +13,8 @@ from pydantic import ValidationError
 from tai42_contract.hooks import HookRegister, HookSubject, TopicVerifierBinding
 from tai42_contract.template import TemplatedText
 
+from ._refusals import assert_frozen
+
 
 def _valid_register(**overrides: object) -> dict[str, object]:
     body: dict[str, object] = {
@@ -39,8 +41,7 @@ def test_binding_round_trips_through_json():
 
 def test_binding_is_frozen():
     binding = TopicVerifierBinding(verifier="github")
-    with pytest.raises(ValidationError):
-        binding.verifier = "other"  # type: ignore[misc]
+    assert_frozen(binding)
 
 
 def test_binding_rejects_missing_verifier():
@@ -156,11 +157,12 @@ def test_hook_subject_is_frozen_and_validates_its_shape():
     subject = HookSubject(
         target_kind="tool", target_name="assistant", kind="person", key_expr=TemplatedText(content=".actor")
     )
-    with pytest.raises(ValidationError):
-        subject.kind = "other"  # type: ignore[misc]
+    assert_frozen(subject)
     # A key_expr that is not a templated text, a bad kind charset, and an extra key are each refused.
     with pytest.raises(ValidationError):
-        HookSubject(target_kind="tool", target_name="assistant", kind="person", key_expr=".actor")  # type: ignore[arg-type]
+        HookSubject.model_validate(
+            {"target_kind": "tool", "target_name": "assistant", "kind": "person", "key_expr": ".actor"}
+        )
     with pytest.raises(ValidationError):
         HookSubject(
             target_kind="tool", target_name="assistant", kind="Person", key_expr=TemplatedText(content=".actor")

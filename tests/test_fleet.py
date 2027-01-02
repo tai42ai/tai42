@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import glob
 import json
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -57,10 +58,17 @@ DESCRIPTOR_PATHS = [d.relative_to(ROOT).as_posix() for d in DESCRIPTOR_DIRS]
 
 
 def _npm_package_dirs() -> list[Path]:
-    """The dirs whose ``package.json`` is published to npm: one not marked private."""
+    """The dirs whose git-tracked ``package.json`` is published to npm: one not marked private."""
+    tracked = subprocess.run(
+        ["git", "ls-files", "--", ":(glob)*/*/package.json"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
     return [
         manifest.parent
-        for manifest in sorted(ROOT.glob("*/*/package.json"))
+        for manifest in (ROOT / path for path in sorted(tracked))
         if json.loads(manifest.read_text()).get("private") is not True
     ]
 
@@ -373,7 +381,7 @@ HARNESS_API = {
         "STORAGES",
         "short_presence_ttl_env",
     ],
-    "tai42_e2e.waiting": ["wait_for", "wait_for_async", "WaitTimeoutError", "align_to_window"],
+    "tai42_e2e_waiting": ["wait_for", "wait_for_async", "WaitTimeoutError", "align_to_window"],
     "tai42_e2e.httpapi": ["ApiClient"],
     "tai42_e2e.llmstub": ["LlmStub"],
     "tai42_e2e.tcprelay": ["TcpRelay", "wait_relay_ready"],
@@ -387,7 +395,7 @@ HARNESS_API = {
         "build_fixture_source_tarball",
     ],
     "tai42_e2e.pytest_plugin": [],
-    "tai42_e2e_fixtures.oauth_mcp_server": ["OAuthMcpServer", "Controls", "Counters"],
+    "tai42_e2e.oauth_mcp_server": ["OAuthMcpServer", "Controls", "Counters"],
 }
 
 

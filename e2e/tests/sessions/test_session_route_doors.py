@@ -27,7 +27,7 @@ from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import person_key, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_json, cli_refusal, run_tai, table_rows
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:versioning", "setting:agent-kind:e2e-fake-kind", "store:redis", "setting:conversations:redis"

@@ -85,7 +85,6 @@ async def _route_contract(
 
 async def _drive_visit(
     route: ConversationRoute,
-    thread_id: str,
     *,
     message_id: str,
     client_address: str,
@@ -299,7 +298,7 @@ async def _run_tool_turn(
             # participant's text and opaque entry params) in its text, and this detail is both
             # logged and persisted into the record — so it names the error CLASS only, never its
             # message and never ``exc_info``.
-            logger.error(  # noqa: TRY400 the error's text can repeat what a person typed, so no traceback
+            logger.error(  # noqa: TRY400 - the error's text can repeat what a person typed, so no traceback
                 "conversations: evaluating the door contract for route %r failed with %s",
                 route.route_name,
                 type(exc).__name__,
@@ -333,7 +332,6 @@ async def _run_tool_turn(
             async with hand_over as receipt:
                 outcome = await _drive_visit(
                     route,
-                    thread_id,
                     message_id=record.message_id,
                     client_address=client_address,
                     inbound_kind=record.inbound_kind,

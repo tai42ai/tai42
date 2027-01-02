@@ -26,16 +26,14 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
+from git_output import git_output
+
 MANIFEST = ".release-please-manifest.json"
 LOCKFILE = "uv.lock"
-
-# The git subprocess bound: a hung git fails loudly instead of stalling the caller.
-_GIT_TIMEOUT_S = 120
 
 # Added/removed lines of a unified diff (``+++``/``---`` headers are dropped by
 # the caller before these apply). A top-level key carries no diff-body
@@ -151,22 +149,11 @@ def is_release_bookkeeping(changed: dict[str, str]) -> bool:
     return all(_path_is_bookkeeping(path, diff) for path, diff in changed.items())
 
 
-def _git(args: list[str], cwd: Path | None) -> str:
-    return subprocess.run(  # noqa: S603 fixed, trusted argv; no shell and no user input
-        ["git", *args],  # noqa: S607 fixed, trusted executable resolved from PATH
-        check=True,
-        capture_output=True,
-        text=True,
-        cwd=cwd,
-        timeout=_GIT_TIMEOUT_S,
-    ).stdout
-
-
 def git_diff(revisions: list[str], *, paths: tuple[str, ...] = (), cwd: Path | None = None) -> dict[str, str]:
     """Each path ``git diff <revisions> [-- <paths>]`` changes, mapped to its unified diff text."""
     scope = ["--", *paths] if paths else []
-    names = _git(["diff", "--name-only", *revisions, *scope], cwd).split()
-    return {path: _git(["diff", *revisions, "--", path], cwd) for path in names}
+    names = git_output(["diff", "--name-only", *revisions, *scope], cwd).split()
+    return {path: git_output(["diff", *revisions, "--", path], cwd) for path in names}
 
 
 def main(argv: list[str] | None = None) -> int:

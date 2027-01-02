@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from tai42_skeleton.app.epoch import start_periodic_loop
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from . import runtime
@@ -71,25 +72,10 @@ def start_hook_runs_sweep() -> None:
     global _sweep_task
     runtime.set_stopping(False)
     interval = runtime.manager().settings.run_sweep_seconds
-    previous = _sweep_task
-    if previous is not None and not previous.done():
-        previous.cancel()
     logger.info("hook runs: sweeping due hook runs every %ss", interval)
-    task = asyncio.create_task(_sweep_loop(interval), name="tai-hook-runs-sweep")
-    task.add_done_callback(_on_sweep_done)
-    _sweep_task = task
-    from tai42_skeleton.app.epoch import current_epoch_or_none
-
-    epoch = current_epoch_or_none()
-    if epoch is None:
-        return
-
-    async def _cancel() -> None:
-        if task.done():
-            return
-        await cancel_and_wait(task)
-
-    epoch.register_periodic_loop(_cancel)
+    _sweep_task = start_periodic_loop(
+        _sweep_loop(interval), name="tai-hook-runs-sweep", on_done=_on_sweep_done, replacing=_sweep_task
+    )
 
 
 def shutdown_drain_seconds() -> float:

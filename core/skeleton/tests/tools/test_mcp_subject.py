@@ -20,6 +20,7 @@ from fastmcp.server.context import Context
 from fastmcp.server.middleware.middleware import MiddlewareContext
 from mcp.server.lowlevel.server import request_ctx
 from mcp.shared.context import RequestContext
+from pydantic import ValidationError
 from tai42_contract.states import StateSubject
 
 from tai42_skeleton.tools.mcp_edge import _mcp_call_subject
@@ -69,5 +70,5 @@ def test_none_when_no_subject_named() -> None:
 
 
 def test_a_malformed_subject_raises_loudly() -> None:
-    with pytest.raises(ValueError):  # noqa: PT011 — a pydantic ValidationError is a ValueError subclass
+    with pytest.raises(ValidationError):
         _subject_from_meta({"tai42/subject": {"target_kind": "tool"}})

@@ -56,7 +56,7 @@ def test_item_kind_must_be_known():
     from tai42_contract.plugins import PluginItem
 
     with pytest.raises(ValidationError):
-        PluginItem(kind="gizmo", name="x", module="a.b", description="d")  # pyright: ignore[reportArgumentType]
+        PluginItem.model_validate({"kind": "gizmo", "name": "x", "module": "a.b", "description": "d"})
 
 
 def test_item_module_must_be_a_dotted_import_path():
@@ -179,12 +179,14 @@ def test_plugin_item_rejects_unknown_key():
 
     # PluginItem is extra='forbid': a stray key is a loud reject, not ignored.
     with pytest.raises(ValidationError, match="weight"):
-        PluginItem(
-            kind=PluginItemKind.TOOL,
-            name="x",
-            module="a.b",
-            description="d",
-            weight=3,  # pyright: ignore[reportCallIssue]
+        PluginItem.model_validate(
+            {
+                "kind": PluginItemKind.TOOL,
+                "name": "x",
+                "module": "a.b",
+                "description": "d",
+                "weight": 3,
+            }
         )
 
 
@@ -267,12 +269,14 @@ def test_a_module_item_with_a_skill_block_is_refused():
     from tai42_contract.plugins import PluginItem, PluginItemKind
 
     with pytest.raises(ValidationError, match="kind 'tool' must not set 'skill'"):
-        PluginItem(
-            kind=PluginItemKind.TOOL,
-            name="x",
-            module="a.b",
-            skill={"path": "skills/x"},  # pyright: ignore[reportArgumentType]
-            description="d",
+        PluginItem.model_validate(
+            {
+                "kind": PluginItemKind.TOOL,
+                "name": "x",
+                "module": "a.b",
+                "skill": {"path": "skills/x"},
+                "description": "d",
+            }
         )
 
 
@@ -389,12 +393,14 @@ def test_non_mcp_item_rejects_mcp():
     from tai42_contract.plugins import PluginItem, PluginItemKind
 
     with pytest.raises(ValidationError, match="must not set 'mcp'"):
-        PluginItem(
-            kind=PluginItemKind.TOOL,
-            name="x",
-            module="a.b",
-            mcp={"url": "https://mcp.example.com"},  # pyright: ignore[reportArgumentType]
-            description="d",
+        PluginItem.model_validate(
+            {
+                "kind": PluginItemKind.TOOL,
+                "name": "x",
+                "module": "a.b",
+                "mcp": {"url": "https://mcp.example.com"},
+                "description": "d",
+            }
         )
 
 
@@ -447,13 +453,15 @@ def test_an_item_declares_one_connector(connector_block: Callable[..., dict[str,
     with pytest.raises(
         ValidationError, match="plugin item x: ships a connector and uses one; an item declares one connector"
     ):
-        PluginItem(
-            kind=PluginItemKind.TOOL,
-            name="x",
-            module="a.b",
-            connector=connector_block(),  # pyright: ignore[reportArgumentType]
-            uses_connector="other",
-            description="d",
+        PluginItem.model_validate(
+            {
+                "kind": PluginItemKind.TOOL,
+                "name": "x",
+                "module": "a.b",
+                "connector": connector_block(),
+                "uses_connector": "other",
+                "description": "d",
+            }
         )
 
 
@@ -532,12 +540,14 @@ def test_a_connector_with_no_way_or_a_way_twice_is_refused_naming_the_item(
         )
     form = {"id": "token", "label": "Token", "credential": {"kind": "form"}}
     with pytest.raises(ValidationError, match="plugin item x: connector acme declares way token twice"):
-        PluginItem(
-            kind=PluginItemKind.TOOL,
-            name="x",
-            module="a.b",
-            connector=connector_block(ways=[form, form], sub_services={}),  # pyright: ignore[reportArgumentType]
-            description="d",
+        PluginItem.model_validate(
+            {
+                "kind": PluginItemKind.TOOL,
+                "name": "x",
+                "module": "a.b",
+                "connector": connector_block(ways=[form, form], sub_services={}),
+                "description": "d",
+            }
         )
 
 
@@ -576,19 +586,23 @@ def test_a_secret_setting_states_what_it_stands_for():
             "deployment is marked stands_for: deployment, an account's value is a connector field"
         ),
     ):
-        PluginItem(
-            kind=PluginItemKind.CHANNEL,
-            name="x",
-            module="a.b",
-            settings=[{"key": "SIGNING_KEY", "secret": True}],  # pyright: ignore[reportArgumentType]
-            description="d",
+        PluginItem.model_validate(
+            {
+                "kind": PluginItemKind.CHANNEL,
+                "name": "x",
+                "module": "a.b",
+                "settings": [{"key": "SIGNING_KEY", "secret": True}],
+                "description": "d",
+            }
         )
-    item = PluginItem(
-        kind=PluginItemKind.CHANNEL,
-        name="x",
-        module="a.b",
-        settings=[{"key": "SIGNING_KEY", "secret": True, "stands_for": "deployment"}],  # pyright: ignore[reportArgumentType]
-        description="d",
+    item = PluginItem.model_validate(
+        {
+            "kind": PluginItemKind.CHANNEL,
+            "name": "x",
+            "module": "a.b",
+            "settings": [{"key": "SIGNING_KEY", "secret": True, "stands_for": "deployment"}],
+            "description": "d",
+        }
     )
     assert item.settings[0].stands_for == "deployment"
     plain = PluginItem.model_validate(
@@ -603,12 +617,14 @@ def test_a_setting_is_declared_once():
     from tai42_contract.plugins import PluginItem, PluginItemKind
 
     with pytest.raises(ValidationError, match="a setting is declared twice"):
-        PluginItem(
-            kind=PluginItemKind.TOOL,
-            name="x",
-            module="a.b",
-            settings=[{"key": "REGION"}, {"key": "REGION"}],  # pyright: ignore[reportArgumentType]
-            description="d",
+        PluginItem.model_validate(
+            {
+                "kind": PluginItemKind.TOOL,
+                "name": "x",
+                "module": "a.b",
+                "settings": [{"key": "REGION"}, {"key": "REGION"}],
+                "description": "d",
+            }
         )
 
 

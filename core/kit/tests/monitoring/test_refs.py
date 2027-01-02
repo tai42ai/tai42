@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import meteorjson
 import pytest
@@ -116,8 +116,8 @@ async def test_reference_to_another_trace():
     assert await resolve_refs(value, reader, trace_id=_TRACE) == {"r": "origin"}
 
 
-def payload_ref_decoded(span_id: str, field: str) -> Any:
-    return _decoded(payload_ref(span_id, field))  # type: ignore[arg-type]
+def payload_ref_decoded(span_id: str, field: Literal["input", "output", "metadata"]) -> Any:
+    return _decoded(payload_ref(span_id, field))
 
 
 async def test_pointer_runs_through_a_reference_on_its_way():

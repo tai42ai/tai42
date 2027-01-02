@@ -120,7 +120,7 @@ async def test_a_reasoning_effort_the_model_does_not_declare_is_refused(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model = ScriptedChatModel([])
-    model.profile = {"reasoning_effort_levels": ["low", "high"]}  # type: ignore[typeddict-unknown-key]
+    model.profile = {"reasoning_effort_levels": ["low", "high"]}
     monkeypatch.setattr(models, "_build_llm", lambda _provider, **_settings: model)
     monkeypatch.setattr(call_model, "get_llm_async", models.get_llm_async)
     refusal = await _refusal(rig, llm_kwargs={"reasoning_effort": "extreme"})

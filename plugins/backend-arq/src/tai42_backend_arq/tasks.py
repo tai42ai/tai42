@@ -72,7 +72,7 @@ async def _predecessor_result(redis: Any, previous_job_id: str, timeout: int) ->
     return await wait_job_result(job)
 
 
-async def tool_execution(ctx: dict[str, Any], kwargs: dict[str, Any], *args: Any) -> Any:
+async def tool_execution(ctx: dict[str, Any], kwargs: dict[str, Any], *args: Any) -> Any:  # noqa: ARG001 - the door queues a task's args with it; a tool takes names only
     """Run the tool ``kwargs`` names under ``tool_name_arg``, as the job ``ctx["job_id"]`` names.
 
     ``kwargs`` are the tool's inputs, one mapping, so an input may bear the name of any parameter

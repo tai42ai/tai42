@@ -8,9 +8,9 @@ transaction's commit evicts the jq library (:mod:`tai42_skeleton.states.store.co
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
-from typing import Any, Final, LiteralString
+from typing import Any, Final
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg.types.json import Json, Jsonb
 from tai42_contract.states.errors import StateNotFoundError
 from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnership
@@ -22,7 +22,7 @@ from tai42_skeleton.states.db import STATES_COMPONENT
 from .base import _StoreBase
 from .configuration_write import library_changed
 
-_ATTACHMENT_COLUMNS: Final[LiteralString] = "state, template, template_id, path, parameters, declarations, updated_at"
+_ATTACHMENT_COLUMNS: Final = sql.SQL("state, template, template_id, path, parameters, declarations, updated_at")
 
 # The one name locked under ``STATE_ATTACHMENTS_LOCK_NAMESPACE``: the lock is fleet-wide, not per state.
 _ATTACHMENTS_LOCK_NAME: Final = "state-attachments"
@@ -43,7 +43,9 @@ class _AttachmentStore(_StoreBase):
     async def get_attachment(self, state: str, template: str) -> dict[str, Any] | None:
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                f"SELECT {_ATTACHMENT_COLUMNS} FROM state_attachments WHERE state = %s AND template = %s",  # noqa: S608 constant column list, no input
+                sql.SQL("SELECT {columns} FROM state_attachments WHERE state = %s AND template = %s").format(
+                    columns=_ATTACHMENT_COLUMNS
+                ),
                 (state, template),
             )
             return await cur.fetchone()
@@ -51,7 +53,9 @@ class _AttachmentStore(_StoreBase):
     async def list_attachments_for_state(self, state: str) -> list[dict[str, Any]]:
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                f"SELECT {_ATTACHMENT_COLUMNS} FROM state_attachments WHERE state = %s ORDER BY template",  # noqa: S608 constant column list, no input
+                sql.SQL("SELECT {columns} FROM state_attachments WHERE state = %s ORDER BY template").format(
+                    columns=_ATTACHMENT_COLUMNS
+                ),
                 (state,),
             )
             return list(await cur.fetchall())
@@ -60,7 +64,9 @@ class _AttachmentStore(_StoreBase):
         """The attachments made to the template record ``template_id``."""
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                f"SELECT {_ATTACHMENT_COLUMNS} FROM state_attachments WHERE template_id = %s ORDER BY state",  # noqa: S608 constant column list, no input
+                sql.SQL("SELECT {columns} FROM state_attachments WHERE template_id = %s ORDER BY state").format(
+                    columns=_ATTACHMENT_COLUMNS
+                ),
                 (template_id,),
             )
             return list(await cur.fetchall())
@@ -69,7 +75,9 @@ class _AttachmentStore(_StoreBase):
         """The attachments that name ``template``, whichever record under that name each was made to."""
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                f"SELECT {_ATTACHMENT_COLUMNS} FROM state_attachments WHERE template = %s ORDER BY state",  # noqa: S608 constant column list, no input
+                sql.SQL("SELECT {columns} FROM state_attachments WHERE template = %s ORDER BY state").format(
+                    columns=_ATTACHMENT_COLUMNS
+                ),
                 (template,),
             )
             return list(await cur.fetchall())
@@ -87,7 +95,9 @@ class _AttachmentStore(_StoreBase):
     async def list_all_attachments(self) -> list[dict[str, Any]]:
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                f"SELECT {_ATTACHMENT_COLUMNS} FROM state_attachments ORDER BY state, template"  # noqa: S608 constant column list, no input
+                sql.SQL("SELECT {columns} FROM state_attachments ORDER BY state, template").format(
+                    columns=_ATTACHMENT_COLUMNS
+                )
             )
             return list(await cur.fetchall())
 

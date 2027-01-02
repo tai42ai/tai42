@@ -28,6 +28,7 @@ from tai42_skeleton.routers.interactions.stream import _CONNECT_FRAME, stream
 
 from .._interaction_doors import wire_door_client
 from .._interactions_store import configure_interactions_store
+from ._sse_stream import stream_of
 
 
 class _TailRedis:
@@ -69,7 +70,7 @@ async def test_an_open_inbox_stream_holds_no_retired_settings(
 
     wire_door_client(monkeypatch, client_ctx_yielding(redis))
     response = await stream(cast(Request, _OpenRequest()))
-    body = response.body_iterator  # type: ignore[attr-defined]
+    body = stream_of(response)
     assert await anext(body) == _CONNECT_FRAME
     tail = asyncio.ensure_future(anext(body, None))
     await asyncio.sleep(0)
@@ -154,7 +155,7 @@ async def test_an_inbox_stream_open_across_a_reload_leaves_nothing_reported_whil
     with caplog.at_level(logging.ERROR, logger="tai42_kit.settings.cache_registry"):
         await _reload()
         response = await stream(cast(Request, _OpenRequestOn(current_epoch().serving_app)))
-        body = response.body_iterator  # type: ignore[attr-defined]
+        body = stream_of(response)
         assert await anext(body) == _CONNECT_FRAME
         tail = asyncio.ensure_future(anext(body, None))
         await asyncio.sleep(0)

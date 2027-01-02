@@ -2,8 +2,8 @@
 
 :func:`structured_output_rail` plans a ``response_format`` for the loop's model
 (:func:`~tai42_kit.llm.structured.plan_structured_output`) and returns the rail: a
-``wrap_model_call`` middleware, mounted innermost, whose :attr:`StructuredOutputRailMiddleware.strategy`
-is the ``response_format`` the loop hands ``create_agent``. Under the native plan the strategy
+``wrap_model_call`` middleware whose :attr:`StructuredOutputRailMiddleware.strategy` is the
+``response_format`` the loop hands ``create_agent``. Under the native plan the strategy
 binds the provider's own grammar; under the tool plan it binds the structured-output tools,
 with the library's own retry off so the rail is the one judge.
 
@@ -21,7 +21,7 @@ tokens, and a step's kept answer reaches the stream whole once the step ends.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, override
 
 import pydantic
 from langchain.agents.factory import STRUCTURED_OUTPUT_ERROR_TEMPLATE
@@ -94,6 +94,7 @@ class NativeStructuredOutputStrategy(ProviderStrategy):
         super().__init__(plan.provider_schema)
         self._model_kwargs = native_structured_output_kwargs(plan.provider, plan.name, plan.provider_schema)
 
+    @override
     def to_model_kwargs(self) -> dict[str, Any]:
         """The kwargs that force the provider's native structured output."""
         return self._model_kwargs
@@ -190,6 +191,7 @@ class StructuredOutputRailMiddleware(AgentMiddleware):
             raise CutOffStructuredAnswerError
         return answer, None
 
+    @override
     async def awrap_model_call(
         self,
         request: ModelRequest,

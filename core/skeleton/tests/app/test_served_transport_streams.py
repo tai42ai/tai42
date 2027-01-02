@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 import pytest
 from mcp.shared.exceptions import McpError
@@ -58,9 +59,9 @@ def retires_ended(monkeypatch: pytest.MonkeyPatch) -> list[None]:
     ended: list[None] = []
     retire = epoch_build.retire_epoch
 
-    async def _recorded(*args: object, **kwargs: object) -> None:
+    async def _recorded(*args: Any, **kwargs: Any) -> None:
         try:
-            await retire(*args, **kwargs)  # type: ignore[arg-type]
+            await retire(*args, **kwargs)
         finally:
             ended.append(None)
 

@@ -1,6 +1,6 @@
 ---
-title: "Twilio provisioning tools"
-description: "The three Twilio number-provisioning tools, the Twilio connection they act as, and their settings."
+title: 'Twilio provisioning tools'
+description: 'The three Twilio number-provisioning tools, the Twilio connection they act as, and their settings.'
 ---
 
 Three tools that provision a Twilio phone number's inbound-message webhook over
@@ -27,10 +27,10 @@ and never the value.
 The tools read the REST base and timeout the deployment's Twilio channel reads: one
 value configures both.
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `CHANNEL_TWILIO_API_BASE_URL` | `https://api.twilio.com/2010-04-01` | Twilio REST origin (carries the API version prefix). |
-| `CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS` | `30` | Per-request HTTP timeout in seconds. |
+| Variable                              | Default                             | Effect                                               |
+| ------------------------------------- | ----------------------------------- | ---------------------------------------------------- |
+| `CHANNEL_TWILIO_API_BASE_URL`         | `https://api.twilio.com/2010-04-01` | Twilio REST origin (carries the API version prefix). |
+| `CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS` | `30`                                | Per-request HTTP timeout in seconds.                 |
 
 ## list_twilio_numbers
 

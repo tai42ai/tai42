@@ -35,7 +35,7 @@ from tai42_sandbox_local.namespace_entry import NamespaceEntry
 from tai42_sandbox_local.network import RESOLVER, attach_pasta, make_rule_door, rule_lists, write_rule_lists
 from tai42_sandbox_local.session_root import WORKSPACE_MOUNT, DiskMount, RootPlan
 
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 pytestmark = pytest.mark.backendless
 

@@ -54,7 +54,9 @@ describe('SchemaFormAnswer multi-choice field', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Alpha' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { tags: ['a', 'c'] }));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', { tags: ['a', 'c'] });
+    });
   });
 
   it('leaves the field out once the last checked box is unchecked', async () => {
@@ -67,7 +69,9 @@ describe('SchemaFormAnswer multi-choice field', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Beta' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', {}));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', {});
+    });
   });
 
   it('advances a step past checked boxes and posts them on Submit', async () => {
@@ -100,9 +104,9 @@ describe('SchemaFormAnswer multi-choice field', () => {
     await user.type(await screen.findByRole('textbox', { name: 'Note' }), 'hi');
     await user.click(screen.getByRole('button', { name: 'Submit' }));
 
-    await waitFor(() =>
-      expect(onAnswer).toHaveBeenCalledWith('int-1', { tags: ['a', 'b'], note: 'hi' }),
-    );
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', { tags: ['a', 'b'], note: 'hi' });
+    });
   });
 
   it('shows only the prefilled values that are among the choices as checked', () => {
@@ -169,14 +173,16 @@ describe('SchemaFormAnswer multi-choice field', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Beta' }));
     await user.type(screen.getByRole('textbox', { name: 'Qty' }), 'x');
 
-    await waitFor(() =>
-      expect(screen.getByRole('checkbox', { name: 'Delta' })).toBeInTheDocument(),
-    );
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox', { name: 'Delta' })).toBeInTheDocument();
+    });
     expect(screen.queryByRole('checkbox', { name: 'Alpha' })).not.toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: 'Beta' })).toBeChecked();
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x', tags: ['b'] }));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x', tags: ['b'] });
+    });
   });
   it('posts the checked values a submit reaction still offers', async () => {
     const user = userEvent.setup();
@@ -192,7 +198,9 @@ describe('SchemaFormAnswer multi-choice field', () => {
 
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { tags: ['b'] }));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', { tags: ['b'] });
+    });
   });
 
   it("holds the form when a submit reaction's choices leave too few boxes checked", async () => {
@@ -217,7 +225,9 @@ describe('SchemaFormAnswer multi-choice field', () => {
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
     const group = await screen.findByRole('group', { name: 'Tags' });
-    await waitFor(() => expect(group).toHaveAccessibleDescription('Choose at least 2 options'));
+    await waitFor(() => {
+      expect(group).toHaveAccessibleDescription('Choose at least 2 options');
+    });
     expect(screen.getByRole('alert')).toHaveTextContent('Choose at least 2 options');
     expect(screen.queryByText('must be one of the allowed values')).not.toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();

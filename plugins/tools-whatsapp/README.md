@@ -48,12 +48,12 @@ plugin ships it.
 
 ## Catalog
 
-| Tool | Description |
-| --- | --- |
-| `register_whatsapp_template` | Registers a message template on the account and returns Graph's id and review status. |
-| `list_whatsapp_templates` | Lists every message template on the account, following Graph's paging cursors to exhaustion. |
-| `delete_whatsapp_template` | Deletes a message template by name (percent-encoded into the query) and returns Graph's response. |
-| `subscribe_whatsapp_app` | Subscribes the app to the account's webhooks, optionally overriding the callback URI and verify token. |
+| Tool                         | Description                                                                                            |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `register_whatsapp_template` | Registers a message template on the account and returns Graph's id and review status.                  |
+| `list_whatsapp_templates`    | Lists every message template on the account, following Graph's paging cursors to exhaustion.           |
+| `delete_whatsapp_template`   | Deletes a message template by name (percent-encoded into the query) and returns Graph's response.      |
+| `subscribe_whatsapp_app`     | Subscribes the app to the account's webhooks, optionally overriding the callback URI and verify token. |
 
 ## The connection the tools act with
 
@@ -87,10 +87,10 @@ raises.
 
 ## Configuration
 
-| Setting | Env var | Default | Purpose |
-| --- | --- | --- | --- |
-| API base | `CHANNEL_WHATSAPP_API_BASE_URL` | `https://graph.facebook.com/v23.0` | Graph API origin with a pinned version. |
-| Request timeout | `CHANNEL_WHATSAPP_HTTP_TIMEOUT_SECONDS` | `30` | Per-request HTTP timeout. |
+| Setting         | Env var                                 | Default                            | Purpose                                 |
+| --------------- | --------------------------------------- | ---------------------------------- | --------------------------------------- |
+| API base        | `CHANNEL_WHATSAPP_API_BASE_URL`         | `https://graph.facebook.com/v23.0` | Graph API origin with a pinned version. |
+| Request timeout | `CHANNEL_WHATSAPP_HTTP_TIMEOUT_SECONDS` | `30`                               | Per-request HTTP timeout.               |
 
 Both are shared with the WhatsApp channel's settings. The access token and the
 business account are the connection's, never a setting; the token never appears in

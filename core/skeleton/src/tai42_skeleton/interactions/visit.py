@@ -156,9 +156,7 @@ async def visit(
 
         # --- 3/4/5. At most one action besides cancel, then normalise what came back. ---
         if resumes:
-            result = await _drive_resumes(
-                store, candidates, resumes, parked, receives_outcome, effective_answers, on_act
-            )
+            result = await _drive_resumes(store, candidates, resumes, receives_outcome, effective_answers, on_act)
             kind, value, asks, suspended = await _normalise(store, candidates, result, answered=resumes[-1].id)
             return VisitOutcome(
                 action="resumed", cancelled=cancelled, kind=kind, result=value, asks=asks, suspended=suspended
@@ -395,7 +393,6 @@ async def _drive_resumes(
     store: InteractionStore | None,
     candidates: SubjectCandidates | None,
     resumes: list[ResumeItem],
-    parked: dict[str, dict[str, Any]],
     receives_outcome: bool,
     effective_answers: dict[str, Any],
     on_act: Callable[[VisitAct], Awaitable[None]] | None,

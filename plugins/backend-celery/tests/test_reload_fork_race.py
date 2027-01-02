@@ -42,6 +42,14 @@ _SETTLED = 1.0
 _RENDEZVOUS = "_tai_celery_forkrace_rendezvous"
 
 
+class _Rendezvous(types.ModuleType):
+    """The module the parked package imports: the events its body sets and waits on, by name."""
+
+    def __init__(self, slots: dict[str, threading.Event]) -> None:
+        super().__init__(_RENDEZVOUS)
+        self.slots = slots
+
+
 @pytest.fixture
 def parked_package(tmp_path: Path) -> Iterator[tuple[str, threading.Event, threading.Event]]:
     """A throwaway importable package whose body parks until released.
@@ -54,9 +62,7 @@ def parked_package(tmp_path: Path) -> Iterator[tuple[str, threading.Event, threa
     importing = threading.Event()
     release = threading.Event()
 
-    rendezvous = types.ModuleType(_RENDEZVOUS)
-    rendezvous.slots = {"importing": importing, "release": release}  # pyright: ignore[reportAttributeAccessIssue]
-    sys.modules[_RENDEZVOUS] = rendezvous
+    sys.modules[_RENDEZVOUS] = _Rendezvous({"importing": importing, "release": release})
 
     (tmp_path / f"{name}.py").write_text(
         textwrap.dedent(

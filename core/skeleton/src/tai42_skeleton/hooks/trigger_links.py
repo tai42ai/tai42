@@ -44,6 +44,7 @@ from pydantic import ConfigDict, Field, ValidationError, field_validator, model_
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipAct, OwnershipLevel
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton.authz.execution import (
@@ -95,25 +96,33 @@ _MAX_TTL_SECONDS = 10**10
 # creation/list/resolve/revoke in the log stream, far too few to be the credential.
 LOG_HASH_PREFIX = 12
 
+# The Lua function that writes a link's name key and its record key, both expiring after ``ttl``
+# seconds where it is above 0.
+WRITE_PAIR_LUA = """
+local function write_pair(name_key, rec_key, token_hash, record_json, ttl)
+  if ttl > 0 then
+    redis.call('SET', name_key, token_hash, 'EX', ttl)
+    redis.call('SET', rec_key, record_json, 'EX', ttl)
+  else
+    redis.call('SET', name_key, token_hash)
+    redis.call('SET', rec_key, record_json)
+  end
+end
+""".strip()
+
 # One atomic pair-write. KEYS[1]=name key. ARGV = rec_prefix, token_hash, record_json,
 # ttl (0 = permanent, >0 = seconds). The name key present ⇒ write NOTHING ⇒ signal
 # taken; absent ⇒ write both (both EX ttl when timed), so a timed link's pair expires
 # together and Redis erases it with no cleanup job.
-_CREATE_LUA = """
+_CREATE_LUA = f"""
 -- trigger:create:atomic
+{WRITE_PAIR_LUA}
 local name_key = KEYS[1]
 local rec_prefix, token_hash, record_json, ttl = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4])
 if redis.call('EXISTS', name_key) == 1 then
   return 0
 end
-local rec_key = rec_prefix .. token_hash
-if ttl > 0 then
-  redis.call('SET', name_key, token_hash, 'EX', ttl)
-  redis.call('SET', rec_key, record_json, 'EX', ttl)
-else
-  redis.call('SET', name_key, token_hash)
-  redis.call('SET', rec_key, record_json)
-end
+write_pair(name_key, rec_prefix .. token_hash, token_hash, record_json, ttl)
 return 1
 """
 
@@ -401,22 +410,22 @@ async def list_trigger_links() -> list[ListedTriggerLink]:
         pairs = [(nk, h) for nk, h in zip(name_keys, hashes, strict=True) if h is not None]
         if not pairs:
             return []
-        record_keys = [settings.trigger_record_key(as_str(h)) for _nk, h in pairs]
+        record_keys = [settings.trigger_record_key(redis_text(h)) for _nk, h in pairs]
         records = await awaited(r.mget(record_keys))
         for (name_key, token_hash), record_raw in zip(pairs, records, strict=True):
-            name = as_str(name_key).removeprefix(prefix)
+            name = redis_text(name_key).removeprefix(prefix)
             if record_raw is None:
                 logger.warning("hooks: trigger link name %r has no record (permanent orphan); skipping", name)
                 continue
             try:
-                record = TriggerLinkRecord.model_validate_json(as_str(record_raw))
+                record = TriggerLinkRecord.model_validate_json(redis_text(record_raw))
             except ValidationError as exc:
                 logger.warning("hooks: trigger link name %r has a corrupt record (%s); skipping", name, exc)
                 continue
             listed.append(
                 ListedTriggerLink(
                     record=record,
-                    token_hash_prefix=as_str(token_hash)[:LOG_HASH_PREFIX],
+                    token_hash_prefix=redis_text(token_hash)[:LOG_HASH_PREFIX],
                     trigger_auth=link_trigger_auth(
                         require_api_key=record.require_api_key,
                         verifier_bound=record.topic in verifiers,
@@ -442,13 +451,13 @@ async def get_trigger_link(name: str) -> TriggerLinkRecord | None:
     manager = redis_hooks_manager()
     settings: HooksSettings = manager.settings
     async with client_ctx(RedisClient, settings.redis) as r:
-        token_hash = await awaited(r.get(settings.trigger_name_key(name)))
+        token_hash = await redis_key_text(r, settings.trigger_name_key(name))
         if token_hash is None:
             return None
-        record_raw = await awaited(r.get(settings.trigger_record_key(as_str(token_hash))))
+        record_raw = await redis_key_text(r, settings.trigger_record_key(token_hash))
     if record_raw is None:
         return None
-    return TriggerLinkRecord.model_validate_json(as_str(record_raw))
+    return TriggerLinkRecord.model_validate_json(record_raw)
 
 
 async def rewrite_trigger_link(record: TriggerLinkRecord) -> None:
@@ -460,12 +469,12 @@ async def rewrite_trigger_link(record: TriggerLinkRecord) -> None:
     manager = redis_hooks_manager()
     settings: HooksSettings = manager.settings
     async with client_ctx(RedisClient, settings.redis) as r:
-        token_hash = await awaited(r.get(settings.trigger_name_key(record.name)))
+        token_hash = await redis_key_text(r, settings.trigger_name_key(record.name))
         written = None
         if token_hash is not None:
             written = await awaited(
                 r.set(
-                    settings.trigger_record_key(as_str(token_hash)),
+                    settings.trigger_record_key(token_hash),
                     trigger_link_json(record),
                     xx=True,
                     keepttl=True,
@@ -495,7 +504,7 @@ async def revoke_trigger_link(name: str) -> None:
         )
     if not token_hash:
         raise TriggerLinkError(404, "unknown trigger link")
-    logger.info("hooks: trigger link revoked name=%s hash=%s", name, as_str(token_hash)[:LOG_HASH_PREFIX])
+    logger.info("hooks: trigger link revoked name=%s hash=%s", name, redis_text(token_hash)[:LOG_HASH_PREFIX])
 
 
 async def resolve_trigger_token(token: str) -> TriggerLinkRecord:
@@ -533,7 +542,7 @@ async def resolve_trigger_token(token: str) -> TriggerLinkRecord:
         logger.info("hooks: trigger resolve miss hash=%s cause=unknown-or-expired", hash_prefix)
         raise TriggerLinkError(404, _UNKNOWN_OR_EXPIRED)
 
-    record = TriggerLinkRecord.model_validate_json(as_str(record_raw))
+    record = TriggerLinkRecord.model_validate_json(redis_text(record_raw))
     if await _verifier_bound(manager, record.topic):
         logger.info("hooks: trigger resolve miss hash=%s cause=verifier-bound", hash_prefix)
         raise TriggerLinkError(404, _UNKNOWN_OR_EXPIRED)
@@ -569,16 +578,7 @@ async def scan_all_keys(r: Any, pattern: str) -> list[str]:
     cursor = 0
     while True:
         cursor, batch = await awaited(r.scan(cursor, match=pattern, count=100))
-        keys.extend(as_str(k) for k in batch)
+        keys.extend(redis_text(k) for k in batch)
         if cursor == 0:
             break
     return list(dict.fromkeys(keys))
-
-
-def as_str(value: Any) -> str:
-    """Normalize Redis's ``bytes``-or-``str`` return to ``str``.
-
-    Redis may hand back ``bytes`` or ``str`` depending on decode settings; the key and
-    record strings are ascii-safe, so normalizing is safe.
-    """
-    return value.decode() if isinstance(value, bytes) else value

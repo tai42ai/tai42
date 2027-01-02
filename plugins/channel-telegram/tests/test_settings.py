@@ -53,7 +53,7 @@ def test_allowed_recipients_json_list_env(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_allowed_recipients_json_string_direct():
-    settings = TelegramSettings(allowed_recipients='["-1001234567890", "@ops_bot"]')  # pyright: ignore[reportArgumentType]
+    settings = TelegramSettings.model_validate({"allowed_recipients": '["-1001234567890", "@ops_bot"]'})
     assert settings.allowed_recipients == ["-1001234567890", "@ops_bot"]
 
 
@@ -73,7 +73,7 @@ def test_allowed_recipients_malformed_json_raises(monkeypatch: pytest.MonkeyPatc
 def test_allowed_recipients_json_non_string_entry_raises(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS", '["888", 999]')
     reset_all_settings()
-    with pytest.raises(ValidationError, match="entries must be strings"):
+    with pytest.raises(ValidationError, match="or a list of strings, got 999"):
         TelegramSettings()
 
 
@@ -84,7 +84,7 @@ def test_allowed_recipients_list_normalized():
 
 def test_allowed_recipients_other_shape_raises():
     with pytest.raises(ValidationError, match="comma-separated string or a list"):
-        TelegramSettings(allowed_recipients=777)  # pyright: ignore[reportArgumentType]
+        TelegramSettings.model_validate({"allowed_recipients": 777})
 
 
 def test_secrets_masked_in_repr_and_str(monkeypatch: pytest.MonkeyPatch):

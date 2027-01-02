@@ -53,7 +53,8 @@ async def call_command_server(
 
         if not isinstance(asking, OwnerAsking):
             return await use_server_process(_start_of(asking), call, wait=timeout)
-        assert meta is not None  # noqa: S101 a call in the owner's session carries its id
+        if meta is None:
+            raise AssertionError("a call in the owner's session carries its id")
         # Read here: the process is used on the serving loop, outside the calling run's context.
         carrying = CarryingCall(
             meta[CALL_ID_KEY],
@@ -66,7 +67,8 @@ async def call_command_server(
 
         async def call_carrying(process: ServerProcess) -> mcp.types.CallToolResult:
             session = process.session
-            assert isinstance(session, CommandServerSession)  # noqa: S101 the class its transport constructs
+            if not isinstance(session, CommandServerSession):
+                raise TypeError("a command server's transport constructs its own session class")
             async with session.in_flight(carrying):
                 return await call(process)
 

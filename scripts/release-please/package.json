@@ -1,15 +1,29 @@
 {
   "name": "release-please-runner",
   "private": true,
-  "type": "commonjs",
+  "type": "module",
+  "prettier": "@tai42/lint/prettier",
   "engines": {
     "node": ">=20.19.0"
   },
   "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "format:check": "prettier --check .",
+    "knip": "knip",
+    "knip:production": "knip --production",
     "test": "node --test"
   },
   "dependencies": {
     "release-please": "17.11.2"
+  },
+  "devDependencies": {
+    "@tai42/lint": "0.1.0",
+    "@types/node": "24.19.5",
+    "eslint": "10.17.0",
+    "knip": "6.59.0",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3"
   },
   "overrides": {
     "node-html-parser": "^9.0.22"

@@ -47,11 +47,10 @@ async def ensure_store_format(registration: CheckpointProvider, resource: Checkp
         raise _refusal(registration.name, found)
 
 
-def generation_marker(raw: bytes | str | None) -> int | None:
+def generation_marker(text: str | None) -> int | None:
     """The generation a stored text marker holds; a marker that is not a number raises."""
-    if raw is None:
+    if text is None:
         return None
-    text = raw.decode() if isinstance(raw, bytes) else str(raw)
     try:
         return int(text)
     except ValueError:

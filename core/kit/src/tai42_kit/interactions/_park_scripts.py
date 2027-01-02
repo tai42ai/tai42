@@ -249,22 +249,6 @@ REPLACE_SCRIPT: Final[str] = (
     f"local keys_before, args_before = 5 + members, 12{_WRITE_STEP}{_WRITE_OTHER_STEPS}"
 )
 
-# Grow the TTLs of a step's barrier, of its waiters' pointers and of its thread's live set, never shrinking one, while
-# the barrier exists. KEYS: barrier, live set. ARGV: the TTL, the prefix of the pointers. Returns 0 when the barrier is
-# gone.
-EXTEND_STEP_SCRIPT: Final[str] = (
-    _KEEP_POINTERS
-    + """
-if redis.call('hexists', KEYS[1], 'expected') == 0 then
-    return 0
-end
-redis.call('expire', KEYS[1], ARGV[1], 'GT')
-redis.call('expire', KEYS[2], ARGV[1], 'GT')
-keep_pointers(1, ARGV[2], ARGV[1])
-return 1
-"""
-)
-
 # Write fields onto a barrier only while it still exists (never resurrects an expired or
 # finalized one). ARGV: field, value pairs.
 SET_BARRIER_FIELDS_SCRIPT: Final[str] = """

@@ -25,7 +25,7 @@ class ConnectAsk:
     confirm: bool = False
 
 
-class ConnectAskHold(Exception):  # noqa: N818 - the seam's name for a step's hold, not a fault
+class ConnectAskHold(Exception):  # noqa: N818 - a step's answer, read as the outcome's `ask_held`
     """Raised by a connect-ask step to hold the ask's answer; ``text`` is what the person reads.
 
     The connection stays made and the ask stays open; answering it later is the step's registrant's.
@@ -37,7 +37,7 @@ class ConnectAskHold(Exception):  # noqa: N818 - the seam's name for a step's ho
         self.text = text
 
 
-class ConnectAskConfirm(Exception):  # noqa: N818 - the seam's name for a step's question, not a fault
+class ConnectAskConfirm(Exception):  # noqa: N818 - a step's answer, read as the outcome's `ask_confirm`
     """Raised by a connect-ask step that needs the person's word; ``text`` is what they say yes to.
 
     The connection stays made and the ask stays open; the person's yes runs the steps again with

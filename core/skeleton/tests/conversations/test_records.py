@@ -47,7 +47,7 @@ def _record(message_id: str = "m1", door: str = "channel:twilio", **over) -> Con
         "updated_at": now,
     }
     fields.update(over)
-    return ConversationRecord(**fields)  # type: ignore[arg-type]
+    return ConversationRecord(**fields)
 
 
 def _intake(message_id: str = "m1", **over) -> ConversationRecord:

@@ -6,8 +6,6 @@ import pytest
 from prometheus_client import REGISTRY
 from tai42_contract.channels import InboundAnswerOutcome
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
-
 from .conftest import (
     _SEEN_KEY,
     _WAMID,

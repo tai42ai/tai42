@@ -25,7 +25,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
-import tai42_skeleton.tool_meta.backup as tool_meta_backup
+import tai42_skeleton.db.transactions as transactions_module
 import tai42_skeleton.tool_meta.store as tool_meta_store
 from tai42_skeleton.tool_meta.backup import export_tool_meta, import_tool_meta
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
@@ -104,8 +104,12 @@ async def test_backup_round_trip_preserves_tree_and_tristate_hidden(
     filed = await store.get_meta(f"{token}-filed")
     assert filed is not None
     assert (filed.folder_id, filed.hidden, filed.tags, filed.badges) == (child_a.id, True, ["x", "y"], ["beta"])
-    assert (await store.get_meta(f"{token}-unopinion")).hidden is None  # type: ignore[union-attr]
-    assert (await store.get_meta(f"{token}-forced-visible")).hidden is False  # type: ignore[union-attr]
+    unopinion = await store.get_meta(f"{token}-unopinion")
+    assert unopinion is not None
+    assert unopinion.hidden is None
+    forced_visible = await store.get_meta(f"{token}-forced-visible")
+    assert forced_visible is not None
+    assert forced_visible.hidden is False
 
     # A second import of the same payload is idempotent — every key already present.
     again = await import_tool_meta(payload)
@@ -167,7 +171,7 @@ async def test_an_export_reads_folders_and_rows_as_one_snapshot(
             monkeypatch.setattr(conn, "cursor_factory", _FilingBetweenTheReads)
             yield _OneConnection(conn)
 
-    monkeypatch.setattr(tool_meta_backup, "client_ctx", exporting_ctx)
+    monkeypatch.setattr(transactions_module, "client_ctx", exporting_ctx)
 
     payload = await export_tool_meta()
 

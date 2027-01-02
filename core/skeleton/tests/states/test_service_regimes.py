@@ -3,6 +3,7 @@ retention, the write audit page, the template catalog) — against the in-memory
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -20,7 +21,7 @@ from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor
 
 from tai42_skeleton.states.service import StatesService
 
-from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _subject
+from .fake_service_store import _ORIGIN, _STATE, _subject, fake_store_of
 
 _REGIME_TEMPLATE = {
     "kind": "state-template",
@@ -79,7 +80,7 @@ async def test_declaration_serves_updated_at_on_get_and_list_and_refuses_it_on_p
         schema={"type": "object", "properties": {"n": {"type": "integer"}}},
         subject_kinds=["thread"],
         default_subject_kind="thread",
-        updated_at="2026-09-06T00:00:00Z",  # type: ignore[arg-type]
+        updated_at=datetime(2026, 9, 6, tzinfo=UTC),
     )
     with pytest.raises(ValueError, match="updated_at is set by the platform"):
         await unbound_svc.put_declaration(forged)
@@ -117,7 +118,7 @@ async def test_writes_returns_a_keyset_page_with_next_cursor(unbound_svc: States
     from datetime import UTC, datetime
 
     await unbound_svc.put_declaration(_STATE)
-    store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
+    store = fake_store_of(unbound_svc)
     subject = _subject()
     key = ("alerts", subject.target_kind, subject.target_name, subject.kind, subject.key)
     store.write_rows[key] = [
@@ -164,7 +165,7 @@ async def test_list_templates_catalog_adds_the_attached_states_and_shipped_defau
     await svc.put_template(StateTemplateDocument.model_validate(_REGIME_TEMPLATE), replace=False)
     await svc.attach("alerts", "tagmod", AttachBody(path=["sub"]))
     # A second, operator-uploaded template (no shipped_hash) that is attached nowhere.
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     store.templates["loose"] = {
         "name": "loose",
         "body": {"kind": "state-template", "name": "loose", "schema": {"type": "object"}},

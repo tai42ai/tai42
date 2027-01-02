@@ -10,7 +10,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any, Final
+from typing import Any, Final, override
 
 import psycopg
 from psycopg import AsyncConnection
@@ -137,7 +137,7 @@ def _open_timeout(dsn: str, min_size: int) -> float:
     if raw in (None, ""):
         return _DEFAULT_OPEN_TIMEOUT
     try:
-        per_connection = float(raw)  # type: ignore[arg-type]
+        per_connection = float(raw)
     except (TypeError, ValueError):
         return _DEFAULT_OPEN_TIMEOUT
     if per_connection <= 0:
@@ -188,7 +188,7 @@ def _mask_dsn_password(dsn: str) -> str:
     except Exception:
         return "<unparseable DSN>"
     if info.get("password"):
-        info["password"] = "***"  # noqa: S105 -- a mask over the real secret, not a credential
+        info["password"] = "***"  # noqa: S105 - a mask over the real secret, not a credential
     return make_conninfo("", **info)
 
 
@@ -369,6 +369,7 @@ class PostgresClient(PooledClient[_CancelSurfacingPool]):
     deadlock) reaches the caller as the driver's own error, and the pool stays.
     """
 
+    @override
     def _per_scope(self, **kwargs) -> bool:
         # The pool's own workers open its connections.
         return False

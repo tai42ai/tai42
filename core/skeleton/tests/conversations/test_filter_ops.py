@@ -51,7 +51,7 @@ def _record(
         "updated_at": created_at,
     }
     fields.update(over)
-    return ConversationRecord(**fields)  # type: ignore[arg-type]
+    return ConversationRecord(**fields)
 
 
 # -- thread listing filters --------------------------------------------------

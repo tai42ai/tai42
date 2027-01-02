@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
+from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,7 +19,6 @@ from tai42_contract.connectors.providers import McpServerDescriptor
 from tai42_contract.connectors.store import StoredConnection
 from tai42_contract.connectors.types import CustomConnectorRecord, DefinitionField, register_connector_type
 
-from tai42_skeleton.app.lifecycle import component_import  # noqa: F401 registers the read as a boot does
 from tai42_skeleton.connectors import command_requests, token_injection
 from tai42_skeleton.connectors.command_entry import CommandServerEntry
 from tai42_skeleton.connectors.command_requests import CommandServerRecord, call_command_entry
@@ -43,6 +43,9 @@ from ..._fakes.ownership_check import every_role_reads_every_feature
 from ..._fakes.resolved_connection import resolved_connection
 from ..conftest import CID, installed, make_form_record, make_oauth_descriptor
 from ._records import custom_record
+
+# Registers the read as a boot does.
+import_module("tai42_skeleton.app.lifecycle.component_import")
 
 RELAY = "relay_0a1b2c3d"
 LISTED = datetime(2026, 2, 1, tzinfo=UTC)

@@ -17,8 +17,9 @@
  * owns — carries no critical/serious violation.
  */
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { MP_WEB_URL } from './helpers';
 
 test.describe('', { tag: needs('helper:marketplace-site') }, () => {

@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
-import tai42_skeleton.tool_meta.backup as backup_module
+import tai42_skeleton.db.transactions as transactions_module
 from tai42_skeleton.tool_meta.backup import export_tool_meta, import_tool_meta
 
 from .._fakes.client_ctx import serve_fake_postgres
@@ -162,7 +162,7 @@ class _Pool:
 @pytest.fixture
 def pg(monkeypatch: pytest.MonkeyPatch) -> FakeToolMetaPg:
     fake = FakeToolMetaPg()
-    serve_fake_postgres(monkeypatch, backup_module, _Pool(fake))
+    serve_fake_postgres(monkeypatch, transactions_module, _Pool(fake))
     return fake
 
 

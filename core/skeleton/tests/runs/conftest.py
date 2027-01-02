@@ -37,6 +37,7 @@ from typing import Any
 
 import pytest
 from psycopg.errors import UniqueViolation
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 
 import tai42_skeleton.runs.store as store_module
 
@@ -105,9 +106,9 @@ class _FakeCursor:
     async def __aexit__(self, *exc) -> bool:
         return False
 
-    async def execute(self, sql: str, params: Any = ()) -> _FakeCursor:
-        """Run ``sql`` on the fake's rows; the cursor itself, as psycopg's ``execute`` returns it."""
-        norm = " ".join(sql.split())
+    async def execute(self, query: Query, params: Any = ()) -> _FakeCursor:
+        """Run ``query`` on the fake's rows; the cursor itself, as psycopg's ``execute`` returns it."""
+        norm = " ".join(statement_text(query).split())
         pg = self._pg
         pg.executed.append(norm)
         self._all = []

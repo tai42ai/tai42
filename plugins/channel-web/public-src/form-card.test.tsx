@@ -58,11 +58,11 @@ describe('FormCard', () => {
     await user.type(screen.getByRole('textbox'), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(onSubmitForm).toHaveBeenCalledWith('tok-0123456789abcdef0123456789abcdef', {
         note: 'ship it',
-      }),
-    );
+      });
+    });
   });
 
   it('opens prefilled from the per-send data and submits the edited values', async () => {
@@ -79,11 +79,11 @@ describe('FormCard', () => {
     await user.type(field, 'ship it');
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(onSubmitForm).toHaveBeenCalledWith('tok-0123456789abcdef0123456789abcdef', {
         note: 'ship it',
-      }),
-    );
+      });
+    });
   });
 
   it('replaces a property choices with the per-send option list and posts the chosen value', async () => {
@@ -113,9 +113,9 @@ describe('FormCard', () => {
     await user.click(screen.getByRole('radio', { name: 'Blue' }));
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
-    await waitFor(() =>
-      expect(onSubmitForm).toHaveBeenCalledWith(expect.any(String), { colour: 'b' }),
-    );
+    await waitFor(() => {
+      expect(onSubmitForm).toHaveBeenCalledWith(expect.any(String), { colour: 'b' });
+    });
   });
 
   it('paginates a stepped form and sends the union of every step', async () => {
@@ -155,12 +155,12 @@ describe('FormCard', () => {
     await user.type(screen.getByRole('textbox'), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(onSubmitForm).toHaveBeenCalledWith(expect.any(String), {
         first: 'Ada',
         second: 'ship it',
-      }),
-    );
+      });
+    });
   });
 
   it('renders today empty form unchanged when the card carries no per-send data', async () => {
@@ -174,9 +174,9 @@ describe('FormCard', () => {
     await user.type(field, 'ship it');
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
-    await waitFor(() =>
-      expect(onSubmitForm).toHaveBeenCalledWith(expect.any(String), { note: 'ship it' }),
-    );
+    await waitFor(() => {
+      expect(onSubmitForm).toHaveBeenCalledWith(expect.any(String), { note: 'ship it' });
+    });
   });
 
   it('renders the card media through the shared media components', () => {
@@ -211,16 +211,20 @@ describe('FormCard', () => {
     await user.type(screen.getByRole('textbox'), 'second');
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
-    await waitFor(() => expect(onSubmitForm).toHaveBeenCalledTimes(2));
+    await waitFor(() => {
+      expect(onSubmitForm).toHaveBeenCalledTimes(2);
+    });
     expect(onSubmitForm).toHaveBeenLastCalledWith(expect.any(String), { note: 'second' });
   });
 
   it('holds the button while a send is in flight — the double-click guard', async () => {
     const user = userEvent.setup();
-    let settle = (): void => {};
+    let settle = (): void => undefined;
     const onSubmitForm = vi.fn().mockReturnValue(
       new Promise<void>((resolve) => {
-        settle = () => resolve();
+        settle = () => {
+          resolve();
+        };
       }),
     );
     render(<FormCard item={formItem()} onSubmitForm={onSubmitForm} locked={false} />);
@@ -234,7 +238,9 @@ describe('FormCard', () => {
     expect(button).toHaveAttribute('aria-disabled', 'true');
     await user.click(button);
     settle();
-    await waitFor(() => expect(button).toHaveTextContent('Send'));
+    await waitFor(() => {
+      expect(button).toHaveTextContent('Send');
+    });
     expect(await screen.findByText('Sent')).toBeInTheDocument();
     expect(button).toHaveFocus();
     expect(button).not.toHaveAttribute('aria-disabled');
@@ -346,7 +352,7 @@ describe('FormCard — a date range with a time on each end', () => {
 
   function drawnLabels(): (string | undefined)[] {
     return Array.from(document.querySelectorAll('input')).map(
-      (input) => input.labels?.[0]?.textContent ?? undefined,
+      (input) => input.labels?.[0]?.textContent,
     );
   }
 

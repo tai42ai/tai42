@@ -1,5 +1,6 @@
 """A stateful in-memory model of the ``versioned_documents`` and ``versioned_document_versions`` tables that
-the versioned-document backup's export and import SQL runs against, served at the backup's ``client_ctx``."""
+the versioned-document backup's export and import SQL runs against, served at the ``client_ctx`` of
+``db.transactions``."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import pytest
 from psycopg.errors import UniqueViolation
 from tai42_kit.clients.impl.postgres import Json
 
-import tai42_skeleton.versioning.backup as versioning_backup
+import tai42_skeleton.db.transactions as transactions_module
 
 from .._fakes.client_ctx import serve_fake_postgres
 
@@ -166,7 +167,7 @@ class FakeVersioningBackupPg:
 def serve_fake_versioning_backup_pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningBackupPg:
     """A fresh ``FakeVersioningBackupPg`` served as the versioned-document backup's Postgres."""
     fake = FakeVersioningBackupPg()
-    serve_fake_postgres(monkeypatch, versioning_backup, fake)
+    serve_fake_postgres(monkeypatch, transactions_module, fake)
     return fake
 
 

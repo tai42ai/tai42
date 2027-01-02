@@ -24,7 +24,7 @@ from tai42_e2e.session_log import event, events_named, turn_reply
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
@@ -201,7 +201,7 @@ async def test_a_pending_ask_is_acknowledged_at_a_take_over_and_withdrawn_with_i
     session_id, ask_id = await _asked(api, uniq, "Merge it?")
     asked = await event(api, session_id, "ask")
 
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
 
     withdrawn = await event(api, session_id, "ask.withdrawn", deadline=TAKE_OVER_DEADLINE)
     assert withdrawn["data"] == {"ask_id": ask_id, "cause": "worker lost"}

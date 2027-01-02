@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
-from tai42_contract.channels import ChannelDeliveryError, ChannelSettlement
+from tai42_contract.channels import ChannelDeliveryError, ChannelSettlement, SettlementEnd
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
@@ -48,7 +48,7 @@ async def _reserve(interaction_id: str) -> None:
 
 @pytest.mark.parametrize("end", ["answered", "withdrawn"])
 async def test_settle_frees_the_pair_so_a_second_form_is_accepted(
-    fake_redis: FakeRedis, fake_httpx: FakeHttpx, end: str
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, end: SettlementEnd
 ):
     # The form's Flow is already published, so each delivery is the send alone.
     _seed_flow_cache(fake_redis)
@@ -65,7 +65,7 @@ async def test_settle_frees_the_pair_so_a_second_form_is_accepted(
             interaction_id="int-A",
             recipient=ALLOWED_A,
             timeout_at=_DEADLINE,
-            end=end,  # type: ignore[arg-type]
+            end=end,
         )
     )
 

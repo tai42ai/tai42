@@ -38,7 +38,7 @@ class ExternalCredential(BaseModel):
     account: Account
 
 
-class StepRefusal(Exception):  # noqa: N818 - the seam's name for a step's refusal, not a fault
+class StepRefusal(Exception):  # noqa: N818 - a public name plugin authors raise: a step's refusal in the person's words
     """Raised by a step to refuse the act; ``text`` is what the person reads, and nothing is written."""
 
     def __init__(self, text: str) -> None:

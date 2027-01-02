@@ -17,6 +17,7 @@ from typing import Final, Protocol, cast, runtime_checkable
 
 from tai42_contract.tools import AppTools
 
+from . import facets
 from .facets import (
     AppAccounts,
     AppAdmin,
@@ -45,12 +46,12 @@ from .facets import (
     AppToolMeta,
     AppVersioning,
     AppWebhookVerifiers,
-    DeclaredRouteMetadata,
-    HostedUiPaths,
-    PendingMessage,
-    RateLimitBudget,
-    RouteAction,
 )
+from .facets import DeclaredRouteMetadata as DeclaredRouteMetadata
+from .facets import HostedUiPaths as HostedUiPaths
+from .facets import PendingMessage as PendingMessage
+from .facets import RateLimitBudget as RateLimitBudget
+from .facets import RouteAction as RouteAction
 from .handle import tai42_app as _tai_app_handle
 
 # The TCP port a local server binds by default and the CLI's default server URL
@@ -219,41 +220,5 @@ class _TaiAppRuntime(TaiApp, Protocol):
 tai42_app: _TaiAppRuntime = cast("_TaiAppRuntime", _tai_app_handle)
 
 
-__all__ = [
-    "DEFAULT_LOCAL_PORT",
-    "AppAccounts",
-    "AppAdmin",
-    "AppAgentKinds",
-    "AppBackends",
-    "AppBackup",
-    "AppChannels",
-    "AppClients",
-    "AppCompute",
-    "AppConfig",
-    "AppConnectors",
-    "AppConversations",
-    "AppExtensions",
-    "AppHttp",
-    "AppInteractions",
-    "AppLifecycle",
-    "AppMedia",
-    "AppMonitoring",
-    "AppOwnership",
-    "AppPageKinds",
-    "AppPresets",
-    "AppSandboxes",
-    "AppStates",
-    "AppStorage",
-    "AppSubApp",
-    "AppToolMeta",
-    "AppTools",
-    "AppVersioning",
-    "AppWebhookVerifiers",
-    "DeclaredRouteMetadata",
-    "HostedUiPaths",
-    "PendingMessage",
-    "RateLimitBudget",
-    "RouteAction",
-    "TaiApp",
-    "tai42_app",
-]
+__all__ = ["DEFAULT_LOCAL_PORT", "AppTools", "TaiApp", "tai42_app"]
+__all__ += facets.__all__

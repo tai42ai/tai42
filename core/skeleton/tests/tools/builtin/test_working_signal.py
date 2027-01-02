@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from tai42_contract.interactions import reset_park_completion, set_park_completion
@@ -10,7 +11,7 @@ from tai42_contract.tools import tool_call_frame
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
-from tai42_skeleton.interactions.asker_context import AnsweredConversation, session_asker
+from tai42_skeleton.interactions.asker_context import AnsweredConversation, SessionAsker, session_asker
 from tai42_skeleton.tools.builtin import working_signal as builtin
 from tai42_skeleton.tools.builtin.working_signal import signal_working
 
@@ -114,13 +115,12 @@ async def test_a_ceiling_of_0_answers_that_the_signal_is_off(manual_clock_env, i
 async def test_a_call_of_a_session_has_no_signal_of_its_own(manual_clock_env):
     """A session's call runs under a delivery id of its own, never the id of the loop its turn runs."""
 
-    class Asker:
-        async def answered_conversation(self):
-            return AnsweredConversation(ROUTE, USER_ADDRESS)
-
+    asker = Mock(
+        spec=SessionAsker, answered_conversation=AsyncMock(return_value=AnsweredConversation(ROUTE, USER_ADDRESS))
+    )
     _, channel, _ = manual_clock_env
     working_signal.start_turn(record(TURN), ROUTE)
-    with session_asker(Asker()), tool_call_frame("signal_working"):  # type: ignore[arg-type]
+    with session_asker(asker), tool_call_frame("signal_working"):
         assert await signal_working("stop") == {"signal": "none", "why": "no conversation"}
     await settle()
     assert working_signal.has_loop(TURN)

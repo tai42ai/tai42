@@ -9,14 +9,14 @@ from tai42_contract.ownership import RecordOutOfReachError
 from tai42_skeleton.states.service import StatesService
 
 from .._fakes.states_gate import set_states_service_gate
-from .fake_service_store import _STATE, FakeStatesStore, _template_doc
+from .fake_service_store import _STATE, _template_doc, fake_store_of
 
 
 async def test_register_and_apply_template_seeds(svc: StatesService, monkeypatch: pytest.MonkeyPatch) -> None:
     set_states_service_gate(monkeypatch, configured=True)
     svc.register_template_seed(_template_doc("seeded"))
     await svc.apply_template_seeds()
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     assert "seeded" in store.templates
 
 
@@ -26,7 +26,7 @@ async def test_apply_template_seeds_is_a_noop_when_feature_off(
     svc.register_template_seed(_template_doc("seeded"))
     set_states_service_gate(monkeypatch, configured=False)
     await svc.apply_template_seeds()
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     assert "seeded" not in store.templates
 
 
@@ -37,7 +37,7 @@ async def test_delete_declaration_not_found(svc: StatesService) -> None:
 
 async def test_stats_projects_fields_and_consumers(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": 1}
     stats = await svc.stats("alerts")
     assert stats["records"] == 1
@@ -65,5 +65,5 @@ async def test_a_seed_that_does_not_validate_is_refused_naming_it(svc: StatesSer
     svc.register_template_seed(bad)
     with pytest.raises(TemplateValidationError, match="broken"):
         await svc.apply_template_seeds()
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     assert "broken" not in store.templates

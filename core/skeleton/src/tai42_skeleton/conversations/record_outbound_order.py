@@ -22,6 +22,7 @@ from typing import Any
 from tai42_contract.conversations import DeliveryReceipt
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
@@ -64,10 +65,6 @@ class PreviousOutbound:
     sent_at: float
 
 
-def _text(raw: str | bytes) -> str:
-    return raw.decode() if isinstance(raw, bytes) else raw
-
-
 class RecordOutboundOrderMixin(RecordStoreBase):
     """The receipt flags and the last-outbound marker the order of sends to one participant reads."""
 
@@ -97,17 +94,17 @@ class RecordOutboundOrderMixin(RecordStoreBase):
             if status is None:
                 flags.append(None)
                 continue
-            flags.append(ReceiptFlag(status=DeliveryReceipt(_text(status)), errors=json.loads(_text(errors))))
+            flags.append(ReceiptFlag(status=DeliveryReceipt(redis_text(status)), errors=json.loads(redis_text(errors))))
         return flags
 
     async def previous_outbound(self, channel: str, our_identity: str, client_address: str) -> PreviousOutbound | None:
         """The last message sent to the participant conversation, or ``None`` when no send there is still held for."""
         key = self.settings.keyspace.outbound_order_key(channel, our_identity, client_address)
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            raw = await awaited(r.get(key))
+            raw = await redis_key_text(r, key)
         if raw is None:
             return None
-        payload = json.loads(_text(raw))
+        payload = json.loads(raw)
         return PreviousOutbound(provider_message_id=payload["id"], sent_at=float(payload["sent_at"]))
 
     async def set_previous_outbound(

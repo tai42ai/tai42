@@ -419,7 +419,7 @@ class TestCompileErrorType:
         "error_type", [JqCompileError, JqEvaluationError, JqBudgetExceededError, JqNoOutputError, JqCacheBoundError]
     )
     def test_each_type_survives_the_pickle_round_trip(self, error_type):
-        restored = pickle.loads(pickle.dumps(error_type("jq: the message")))  # noqa: S301 -- the test's own payload
+        restored = pickle.loads(pickle.dumps(error_type("jq: the message")))  # noqa: S301 - the error pickled on this line
         assert type(restored) is error_type
         assert str(restored) == "jq: the message"
 

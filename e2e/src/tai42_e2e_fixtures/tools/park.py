@@ -237,7 +237,7 @@ async def e2e_async_multipark_resume(interaction_id: str, ask_result: Any, answe
         if route["slow"]:
             # Hold this fire in flight past the redelivery delay so a redelivery laps it,
             # exercising a concurrent redelivery the barrier's idempotent apply must absorb.
-            await asyncio.sleep(route["slow_seconds"])  # noqa: TID251 — the concurrency hazard under test
+            await asyncio.sleep(route["slow_seconds"])  # noqa: TID251 - this slot outlasts the redelivery delay, so a redelivery overlaps it
         resumed = resumed_with(ask_result)
         expired = resumed.answer == EXPIRY_ANSWER
         value = "expired" if expired else json.dumps(resumed.answer)
@@ -402,6 +402,7 @@ async def e2e_lapse_park(interaction_id: str) -> dict:
 
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
+    from tai42_kit.clients.redis_text import redis_key_text, redis_text
     from tai42_skeleton.interactions import InteractionStore, interactions_settings
     from tai42_skeleton.interactions.store.records import iter_subject_keys
 
@@ -418,23 +419,22 @@ async def e2e_lapse_park(interaction_id: str) -> dict:
             raise RuntimeError(f"e2e_lapse_park: {interaction_id!r} is not a live async park to lapse")
         fields = await cast(Awaitable[dict], r.hgetall(store.state_key(interaction_id)))
 
-        def _text(value: str | bytes) -> str:
-            return value.decode() if isinstance(value, bytes) else value
-
         def _field(name: str) -> str | None:
             value = fields.get(name, fields.get(name.encode()))
-            return None if value is None else _text(value)
+            return None if value is None else redis_text(value)
 
         group_id = state.request.group_id
         keys = [store.state_key(interaction_id), store.group_key(group_id), store.count_key(group_id)]
         keys += [
             key
             async for key in r.scan_iter(match=store.ticket_key("*"))
-            if (await cast(Awaitable[str | bytes | None], r.get(key))) in (interaction_id, interaction_id.encode())
+            if await redis_key_text(r, key) == interaction_id
         ]
         media_index = store.media_index_key(group_id)
         keys.append(media_index)
-        keys += [store.media_key(_text(media_id)) for media_id in await cast(Awaitable[set], r.smembers(media_index))]
+        keys += [
+            store.media_key(redis_text(media_id)) for media_id in await cast(Awaitable[set], r.smembers(media_index))
+        ]
         thread_id = _field("thread_id")
         if thread_id is not None:
             keys.append(store.thread_parks_key(thread_id))

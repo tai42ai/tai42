@@ -10,6 +10,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
+from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,7 +25,6 @@ from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import component_store_settings
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.connectors import types as _types  # noqa: F401 registers the types the records are of
 from tai42_skeleton.connectors.custom import backup
 from tai42_skeleton.connectors.custom.backup import export_connectors, import_connectors
 from tai42_skeleton.connectors.custom.store import (
@@ -51,6 +51,9 @@ from ..._env_gated_tiers import require_real_pg
 from ..._fakes.stored_settings import serve_stored_settings
 from ..._platform_chains import apply_platform_chains
 from ._records import custom_record
+
+# Registers the types the records are of.
+import_module("tai42_skeleton.connectors.types")
 
 LISTED_AT = datetime(2026, 1, 2, tzinfo=UTC)
 EMPTY: dict[str, Any] = {"connectors": [], "settings": [], "listings": []}
@@ -121,7 +124,7 @@ async def run(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Run]:
         yield run
         async with conn.transaction():
             for table in ("custom_connectors", "mounted_server_settings", "managed_entry_listings"):
-                await conn.execute(f"DELETE FROM {table} WHERE connector_id LIKE %s", (f"{name}%",))  # noqa: S608 constant tables
+                await conn.execute(f"DELETE FROM {table} WHERE connector_id LIKE %s", (f"{name}%",))
 
 
 def _settings(connector_id: str, sub_service: str | None = "default", **fields: Any) -> MountedServerSettings:

@@ -123,6 +123,7 @@ from tai42_e2e_kinds.host_signals import (
     write_after_hold,
     write_opened,
 )
+from tai42_e2e_waiting import wait_for_async
 
 logger = logging.getLogger(__name__)
 
@@ -521,7 +522,7 @@ class ScriptedKind:
         if script.present_twice:
             calls.append(asyncio.ensure_future(rt.open_turn(_opened_origin(script, event), event.frame_id)))
         if script.lose_worker_at == "engine_turn" and not state.worker_lost:
-            await asyncio.sleep(ORPHAN_WINDOW_SECONDS)  # noqa: TID251 — the window under test: the holder is held in the kind's call
+            await asyncio.sleep(ORPHAN_WINDOW_SECONDS)  # noqa: TID251 - open_turn's command stands untaken this long before the worker is lost
             await lose_worker(rt.sandbox, state)
         later: list[asyncio.Future[TurnRuntime]] = []
         if script.signal_dir is not None:
@@ -573,7 +574,7 @@ class ScriptedKind:
     async def _in_the_window(self, rt: SessionRuntime, script: ScriptSettings, signal_dir: str) -> None:
         """Act in the window between the event's ``open_turn`` and the holder's execution of its command, then tell
         the test the window is open."""
-        await asyncio.sleep(ORPHAN_WINDOW_SECONDS)  # noqa: TID251 — the window under test: the holder is held in the kind's call
+        await asyncio.sleep(ORPHAN_WINDOW_SECONDS)  # noqa: TID251 - the window a test acts in, the command written and untaken
         if script.engine_turn_then == "fail":
             if script.fail_code is None:
                 raise RuntimeError("the script fails the session in an engine turn's window with no fail_code")
@@ -817,7 +818,7 @@ class ScriptedKind:
         script = self._script(rt)
         if rt.session.id in self._engine_ended:
             if script.engine_gone_end_seconds:
-                await asyncio.sleep(script.engine_gone_end_seconds)  # noqa: TID251 — the script's slow end: a door's stop is read in it
+                await asyncio.sleep(script.engine_gone_end_seconds)  # noqa: TID251 - the turn's slow end, in which a stop is read
             yield _usage_of_an_ended_engine()
             return
         if "between_turns" in (script.fail_at, script.engine_gone_at, script.engine_event_at):
@@ -970,7 +971,7 @@ class ScriptedKind:
         interrupted = self._interrupted.get(rt.session.id)
         delay = self._script(rt).interrupt_seconds
         if delay:
-            await asyncio.sleep(delay)  # noqa: TID251 — the script's slow interrupt: the holder waits in it
+            await asyncio.sleep(delay)  # noqa: TID251 - the interrupt's slowness, which the holder waits out
         if await self._reports_engine_gone(rt, "interrupt"):
             await self._engine_gone(rt)
         if interrupted is not None:
@@ -1056,11 +1057,14 @@ async def _failing_the_session(rt: SessionRuntime, work: Awaitable[None]) -> Non
 
 async def _until_state(rt: SessionRuntime, wanted: str, seconds: float) -> None:
     """Return at the loop turn the held record reads ``wanted``; a record that does not within ``seconds`` raises."""
-    deadline = asyncio.get_running_loop().time() + seconds
-    while rt.session.state != wanted:
-        if asyncio.get_running_loop().time() > deadline:
-            raise RuntimeError(f"session {rt.session.id} did not read {wanted} within {seconds}s")
-        await asyncio.sleep(0)  # noqa: TID251 — one loop turn: the act comes at the turn the holder's write lands
+
+    async def reads_wanted() -> bool:
+        return rt.session.state == wanted
+
+    # Read at every loop turn: the act comes at the turn the holder's write lands.
+    await wait_for_async(
+        reads_wanted, deadline=seconds, interval=0, message=f"session {rt.session.id} did not read {wanted}"
+    )
 
 
 def _opened_origin(script: ScriptSettings, event: EngineEvent) -> EngineOrigin:

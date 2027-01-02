@@ -43,7 +43,7 @@ def install_loop_dispatcher() -> None:
 
 def _routed_getaddrinfo(unrouted: Callable[..., Any]) -> Callable[..., Any]:
     async def getaddrinfo(self, host, port, **options):
-        named = named_target(host, port, **options)
+        named = named_target(host, port, options)
         return await unrouted(self, host, port, **options) if named is None else named
 
     return getaddrinfo

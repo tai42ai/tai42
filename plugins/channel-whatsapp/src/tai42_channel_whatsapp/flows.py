@@ -123,6 +123,7 @@ from tai42_channel_whatsapp.flows_dates import (
 )
 from tai42_channel_whatsapp.flows_endpoint import (
     REACTION_PAGE_KEY,
+    ScreenAnswers,
     attach_field_reaction,
     error_fields,
     event_payload,
@@ -361,10 +362,8 @@ def _resolve_button_label(page: dict[str, Any]) -> str | None:
 
 
 def _terminal_footer(
-    this_fields: list[str],
-    earlier_fields: list[str],
+    answers: ScreenAnswers,
     spec: RenderSpec,
-    variants: dict[str, list[tuple[str, list[str]]]],
     button_label: str | None,
     screen_data: dict[str, str],
     number_refs: dict[str, str],
@@ -378,16 +377,7 @@ def _terminal_footer(
     # which the inbound decode splits.
     label = button_label or _FOOTER_LABEL
     if spec.endpoint:
-        payload = event_payload(
-            FormReactionEventKind.SUBMITTED,
-            None,
-            None,
-            this_fields,
-            earlier_fields,
-            spec.names,
-            variants,
-            spec.range_merges,
-        )
+        payload = event_payload(FormReactionEventKind.SUBMITTED, None, None, answers)
         payload.update(screen_data)
         return {
             "type": "Footer",
@@ -396,8 +386,8 @@ def _terminal_footer(
         }
     complete_payload = {
         spec.labels[name]: (
-            form_ref(name, variants[name], spec.names)
-            if name in this_fields
+            form_ref(name, answers.variants[name], spec.names)
+            if name in answers.this_fields
             else earlier_ref(name, spec.names, number_refs)
         )
         for name in spec.properties
@@ -409,12 +399,10 @@ def _terminal_footer(
 def _step_footer(
     index: int,
     page_title: str,
-    this_fields: list[str],
     later_fields: list[str],
-    earlier_fields: list[str],
+    answers: ScreenAnswers,
     spec: RenderSpec,
     routing_model: dict[str, list[str]],
-    variants: dict[str, list[tuple[str, list[str]]]],
     button_label: str | None,
     screen_data: dict[str, str],
     later_pages: list[dict[str, Any]],
@@ -435,16 +423,7 @@ def _step_footer(
     next_screen = page_screen_id(index + 1)
     routing_model[screen_id] = [next_screen]
     if spec.endpoint:
-        payload = event_payload(
-            FormReactionEventKind.PAGE_ADVANCED,
-            REACTION_PAGE_KEY,
-            page_title,
-            this_fields,
-            earlier_fields,
-            spec.names,
-            variants,
-            spec.range_merges,
-        )
+        payload = event_payload(FormReactionEventKind.PAGE_ADVANCED, REACTION_PAGE_KEY, page_title, answers)
         payload.update(screen_data)
         return {
             "type": "Footer",
@@ -452,14 +431,14 @@ def _step_footer(
             "on-click-action": {"name": "data_exchange", "payload": payload},
         }
     forward = later_carriers(later_fields, later_pages, spec)
-    for name in earlier_fields:
+    for name in answers.earlier_fields:
         if name in merged_ends or name in spec.uncarried:
             continue
         forward[f"{spec.names[name]}__val"] = earlier_ref(name, spec.names, {})
-    for name in this_fields:
+    for name in answers.this_fields:
         if name in merged_ends or name in spec.uncarried:
             continue
-        forward[f"{spec.names[name]}__val"] = form_ref(name, variants[name], spec.names)
+        forward[f"{spec.names[name]}__val"] = form_ref(name, answers.variants[name], spec.names)
     return {
         "type": "Footer",
         "label": label,
@@ -504,6 +483,7 @@ def _build_form_screen(
 
     number_refs = _number_refs(index, fields_by_screen, spec)
     variants = screen_field_variants(this_fields, earlier_fields, spec.properties, spec.names, number_refs)
+    answers = ScreenAnswers(this_fields, earlier_fields, spec.names, variants, spec.range_merges)
     merged_ends = set(spec.range_merges)
     merged_starts = {start: end for end, start in spec.range_merges.items()}
     floor_starts = same_screen_floor_starts(this_fields, spec.properties, spec.option_fields, spec.range_merges)
@@ -531,16 +511,7 @@ def _build_form_screen(
             # declared the trigger.
             if name in spec.field_changed or end in spec.field_changed:
                 trigger_field = name if name in spec.field_changed else end
-                component = attach_field_reaction(
-                    component,
-                    trigger_field,
-                    this_fields,
-                    earlier_fields,
-                    spec.names,
-                    variants,
-                    spec.range_merges,
-                    screen_data,
-                )
+                component = attach_field_reaction(component, trigger_field, answers, screen_data)
             captions = range_captions(name, spec.properties[name], end, spec.properties[end])
             components.extend(emit_field_variants(component, variants[name], captions))
             continue
@@ -556,9 +527,7 @@ def _build_form_screen(
         )
         caption = field_caption(name, component, spec.properties[name])
         if name in spec.field_changed or name in floor_starts:
-            component = attach_field_reaction(
-                component, name, this_fields, earlier_fields, spec.names, variants, spec.range_merges, screen_data
-            )
+            component = attach_field_reaction(component, name, answers, screen_data)
         components.extend(emit_field_variants(component, variants[name], caption))
     readback = (
         review_readback(
@@ -572,17 +541,15 @@ def _build_form_screen(
         else []
     )
     footer = (
-        _terminal_footer(this_fields, earlier_fields, spec, variants, button_label, screen_data, number_refs)
+        _terminal_footer(answers, spec, button_label, screen_data, number_refs)
         if is_terminal
         else _step_footer(
             index,
             page_title,
-            this_fields,
             later_fields,
-            earlier_fields,
+            answers,
             spec,
             routing_model,
-            variants,
             button_label,
             screen_data,
             pages[index + 1 :],

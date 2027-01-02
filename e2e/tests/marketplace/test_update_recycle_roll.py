@@ -30,8 +30,9 @@ from tai42_e2e.fixture_catalog import (
 from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.pkgsource import FixturePackageIndex
+from tai42_e2e.recycle_rolls import assert_roll_restarted_fleet
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.worker_lives import census_lives
+from tai42_e2e.worker_lives import census_lives, generations_of
 
 from ._market_support import FIXTURE_INDEX_LEG, MarketInstaller, probe_pool_url, wait_every_worker_respawned
 
@@ -57,17 +58,11 @@ pytestmark = [
 ]
 
 
-def _assert_rolled_every_target(receipt: dict[str, Any]) -> None:
-    """The operation's roll ran to its end: every backend recycled for the moved key, the writer self-deferred."""
+def _assert_rolled_every_target(receipt: dict[str, Any], before: dict[str, tuple[str, int]]) -> None:
+    """The operation's roll restarted the fleet of ``before`` for the moved key and left nobody awaiting a respawn."""
     reload = receipt["reload"]
-    roll = reload["recycle"]
-    assert roll is not None, reload
-    assert roll["recycle_stopped"] is None, roll
-    backend_rows = [row for row in roll["recycle"] if row["kind"] == "backend"]
-    assert backend_rows, roll
-    assert all(row["status"] == "recycled" for row in backend_rows), roll
-    assert all(row["keys"] == [LAMBDA_POOL_URL_ENV] for row in backend_rows), roll
-    assert [row["kind"] for row in roll["recycle"] if row["status"] == "self-deferred"] == ["serve"], roll
+    backends, serves = generations_of(before, "backend"), generations_of(before, "serve")
+    assert_roll_restarted_fleet(reload["recycle"], LAMBDA_POOL_URL_ENV, backends, serves)
     assert reload["awaiting_respawn"] == [], reload
 
 
@@ -98,8 +93,8 @@ async def test_an_update_moving_a_recycle_class_key_rolls_every_supervised_worke
     installed = await market_installer.install(
         stack, PI_REF, PI_PACKAGE, version=PI_V1_VERSION, env={LAMBDA_POOL_URL_ENV: first}, timeout=330
     )
-    _assert_rolled_every_target(installed)
-    await wait_every_worker_respawned(stack, before)
+    _assert_rolled_every_target(installed, before)
+    wait_every_worker_respawned(stack, before)
     assert await probe_pool_url(stack) == first
 
     # The update moves the value again: its roll also brings every worker back ready.
@@ -110,8 +105,8 @@ async def test_an_update_moving_a_recycle_class_key_rolls_every_supervised_worke
         json={"ref": PI_REF, "version": PI_V2_VERSION, "env": {LAMBDA_POOL_URL_ENV: new}},
         timeout=330.0,
     )
-    _assert_rolled_every_target(updated)
-    await wait_every_worker_respawned(stack, before)
+    _assert_rolled_every_target(updated, before)
+    wait_every_worker_respawned(stack, before)
     assert (await installed_refs(stack.api()))[PI_REF]["version"] == PI_V2_VERSION
 
     # The respawned workers bound the new value at boot: nothing awaits on the next reload, and

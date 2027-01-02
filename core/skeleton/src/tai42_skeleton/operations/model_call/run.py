@@ -165,7 +165,7 @@ async def _begin_resumed(loop: ModelLoop, lease: DriveLease) -> None:
 
 
 async def _driven(
-    loop: ModelLoop, parts: LoopParts, messages: Sequence[BaseMessage], resume: Any, sink: EventSink | None
+    loop: ModelLoop, messages: Sequence[BaseMessage], resume: Any, sink: EventSink | None
 ) -> tuple[str | None, Any]:
     """Run or stream the loop to its end; its final text, ``None`` where tools ended it, and structured response."""
     if sink is None:
@@ -224,7 +224,7 @@ async def drive_call(
                         written()
                     unwritten = ()
                     await end_left((), DrivePause(), left)
-                text, structured = await _driven(loop, parts, unwritten, resume, sink)
+                text, structured = await _driven(loop, unwritten, resume, sink)
                 usage = _usage(loop)
                 if can_pause and thread is not None:
                     paused = await pending_pause(

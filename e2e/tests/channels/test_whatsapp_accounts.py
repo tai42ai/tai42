@@ -44,7 +44,7 @@ from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import call_as, refusal_text, result_map
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._support import opened_page
 from ._vendor_accounts import (

@@ -90,7 +90,7 @@ def test_the_worker_runs_rq_s_scheduler_on_a_thread_of_its_own_process(worker_cl
     try:
         assert thread.is_alive()
         assert _wait_for(lambda: conn.exists(scheduler.key)), "the scheduler never registered its birth"
-        assert int(conn.hget(scheduler.key, "pid")) == os.getpid()  # pyright: ignore[reportArgumentType]
+        assert conn.hget(scheduler.key, "pid") == str(os.getpid()).encode()
         assert conn.get(ThreadedScheduler.get_locking_key("q")) == scheduler.name.encode()
     finally:
         worker.stop_scheduler()

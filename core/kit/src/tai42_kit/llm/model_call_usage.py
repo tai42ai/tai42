@@ -8,7 +8,7 @@ contract's dispatch-usage seam, so the dispatch the call runs inside records it.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, override
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
@@ -56,6 +56,7 @@ class DispatchUsageCallbackHandler(BaseCallbackHandler):
 
     run_inline = True
 
+    @override
     def on_llm_end(
         self, response: LLMResult, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
@@ -64,6 +65,7 @@ class DispatchUsageCallbackHandler(BaseCallbackHandler):
         if usage is not None:
             report_dispatch_usage(usage)
 
+    @override
     def on_llm_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:

@@ -60,7 +60,7 @@ from tai42_e2e.pkgsource import FixturePackageIndex
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_declined, run_tai
 from tai42_e2e.team_things import out_of_reach
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._market_support import FIXTURE_INDEX_LEG, cli_env, ok_json, persisted_manifest, run_cli
 
@@ -233,8 +233,9 @@ def kappa_seeded(marketplace_service: MarketplaceService, package_index: Fixture
 
 
 @pytest.mark.needs("mutable", "setting:TAI_PLUGINS_DIR", "helper:fixture-stdio-mcp-server")
+@pytest.mark.usefixtures("kappa_seeded")
 async def test_kappa_installs_with_no_env_and_connects_with_its_fields(
-    kappa_seeded: None, marketplace_connectors_stack: TaiStack, descriptor_cleanup: list[str]
+    marketplace_connectors_stack: TaiStack, descriptor_cleanup: list[str]
 ) -> None:
     stack = marketplace_connectors_stack
 
@@ -279,8 +280,9 @@ async def test_kappa_installs_with_no_env_and_connects_with_its_fields(
 
 
 @pytest.mark.needs("mutable", "helper:fixture-stdio-mcp-server", "cli")
+@pytest.mark.usefixtures("kappa_seeded")
 async def test_the_uninstall_says_what_it_revokes_and_ends_the_connection(
-    kappa_seeded: None, marketplace_connectors_stack: TaiStack, descriptor_cleanup: list[str], tmp_path: Path
+    marketplace_connectors_stack: TaiStack, descriptor_cleanup: list[str], tmp_path: Path
 ) -> None:
     stack = marketplace_connectors_stack
     api = stack.api()
@@ -335,8 +337,9 @@ def upsilon_seeded(marketplace_service: MarketplaceService, package_index: Fixtu
     asyncio.run(seed_upsilon_listing(marketplace_service, package_index, sys.executable))
 
 
+@pytest.mark.usefixtures("upsilon_seeded")
 async def test_an_item_using_a_connector_no_installed_item_ships_is_refused_naming_it(
-    upsilon_seeded: None, marketplace_connectors_stack: TaiStack, descriptor_cleanup: list[str]
+    marketplace_connectors_stack: TaiStack, descriptor_cleanup: list[str]
 ) -> None:
     stack = marketplace_connectors_stack
     assert KAPPA_CONNECTOR_ID not in _manifest_connector_ids(stack)

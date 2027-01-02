@@ -30,6 +30,7 @@ reads it as the name of a ``_Held`` member.
 from __future__ import annotations
 
 import codecs
+import io
 import json
 import logging
 import multiprocessing
@@ -144,14 +145,15 @@ def _held_stream_into(write_fd: int, held: _Held, encoding: str | None) -> TextI
         os.dup2(write_fd, dunder.fileno())
         os.close(write_fd)
         if held is _Held.STDERR_BUFFER_THROUGH_A_CODECS_WRITER:
-            sys.stderr = codecs.getwriter(dunder.encoding)(dunder.buffer)  # pyright: ignore[reportAttributeAccessIssue, reportArgumentType]
+            assert isinstance(dunder.buffer, io.BufferedWriter)
+            sys.stderr = codecs.getwriter(dunder.encoding)(dunder.buffer)
         else:
-            sys.stderr = _ForwardingProxy(dunder)  # pyright: ignore[reportAttributeAccessIssue]
+            sys.stderr = _ForwardingProxy(dunder)
         return dunder
     os.dup2(write_fd, sys.stderr.fileno())
     os.close(write_fd)
     if encoding is not None:
-        sys.stderr = open(sys.stderr.fileno(), "w", encoding=encoding, closefd=False)  # noqa: SIM115
+        sys.stderr = open(sys.stderr.fileno(), "w", encoding=encoding, closefd=False)  # noqa: SIM115 - the scenario's interpreter writes to it until it ends
     return sys.stderr
 
 

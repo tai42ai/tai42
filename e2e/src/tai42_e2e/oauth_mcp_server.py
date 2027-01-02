@@ -36,7 +36,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from tai42_e2e._threaded import ThreadedServer
 from tai42_e2e.ports import allocate_port
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 _MCP_PATH = "/mcp"
 _PRM_PATH = "/.well-known/oauth-protected-resource/mcp"

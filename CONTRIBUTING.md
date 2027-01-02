@@ -15,12 +15,13 @@ uv sync --locked
 
 One clone, one `uv sync`. Workspace members install editable into a single
 `.venv`; sibling `tai42-*` requirements resolve to the in-tree packages, never
-from the index. To iterate on a single package, sync it with the extras its
-row of the member table in `.github/workflows/ci.yml` names (its tests import
-them), then run its checks:
+from the index. To iterate on a single package, sync it with the flags its row
+of the member table in `.github/workflows/ci.yml` holds in the `sync_extra`
+column, extras and groups (its tests and its type check import what they
+bring), then run its checks:
 
 ```bash
-uv sync --locked --package tai42-<name> <the row's --extra flags, if it has any>
+uv sync --locked --package tai42-<name> <the row's flags, if it has any>
 uv run --package tai42-<name> ruff check .
 uv run --package tai42-<name> ruff format --check .
 uv run --package tai42-<name> pyright
@@ -28,12 +29,11 @@ uv run --package tai42-<name> pytest --cov --cov-report=term-missing
 ```
 
 Run each package's checks from its own directory so its coverage floor,
-`filterwarnings`, markers, and ruff/pyright config bind. Running `pyright` from
-the repository root is unsupported: there is no root config, so pyright falls
-back to its defaults (standard mode, `reportMissingImports=error`) and reports
-hundreds of false positives. Always run it per package so that member's
-`[tool.pyright]` binds; `scripts/pyright-all.sh` sweeps every member the way CI
-does.
+`filterwarnings`, markers, and ruff/pyright config bind. Run from the repository
+root, `ruff` and `pyright` read the root's own files alone (`scripts`, `tests`,
+`conftest.py`); `scripts/pyright-all.sh` sweeps every member the way CI does.
+`AGENTS.md` gives the commands of the other lints CI runs, the TypeScript ones
+among them.
 
 A package whose tests carry the `integration` marker needs the live services or
 accounts they name, and a test selected without its variable fails naming it;
@@ -94,12 +94,12 @@ in-tree consumer in the same commit.
 PyPI is a flat namespace, so distributions carry the `tai42-` prefix; import
 packages follow as `tai42_<name>`.
 
-| Surface | Form |
-| --- | --- |
-| Distribution — PyPI, `pip install`, dependency pins | `tai42-<name>` |
-| Import package | `tai42_<name>` |
-| Repository path | `core/<name>`, `plugins/<name>`, `e2e` |
-| npm package | `@tai42/e2e-playwright-target`, in `e2e/playwright-target` |
+| Surface                                             | Form                                                       |
+| --------------------------------------------------- | ---------------------------------------------------------- |
+| Distribution — PyPI, `pip install`, dependency pins | `tai42-<name>`                                             |
+| Import package                                      | `tai42_<name>`                                             |
+| Repository path                                     | `core/<name>`, `plugins/<name>`, `e2e`                     |
+| npm package                                         | `@tai42/e2e-playwright-target`, in `e2e/playwright-target` |
 
 Deliberately neither, and never renamed: the `tai` CLI command (`tai42` is an
 alias), the Prometheus metric namespace (`tai_tool_*`), `TAI_*` environment

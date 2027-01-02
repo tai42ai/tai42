@@ -12,22 +12,10 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-# The git subprocess bound: a hung git fails loudly instead of stalling the check.
-_GIT_TIMEOUT_S = 120
+from git_output import git_output
 
 # A top-level ``version:`` key of a descriptor, its value optionally quoted, an optional comment.
 _DESCRIPTOR_VERSION = re.compile(r"""^version:\s*(?P<q>['"]?)(?P<val>[^'"\s#]+)(?P=q)\s*(?:#.*)?$""")
-
-
-def _git(args: list[str], cwd: Path) -> str:
-    return subprocess.run(  # noqa: S603 fixed, trusted argv; no shell and no user input
-        ["git", *args],  # noqa: S607 fixed, trusted executable resolved from PATH
-        check=True,
-        capture_output=True,
-        text=True,
-        cwd=cwd,
-        timeout=_GIT_TIMEOUT_S,
-    ).stdout
 
 
 def version_file(root: Path, unit: str) -> str:
@@ -52,7 +40,7 @@ def _parse(file: str, text: str, where: str) -> str:
 def verify_revision(root: Path, revision: str) -> None:
     """Raise unless *revision* names a commit in the repository at *root*."""
     try:
-        _git(["rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"], root)
+        git_output(["rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"], root)
     except subprocess.CalledProcessError as exc:
         raise ValueError(f"release-train: {revision!r} is not a commit in {root}") from exc
 
@@ -69,6 +57,6 @@ def revision_version(root: Path, revision: str, unit: str) -> str | None:
     The file kind is the unit's kind in the working tree, so a unit that changed kind reads as absent.
     """
     rel = version_file(root, unit)
-    if not _git(["ls-tree", "--name-only", revision, "--", rel], root).strip():
+    if not git_output(["ls-tree", "--name-only", revision, "--", rel], root).strip():
         return None
-    return _parse(rel.rsplit("/", 1)[-1], _git(["show", f"{revision}:{rel}"], root), f"{revision}:{rel}")
+    return _parse(rel.rsplit("/", 1)[-1], git_output(["show", f"{revision}:{rel}"], root), f"{revision}:{rel}")

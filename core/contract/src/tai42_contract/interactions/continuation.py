@@ -267,7 +267,7 @@ def reset_drive_redelivery(token: Token[bool]) -> None:
 # delivery chokepoint reads that return and delivers it. Two exception signals cross that seam.
 
 
-class RunTerminalFailed(Exception):  # noqa: N818 (a control-flow signal, not an *Error condition)
+class RunTerminalFailed(Exception):  # noqa: N818 - the name is published: a failed run's `error_type` carries it
     """A run reached a TERMINAL that must be delivered FAILED — do NOT retry.
 
     A driver's run face RAISES this on every failed terminal — a first run and a resume alike —
@@ -430,7 +430,7 @@ CHAINED_PARK_KEY_PREFIX: Final[str] = "tai42:chained-park:"
 
 # The chained resume key, carried under this key in every chain fire's payload: the key the
 # CALLER's park is recorded under and the delivery tool reverses back to it.
-CHAINED_PARK_TOKEN_KEY: Final[str] = "chain_token"  # noqa: S105 constant identifier, not a secret value
+CHAINED_PARK_TOKEN_KEY: Final[str] = "chain_token"  # noqa: S105 - the payload key the resume key is carried under, no credential
 
 
 def get_resume_continuation_tool() -> str | None:

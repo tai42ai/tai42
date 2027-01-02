@@ -11,6 +11,7 @@ from tai42_contract.conversations import ROUTE_KIND, ApiConversationRoute, Conve
 from tai42_contract.ownership import ExistenceQuery, OwnerRewrite
 
 import tai42_skeleton.operations.conversations as conversations_ops
+from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
@@ -80,11 +81,12 @@ def no_conversations_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     _install(monkeypatch, InMemoryConversationsManager(ConversationsSettings()))
 
 
-class _Guard:
-    connection: Any = None
+class _Guard(PrincipalGuard):
+    def __init__(self) -> None:
+        self.connection: Any = None
 
-    async def read(self, principal: str) -> dict[str, Any]:
-        return {"user_id": principal, "display_name": "Max", "kind": "human"}
+    async def read(self, user_id: str) -> dict[str, Any]:
+        return {"user_id": user_id, "display_name": "Max", "kind": "human"}
 
 
 @pytest.fixture
@@ -110,7 +112,7 @@ async def test_the_listings_answer_no_route_without_a_durable_backend() -> None:
 async def test_an_end_holding_nothing_works_on_nothing_without_a_durable_backend(
     kind: Literal["disabled", "removed"],
 ) -> None:
-    listed = await principal_end.list_principal_end(_Guard(), PRINCIPAL, kind)  # pyright: ignore[reportArgumentType]
+    listed = await principal_end.list_principal_end(_Guard(), PRINCIPAL, kind)
 
     assert listed.works_on == WorksOn()
 
@@ -128,7 +130,7 @@ async def test_an_end_raises_on_an_unreadable_route_row(monkeypatch: pytest.Monk
     _install(monkeypatch, _OneUnreadableRow(ConversationsSettings()))
 
     with pytest.raises(RuntimeError, match=r"^1 stored conversation route\(s\) could not be read$"):
-        await principal_end.list_principal_end(_Guard(), PRINCIPAL, "removed")  # pyright: ignore[reportArgumentType]
+        await principal_end.list_principal_end(_Guard(), PRINCIPAL, "removed")
 
 
 async def test_a_change_of_owner_empties_the_secret_that_signs_the_route_s_callbacks(

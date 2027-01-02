@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import create_autospec
 
 import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
@@ -23,6 +24,7 @@ from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 
 from tai42_skeleton.access_control import feature_reach
 from tai42_skeleton.app import attach_validators
+from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools import binding_save, programs_attach_guard
 from tai42_skeleton.tools.programs_attach_guard import (
@@ -221,13 +223,12 @@ async def test_the_stored_door_bindings_are_read_from_every_holder_family(
         instance, "app", SimpleNamespace(presets=SimpleNamespace(list_active_bodies=list_active_bodies)), raising=False
     )
 
-    class _ConfigStore:
-        async def list(self) -> tuple[dict[tuple[str, str], TargetConversationConfig], int]:
-            config = TargetConversationConfig(target_kind="tool", target_name="lookup", state_binding=binding)
-            return {("tool", "lookup"): config}, 0
+    configs = create_autospec(ConversationTargetConfigStore, instance=True)
+    config = TargetConversationConfig(target_kind="tool", target_name="lookup", state_binding=binding)
+    configs.list.return_value = ({("tool", "lookup"): config}, 0)
 
     manager = RedisConversationsManager(ConversationsSettings())
-    manager.target_configs = _ConfigStore()  # type: ignore[assignment]  # the accessor serves the double
+    manager.target_configs = configs
     monkeypatch.setattr(cache_mod, "get_conversations_manager", lambda: manager)
 
     async def list_hooks() -> dict[str, Any]:

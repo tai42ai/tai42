@@ -30,6 +30,7 @@ from weakref import WeakKeyDictionary
 from tai42_contract.errors import UnavailableError
 from tai42_kit.clients import RedisConnectionSettings, client_ctx
 from tai42_kit.clients.impl.redis import KitAsyncPubSub, RedisClient, blocking_read_settings
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 
 from tai42_skeleton.utils.redis_typing import eval_script
 
@@ -233,7 +234,7 @@ class _LeaseReleaseListener:
                 while True:
                     message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=None)
                     if message is not None:
-                        self._wake(_text(message["data"]))
+                        self._wake(redis_text(message["data"]))
             finally:
                 await pubsub.aclose()
 
@@ -256,10 +257,6 @@ class _LeaseReleaseListener:
                 f"{self._label}: no subscription confirmation for lease release channel "
                 f"{self._channel!r}: {confirmation!r}"
             )
-
-
-def _text(value: Any) -> str:
-    return value.decode() if isinstance(value, bytes) else str(value)
 
 
 # Per event loop, Redis and channel: a listener's subscriber task and events belong to one loop.
@@ -422,8 +419,9 @@ class RedisLease:
         """
         waits = wait_seconds is None or wait_seconds > 0
         cause: TimeoutError | None = None
+        limit = asyncio.timeout(wait_seconds if waits else hold.settings().lease_seconds)
         try:
-            async with asyncio.timeout(wait_seconds if waits else hold.settings().lease_seconds) as limit:
+            async with limit:
                 if waits:
                     await self._take(hold)
                     return
@@ -537,14 +535,14 @@ class RedisLease:
         settings = hold.settings()
         try:
             async with asyncio.timeout(settings.lease_seconds), client_ctx(RedisClient, settings.redis) as r:
-                holder = await r.get(hold.key)
+                holder = await redis_key_text(r, hold.key)
                 await eval_script(r, _RELEASE_LUA, 1, hold.key, hold.token, settings.released_channel, hold.member)
         except Exception:
             logger.error(
                 "%s lease %s: releasing failed; its TTL is the hard bound", self._label, hold.key, exc_info=True
             )
             return False
-        return holder is None or _text(holder) != hold.token
+        return holder is None or holder != hold.token
 
 
 __all__ = ["LeaseSettings", "LeaseWaitExpiredError", "RedisLease"]

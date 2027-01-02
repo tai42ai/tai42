@@ -45,7 +45,7 @@ import zlib
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from decimal import Decimal
-from typing import Any, Final, TypeIs
+from typing import Any, Final, TypeIs, override
 from zoneinfo import ZoneInfo
 
 import pydantic
@@ -61,38 +61,11 @@ from tai42_kit.llm.checkpoint.envelope import envelope, is_kit_envelope, referen
 from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
 from tai42_kit.llm.checkpoint.reads import record_failure, record_reference
 
-CODEC_KINDS: Final[frozenset[str]] = frozenset(
-    {
-        "dict",
-        "datetime",
-        "date",
-        "time",
-        "timedelta",
-        "timezone",
-        "decimal",
-        "uuid",
-        "tuple",
-        "set",
-        "frozenset",
-        "bytes",
-        "enum",
-        "model",
-        "dataclass",
-        "exception",
-        "inflate",
-        "zoneinfo",
-        "ref",
-        "interrupt",
-        "send",
-        "snapshot",
-    }
-)
-
 
 # --------------------------------------------------------------------------- #
 # Exceptions: stored as a readable record, revived as CheckpointedException
 # --------------------------------------------------------------------------- #
-class CheckpointedException(Exception):  # noqa: N818 -- an exception revived from a checkpoint, not an error kind
+class CheckpointedException(Exception):  # noqa: N818 - a published name; it is a revived record, not an error kind
     """An exception revived from a checkpoint: its class name, message, attributes and cause chain as data.
 
     ``record`` is the stored record (plain JSON): ``id`` (module path parts and class name),
@@ -312,75 +285,107 @@ def _walk_wall_clock(kind: str, value: datetime | time, path: str) -> dict[str, 
     return envelope(kind, [value.replace(tzinfo=None).isoformat(), tz, value.fold])
 
 
-def _walk_scalar(value: Any, path: str) -> Any:
-    """The envelope of a datetime-family, decimal or uuid value; ``None`` when ``value`` is none of those."""
-    if isinstance(value, datetime):
-        return _walk_wall_clock("datetime", value, path)
-    if isinstance(value, date):
-        return envelope("date", value.isoformat())
-    if isinstance(value, time):
-        return _walk_wall_clock("time", value, path)
-    if isinstance(value, timedelta):
-        return _walk_timedelta(value)
-    if isinstance(value, (timezone, TzInfo)) or type(value) is ZoneInfo:
-        return _walk_tzinfo(value, value, path)
-    if isinstance(value, Decimal):
-        return envelope("decimal", str(value))
-    if isinstance(value, uuid.UUID):
-        return envelope("uuid", str(value))
+def _walk_exception(value: BaseException, path: str) -> Any:
+    return envelope("exception", _walk(exception_record(value), path))
+
+
+def _walk_enum(value: enum.Enum, path: str) -> Any:
+    return envelope("enum", [*_class_ref(value, path), _walk(value.value, f"{path}.value")])
+
+
+def _walk_interrupt(value: Interrupt, path: str) -> Any:
+    schema = _walk(value.response_schema, f"{path}.response_schema")
+    return Interrupt(value=_walk(value.value, f"{path}.value"), id=value.id, response_schema=schema)
+
+
+def _walk_send(value: Send, path: str) -> Any:
+    return Send(value.node, _walk(value.arg, f"{path}.arg"), timeout=value.timeout)
+
+
+def _walk_model(value: pydantic.BaseModel, path: str) -> Any:
+    dumped = value.model_dump(by_alias=False, round_trip=True)
+    return envelope("model", [*_class_ref(value, path), _walk(dumped, path)])
+
+
+def _walk_bytes(name: str, value: bytes | bytearray) -> Any:
+    return envelope("bytes", [name, base64.b64encode(bytes(value)).decode("ascii")])
+
+
+# The walk of each kind of marker the graph library or the kit puts among the values.
+_MARKERS: Final[tuple[tuple[type[Any], Callable[[Any, str], Any]], ...]] = (
+    (Interrupt, _walk_interrupt),
+    (Send, _walk_send),
+    (_DeltaSnapshot, lambda value, path: RedisSnapshot(_walk(value.value, f"{path}.value"))),
+    (SharedValue, lambda value, path: SharedValue(_walk(value.value, f"{path}.value"))),
+)
+_MARKER_TYPES: Final = tuple(kind for kind, _ in _MARKERS)
+
+# The walk of each kind of plain data, a value's first kind deciding: a datetime is a date too.
+_DATA: Final[tuple[tuple[type[Any], Callable[[Any, str], Any]], ...]] = (
+    (datetime, lambda value, path: _walk_wall_clock("datetime", value, path)),
+    (date, lambda value, _path: envelope("date", value.isoformat())),
+    (time, lambda value, path: _walk_wall_clock("time", value, path)),
+    (timedelta, lambda value, _path: _walk_timedelta(value)),
+    (timezone, lambda value, path: _walk_tzinfo(value, value, path)),
+    (TzInfo, lambda value, path: _walk_tzinfo(value, value, path)),
+    (Decimal, lambda value, _path: envelope("decimal", str(value))),
+    (uuid.UUID, lambda value, _path: envelope("uuid", str(value))),
+    (frozenset, lambda value, path: envelope("frozenset", _walk_items(value, path))),
+    (set, lambda value, path: envelope("set", _walk_items(value, path))),
+    (bytes, lambda value, _path: _walk_bytes("bytes", value)),
+    (bytearray, lambda value, _path: _walk_bytes("bytearray", value)),
+    (dict, _walk_dict),
+    (list, _walk_items),
+    # Both checkpointers' own encoders store every str/int/float subclass as its base value.
+    (str, lambda value, _path: str.__str__(value)),
+    (int, lambda value, _path: int.__index__(value)),
+    (float, _finite),
+)
+# The walk of a value of exactly this type, found in one step. A subclass of the last two has none.
+_BY_TYPE: Final[dict[type[Any], Callable[[Any, str], Any]]] = {
+    **dict(_MARKERS),
+    **dict(_DATA),
+    tuple: lambda value, path: envelope("tuple", _walk_items(value, path)),
+    ZoneInfo: lambda value, path: _walk_tzinfo(value, value, path),
+}
+
+
+def _first_walk(
+    value: Any, kinds: tuple[tuple[type[Any], Callable[[Any, str], Any]], ...]
+) -> Callable[[Any, str], Any] | None:
+    for kind, walk in kinds:
+        if isinstance(value, kind):
+            return walk
     return None
 
 
-def _walk(value: Any, path: str) -> Any:  # noqa: C901, PLR0912 -- one ordered dispatch over every kind
+def _walk_by_kind(value: Any) -> Callable[[Any, str], Any] | None:
+    """The walk of a value whose own type has none: an object, or a subclass of a plain type; ``None`` for no kind."""
+    if isinstance(value, BaseException):
+        return _walk_exception
+    if isinstance(value, enum.Enum):
+        return _walk_enum
+    if isinstance(value, _MARKER_TYPES):
+        return _first_walk(value, _MARKERS)
+    if isinstance(value, Serializable) and value.is_lc_serializable():
+        return _walk_langchain
+    if isinstance(value, pydantic.BaseModel):
+        return _walk_model
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return _walk_dataclass
+    return _first_walk(value, _DATA)
+
+
+def _walk(value: Any, path: str) -> Any:
     kind = type(value)
     if value is None or kind in (bool, int, str):
         return value
     if kind is float:
         return _finite(value, path)
-    if isinstance(value, BaseException):
-        return envelope("exception", _walk(exception_record(value), path))
-    if isinstance(value, enum.Enum):
-        return envelope("enum", [*_class_ref(value, path), _walk(value.value, f"{path}.value")])
-    if isinstance(value, Interrupt):
-        schema = _walk(value.response_schema, f"{path}.response_schema")
-        return Interrupt(value=_walk(value.value, f"{path}.value"), id=value.id, response_schema=schema)
-    if isinstance(value, Send):
-        return Send(value.node, _walk(value.arg, f"{path}.arg"), timeout=value.timeout)
-    if isinstance(value, _DeltaSnapshot):
-        return RedisSnapshot(_walk(value.value, f"{path}.value"))
-    if isinstance(value, SharedValue):
-        return SharedValue(_walk(value.value, f"{path}.value"))
-    if isinstance(value, Serializable) and value.is_lc_serializable():
-        return _walk_langchain(value, path)
-    if isinstance(value, pydantic.BaseModel):
-        dumped = value.model_dump(by_alias=False, round_trip=True)
-        return envelope("model", [*_class_ref(value, path), _walk(dumped, path)])
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _walk_dataclass(value, path)
-    scalar = _walk_scalar(value, path)
-    if scalar is not None:
-        return scalar
-    if kind is tuple:
-        return envelope("tuple", _walk_items(value, path))
-    if isinstance(value, frozenset):
-        return envelope("frozenset", _walk_items(value, path))
-    if isinstance(value, set):
-        return envelope("set", _walk_items(value, path))
-    if isinstance(value, (bytes, bytearray)):
-        name = "bytearray" if isinstance(value, bytearray) else "bytes"
-        return envelope("bytes", [name, base64.b64encode(bytes(value)).decode("ascii")])
-    if isinstance(value, dict):
-        return _walk_dict(value, path)
-    if isinstance(value, list):
-        return _walk_items(value, path)
-    # Both checkpointers' own encoders store every str/int/float subclass as its base value.
-    if isinstance(value, str):
-        return str.__str__(value)
-    if isinstance(value, int):
-        return int.__index__(value)
-    if isinstance(value, float):
-        return _finite(value, path)
-    raise _refuse(value, path)
+    walk = _BY_TYPE.get(kind) or _walk_by_kind(value)
+    if walk is None:
+        raise _refuse(value, path)
+    return walk(value, path)
 
 
 # --------------------------------------------------------------------------- #
@@ -569,6 +574,7 @@ class FaithfulRedisSerializer(JsonPlusRedisSerializer):
             return envelope("snapshot", obj.value)
         return super()._default_handler(obj)
 
+    @override
     def _reconstruct_dataclass_constructor(self, obj: dict[str, Any], cls: type[Any]) -> Any:
         # The library rebuilds an lc:2 dataclass envelope before the reviver sees it. The kit writes
         # dataclasses as its own envelope, so a library dataclass envelope goes to the reviver,

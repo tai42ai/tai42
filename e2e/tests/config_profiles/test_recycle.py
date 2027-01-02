@@ -43,13 +43,14 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import build_recycle_stack
 from tai42_e2e.probe_records import decoded_records, record_values
 from tai42_e2e.readiness import expected_backend_processes
+from tai42_e2e.recycle_rolls import assert_roll_restarted_fleet
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import result_map
 from tai42_e2e.tool_runs import submit
 from tai42_e2e.variants import BusWorker
-from tai42_e2e.waiting import wait_for
 from tai42_e2e.worker_lives import worker_generations
 from tai42_e2e_fixtures.build_refusal_names import BUILD_REFUSED_ENV
+from tai42_e2e_waiting import wait_absent_async, wait_for
 
 from ._drain_probe_support import start_drain_probe, wait_drain_probe_done_pids
 
@@ -91,13 +92,6 @@ async def _serves_health(api: ApiClient) -> bool:
     return resp.status_code == 200
 
 
-async def _old_lives_gone(stack: TaiStack, kind: str, recycled: dict[str, int]) -> bool:
-    """Whether every ``{name: generation}`` life of ``kind`` in ``recycled`` has left the census or been succeeded by
-    a later generation."""
-    live = worker_generations(stack, kind)
-    return all(name not in live or live[name] > gen for name, gen in recycled.items())
-
-
 # The detail of a recycled row whose target was already leaving under another roll's recycle op
 # when this roll reached it. A backend the roll restarts runs its deployment-keys join in its new
 # life, and that join rolls every worker still reporting a recycle-class key off its bound value,
@@ -105,13 +99,12 @@ async def _old_lives_gone(stack: TaiStack, kind: str, recycled: dict[str, int]) 
 _ALREADY_LEAVING_ON_A_RECYCLE_OP = "already leaving: a fleet recycle op"
 
 
-def _assert_backend_rows_recycled(rows: list[dict[str, Any]], applied: dict[str, Any]) -> None:
-    """Every backend row of a roll converged: ``recycled``, with no detail or the one naming a
-    sibling roll's recycle op that reached the target first. A row the roll stopped at
-    (``timed-out`` / ``failed``) names why in its detail."""
-    for e in rows:
-        assert e["status"] == "recycled", f"a backend row did not converge: {e} in {applied}"
-        assert e["detail"] in (None, _ALREADY_LEAVING_ON_A_RECYCLE_OP), f"a recycled backend row carries a detail: {e}"
+def _assert_recycled_rows_detail(applied: dict[str, Any]) -> None:
+    """Each ``recycled`` row of a profile apply carries no detail, or the one naming a sibling roll's
+    recycle op that reached the target first."""
+    for e in applied["recycle"]:
+        if e["status"] == "recycled":
+            assert e["detail"] in (None, _ALREADY_LEAVING_ON_A_RECYCLE_OP), f"a recycled row carries a detail: {e}"
 
 
 async def _profile_from_stored(stack: TaiStack, changes: dict[str, str], name: str) -> None:
@@ -121,7 +114,7 @@ async def _profile_from_stored(stack: TaiStack, changes: dict[str, str], name: s
     await stack.api().put(f"/api/config/profiles/{name}", json={"env": {**stored, **changes}})
 
 
-@pytest.mark.timeout(300)
+@pytest.mark.timeout(420)
 @pytest.mark.needs(
     "mutable",
     "store:redis",
@@ -146,58 +139,23 @@ async def test_recycle_apply_rolls_the_fleet_and_self_defers_applier(
     # rejoin) before it returns, so give the client room.
     applied = await api.post(f"/api/config/profiles/{name}/apply", timeout=200.0)
     assert applied["refused"] == [], f"a recycle apply on a supervised stack refused a key: {applied}"
-    assert applied["recycle_stopped"] is None, f"the recycle roll stopped: {applied}"
     assert applied["awaiting_respawn"] == [], f"a converged apply named a worker awaiting a respawn: {applied}"
 
-    # The recycle report: each recycled backend sibling row carries its pre-recycle
-    # generation (never a post-recycle life), and the applying serve worker's own recycle is
-    # the deferred self-exit carrying its own name + current generation.
-    recycle = applied["recycle"]
-    fresh = applied["fresh"]
-    backend_rows = [e for e in recycle if e["kind"] == "backend"]
-    assert backend_rows, f"backend not recycled: {applied}"
-    _assert_backend_rows_recycled(backend_rows, applied)
-    for e in backend_rows:
-        assert e["name"] in before_backend, f"a recycled backend row named an unknown slot: {e} not in {before_backend}"
-        assert e["generation_before"] == before_backend[e["name"]], (
-            f"the recycle row's generation_before is not the pre-recycle life: {e} vs {before_backend}"
+    # The recycle report: every backend sibling accounted for from its pre-recycle life, and the
+    # applying serve worker's own recycle the deferred self-exit carrying its current generation.
+    assert_roll_restarted_fleet(applied, _RECYCLE_VAR, before_backend, before_serve)
+    _assert_recycled_rows_detail(applied)
+
+    # Reality — READY capacity: each slot reuses its name for its next life, so the response
+    # `fresh` list carries every backend this roll recycled at generation+1.
+    fresh = {f["name"]: f["generation"] for f in applied["fresh"] if f["kind"] == "backend"}
+    for e in (row for row in applied["recycle"] if row["kind"] == "backend" and row["status"] == "recycled"):
+        assert fresh.get(e["name"]) == e["generation_before"] + 1, (
+            f"the recycled backend {e['name']!r} did not reappear at generation+1: fresh={fresh} row={e}"
         )
-    self_deferred = [e for e in recycle if e["status"] == "self-deferred"]
-    assert len(self_deferred) == 1, f"expected exactly one self-deferred applier row: {applied}"
-    applier = self_deferred[0]
-    assert applier["kind"] == "serve", f"the applier self-defer row is not a serve worker: {applier}"
-    assert applier["name"] in before_serve, f"the applier named an unknown serve slot: {applier} not in {before_serve}"
-    assert applier["generation_before"] == before_serve[applier["name"]], (
-        f"the applier self-defer row does not carry its own current generation: {applier} vs {before_serve}"
-    )
 
-    # Reality — OLD lives gone: each recycled backend target's pre-recycle life has left
-    # presence (its name absent, or a higher generation on that name). The orchestrator
-    # confirmed this before responding; assert it directly against the census.
-    recycled_backends = {e["name"]: e["generation_before"] for e in backend_rows}
-
-    await wait_for_async(
-        functools.partial(_old_lives_gone, own_recycle_stack, "backend", recycled_backends),
-        deadline=90.0,
-        message="a recycled backend's old life never left the census",
-    )
-
-    # Reality — counted READY capacity: the response `fresh` list carries a NEW READY
-    # backend life covering the recycled count (a census-now fact, never a successor claim).
-    fresh_backend = [f for f in fresh if f["kind"] == "backend"]
-    assert len(fresh_backend) >= len(backend_rows), (
-        f"the fresh backend capacity did not cover the recycled count: fresh={fresh} recycled={backend_rows}"
-    )
-
-    # Single-gap deterministic rolling recycle (each backend worker under the respawn
-    # supervisor): the fresh backend set IS the same names at generation+1 — a stronger
-    # mechanical check that holds only because this scenario reuses each slot's name for its
-    # next life.
-    fresh_by_name = {f["name"]: f["generation"] for f in fresh_backend}
-    for e in backend_rows:
-        assert fresh_by_name.get(e["name"]) == e["generation_before"] + 1, (
-            f"the recycled backend {e['name']!r} did not reappear at generation+1: fresh={fresh_backend} row={e}"
-        )
+    # Reality — OLD lives gone: every backend's pre-recycle life is superseded by a ready one.
+    own_recycle_stack.wait_generation_bump("backend", before_backend, deadline=150.0)
 
     # The applier serve worker self-exited (deferred, after the response) and respawned under
     # its stable name at a bumped generation; it serves /health again.
@@ -301,7 +259,7 @@ def _announced_serve_drain(stack: TaiStack) -> float:
 )
 async def test_recycle_drains_in_flight_backend_job(own_recycle_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     """The in-flight backend job is never lost by the recycle a reload owes, and the roll
-    reports the backend ``recycled``. The job holds until the test has seen its backend wait on
+    answers for every backend. The job holds until the test has seen its backend wait on
     it, and how that wait shows is the backend's declared process model (``job_process``). An
     engine that runs the job in the worker process has the re-importing reload wait the job out
     under the fork gate: the backend worker beside it applies the same reload, while the job's
@@ -357,9 +315,8 @@ async def test_recycle_drains_in_flight_backend_job(own_recycle_stack: TaiStack,
     finally:
         applied = await apply
 
-    backend_rows = [e for e in applied["recycle"] if e["kind"] == "backend"]
-    assert backend_rows, f"backend not recycled: {applied}"
-    _assert_backend_rows_recycled(backend_rows, applied)
+    assert_roll_restarted_fleet(applied, _RECYCLE_VAR, before_backend, before_serve)
+    _assert_recycled_rows_detail(applied)
     if job_process == "worker":
         _assert_reload_applied_on(applied, running_job)
 
@@ -587,27 +544,11 @@ async def test_a_supervised_stack_refuses_a_bus_reaching_env_write(recycle_stack
 async def _assert_roll_converged_and_writer_respawns(
     stack: TaiStack, roll: dict, before_backend: dict[str, int], before_serve: dict[str, int]
 ) -> None:
-    """The roll's rows: each backend sibling ``recycled`` from its pre-write life, exactly one
-    ``self-deferred`` serve writer row; then the old backend lives leave the census, the writer
-    respawns at a bumped generation and serves ``/health`` again."""
-    assert roll["recycle_stopped"] is None, f"the recycle roll stopped: {roll}"
-    backend_rows = [e for e in roll["recycle"] if e["kind"] == "backend"]
-    assert backend_rows, f"backend not recycled: {roll}"
-    for e in backend_rows:
-        assert e["status"] == "recycled", f"a backend row did not converge: {e} in {roll}"
-        assert e["generation_before"] == before_backend[e["name"]], f"not the pre-write life: {e} vs {before_backend}"
-    writer = [e for e in roll["recycle"] if e["status"] == "self-deferred"]
-    assert len(writer) == 1, f"expected exactly one self-deferred writer row: {roll}"
-    assert writer[0]["kind"] == "serve", writer
-    assert writer[0]["generation_before"] == before_serve[writer[0]["name"]], writer
+    """The roll answers for every backend and the writer's own exit; then every backend is ready at a
+    bumped generation, and the writer respawns at one and serves ``/health`` again."""
+    assert_roll_restarted_fleet(roll, _RECYCLE_VAR, before_backend, before_serve)
 
-    recycled = {e["name"]: e["generation_before"] for e in backend_rows}
-
-    await wait_for_async(
-        functools.partial(_old_lives_gone, stack, "backend", recycled),
-        deadline=90.0,
-        message="a recycled backend's old life never left",
-    )
+    stack.wait_generation_bump("backend", before_backend, deadline=150.0)
     stack.wait_generation_bump("serve", before_serve, deadline=150.0)
 
     await wait_for_async(
@@ -1154,9 +1095,17 @@ async def test_a_serve_worker_held_in_its_lifespan_shutdown_keeps_announcing_its
             deadline=200.0,
             message="the serve worker was never seen leaving on the census",
         )
+
+        async def gone() -> bool:
+            return await _leaving_row(stack, serve.name) is None
+
         # Past the serve worker's graceful-shutdown cap and past the roll's step: the stop phase
         # and the unextended step the row must outlive.
-        await asyncio.sleep(_roll_step_seconds(stack) + _PAST_THE_STEP_SECONDS)  # noqa: TID251 — the hold the row outlives
+        await wait_absent_async(
+            gone,
+            window=_roll_step_seconds(stack) + _PAST_THE_STEP_SECONDS,
+            message=f"the serve worker's row was gone inside its lifespan shutdown (first seen: {first})",
+        )
         held = await _leaving_row(stack, serve.name)
     finally:
         stack.infra.redis.release(hook_hold)

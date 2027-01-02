@@ -18,10 +18,10 @@ from tai42_e2e.seeding import write_principal_disabled
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_log import event, event_names, events
 from tai42_e2e.session_setup import ACCOUNT_PASSWORD, close, opened, person, template
-from tai42_e2e.session_store import hold_released, stored_state
+from tai42_e2e.session_store import start_the_first_turn, stored_state
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.undeclared_door_names import UNDECLARED_DOOR, UNDECLARED_DOOR_INPUT_PATH
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
@@ -53,9 +53,7 @@ async def test_an_account_bound_input_whose_owner_cannot_be_bound_fails_its_turn
     account = root.with_token(token)
     script = {"call_tool": "e2e_sleep", "call_arguments": {"seconds": 6}}
     session_id = await opened(account, await template(account, uniq, tools=["e2e_sleep"], kind_settings=script))
-    await hold_released(sessions_stack, session_id)
-    first = await account.post(f"/api/sessions/{session_id}/input", json={"text": "one"})
-    assert first["turn"] == 1
+    await start_the_first_turn(sessions_stack, account, session_id, "one")
     await event(account, session_id, "bridge.call")
     queued = await account.post(f"/api/sessions/{session_id}/input", json={"text": "two"})
     assert queued["turn"] is None

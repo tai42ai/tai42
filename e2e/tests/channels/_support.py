@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
 from typing import cast
 
 import httpx
@@ -32,18 +33,18 @@ from tai42_e2e.channel_doors import telegram_inbound_path
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
+from tai42_e2e_waiting import wait_for_async
 
 # ---- MCP + interactions observation helpers -----------------------------
 
 
-async def await_true(fn: object, *, deadline: float, message: str):
+async def await_true[T](fn: Callable[[], T | None], *, deadline: float, message: str) -> T:
     """Poll a plain synchronous predicate to a deadline, returning its first
     truthy value (a bridge over ``wait_for_async``, which awaits its predicate)."""
 
-    async def probe():
-        return fn()  # type: ignore[operator]
+    async def probe() -> T | None:
+        return fn()
 
     return await wait_for_async(probe, deadline=deadline, message=message)
 
@@ -129,7 +130,7 @@ class ChannelCase:
             return public.rstrip("/")
         return f"http://{self.stack.host}:{self.stack.port_b}"
 
-    def assert_inbound_forwarded(self, response: object) -> None:
+    def assert_inbound_forwarded(self, response: httpx.Response) -> None:
         """Assert the medium's inbound door acked the forwarded answer (each
         medium picks its own success status/shape)."""
         raise NotImplementedError
@@ -185,9 +186,9 @@ class TelegramCase(ChannelCase):
     def outbound_recipient(self, record: dict) -> str:
         return record["chat_id"]
 
-    def assert_inbound_forwarded(self, response: object) -> None:
-        assert response.status_code == 200  # type: ignore[attr-defined]
-        assert response.json()["data"]["status"] == "forwarded"  # type: ignore[attr-defined]
+    def assert_inbound_forwarded(self, response: httpx.Response) -> None:
+        assert response.status_code == 200
+        assert response.json()["data"]["status"] == "forwarded"
 
     def assert_tier2_shape(self, record: dict) -> None:
         assert record["reply_markup"] == {"force_reply": True, "input_field_placeholder": "Reply to answer"}
@@ -227,9 +228,9 @@ class SlackCase(ChannelCase):
     def outbound_recipient(self, record: dict) -> str:
         return record["channel"]
 
-    def assert_inbound_forwarded(self, response: object) -> None:
-        assert response.status_code == 200  # type: ignore[attr-defined]
-        assert response.json()["status"] == "forwarded"  # type: ignore[attr-defined]
+    def assert_inbound_forwarded(self, response: httpx.Response) -> None:
+        assert response.status_code == 200
+        assert response.json()["status"] == "forwarded"
 
     def assert_tier2_shape(self, record: dict) -> None:
         assert "Reply in this thread" in record["text"]
@@ -275,9 +276,9 @@ class TwilioCase(ChannelCase):
     def outbound_recipient(self, record: dict) -> str:
         return record["to"]
 
-    def assert_inbound_forwarded(self, response: object) -> None:
+    def assert_inbound_forwarded(self, response: httpx.Response) -> None:
         # Twilio's webhook contract wants a 2xx with no body; the door acks 204.
-        assert response.status_code == 204  # type: ignore[attr-defined]
+        assert response.status_code == 204
 
     def assert_tier2_shape(self, record: dict) -> None:
         # SMS has no reply-markup affordance — the number pair IS the correlation

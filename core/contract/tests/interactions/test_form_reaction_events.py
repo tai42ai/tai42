@@ -14,6 +14,8 @@ from tai42_contract.interactions import (
     SubmittedEvent,
 )
 
+from .._refusals import assert_frozen
+
 _ADAPTER: TypeAdapter[FormReactionEvent] = TypeAdapter(FormReactionEvent)
 
 
@@ -53,8 +55,7 @@ def test_the_kinds_are_the_form_reaction_triggers() -> None:
 
 def test_an_event_is_frozen() -> None:
     event = FieldChangedEvent(field="mode")
-    with pytest.raises(ValidationError):
-        event.field = "other"  # type: ignore[misc]
+    assert_frozen(event)
 
 
 def test_the_published_body_is_a_discriminated_one_of() -> None:

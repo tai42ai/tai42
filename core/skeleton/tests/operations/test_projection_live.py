@@ -37,8 +37,9 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.route_registry.scan import load_all_routes
+from tai42_skeleton.app.sub_mcp_lifespan import app_whose_lifespan_runs
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_operations
+from tai42_skeleton.operations.projection import is_tier2, project_operations
 from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
@@ -46,6 +47,7 @@ from .._fakes.conversation_operations import check_route_keys_by, serve_operatio
 from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._http_responses import response_data
 from .._operation_faces import faced_operation
+from ._hardcode_blocked import hardcode_blocked
 
 pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
@@ -182,8 +184,8 @@ def test_projected_surface_is_the_expected_op_count():
             reg = operation_registry
             ops = reg.all()
             total = len(ops)
-            tier1 = sorted(op.name for op in ops if is_tier1(op))
-            tier2 = sorted(op.name for op in ops if is_tier2(op) and not is_tier1(op))
+            tier1 = sorted(op.name for op in ops if hardcode_blocked(op, reg))
+            tier2 = sorted(op.name for op in ops if is_tier2(op) and not hardcode_blocked(op, reg))
 
             # The registered surface decomposes by projection tier (each asserted below):
             # 351 total = 4 tier-1 (hardcode-blocked from projection) + 54 tier-2
@@ -309,7 +311,10 @@ def test_stored_entry_reads_project_as_reads_and_get_template_returns_its_schema
 
     read_op = faced_operation(operation_registry, "read_resource")
     stat_op = faced_operation(operation_registry, "stat_resource")
-    assert (is_tier1(read_op), is_tier2(read_op)) == (is_tier1(stat_op), is_tier2(stat_op)) == (False, False)
+    assert [(hardcode_blocked(op, operation_registry), is_tier2(op)) for op in (read_op, stat_op)] == [
+        (False, False),
+        (False, False),
+    ]
     store = InMemoryBytesStorage()
     store.put("greet.txt", b"Hello {{ name }}", "text/plain")
 
@@ -490,8 +495,8 @@ def test_get_me_is_caller_context_tier1_never_projectable(caplog):
             reg = operation_registry
             get_me_op = faced_operation(reg, "get_me")
             # Classified tier-1 (never projectable), NOT tier-2 (includable).
-            assert is_tier1(get_me_op)
-            assert not (is_tier2(get_me_op) and not is_tier1(get_me_op))
+            assert hardcode_blocked(get_me_op, reg)
+            assert not (is_tier2(get_me_op) and not hardcode_blocked(get_me_op, reg))
 
             # Absent from the default live surface AND from the raw projected set.
             live = await app.tools.get_tools()
@@ -572,7 +577,7 @@ def test_the_route_list_tool_answers_the_routes_the_route_answers(monkeypatch):
 
     async def run():
         async with app.app_context(_manifest(include=["list_routes"])):
-            serving = getattr(app.http_app(), "mcp_lifespan_app")  # noqa: B009
+            serving = app_whose_lifespan_runs(app.http_app())
             current_epoch().record_serving_surface(serving)
             listed = await app.tools.run_tool("list_routes", {})
             served = await api_keys_router.list_routes(Request({"type": "http", "method": "GET", "headers": []}))

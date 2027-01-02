@@ -148,7 +148,7 @@ class RowApply:
     retry_in: float | None = None
 
 
-class OutboxPending(Exception):  # noqa: N818 - a control signal between the store and the service, not an error
+class OutboxPending(Exception):  # noqa: N818 - the service answers it by draining and calling again; no failure
     """A record read or write met a subject with an unapplied pending save.
 
     Raised by the store on a pooled read; the service drains ``keys`` and runs the call again.

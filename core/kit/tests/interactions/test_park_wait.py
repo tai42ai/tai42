@@ -38,6 +38,7 @@ from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_kit.interactions import park_drivers
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure, ParkKillOwnerMissingError
 from tai42_kit.interactions.park_index import (
+    Barrier,
     BarrierFieldsUnreadError,
     DriveInProgressError,
     MemberAnsweredError,
@@ -112,6 +113,20 @@ async def end_of(driver: NeutralDriver, thread_id: str, value: Any = "done", *, 
         barrier = await driver.index.read_barrier(thread_id, step or thread_id)
         assert barrier is not None
         return await driver.index.finalize(lease, member_ids=list(barrier.expected), resolution="terminal", value=value)
+
+
+async def _resolution(driver: NeutralDriver, thread: str, step: str) -> ResolutionRecord:
+    """The record of a step that is resolved."""
+    record = await driver.index.read_resolution(thread, step)
+    assert record is not None
+    return record
+
+
+async def _barrier(driver: NeutralDriver, thread: str, step: str) -> Barrier:
+    """The barrier of a step that is parked."""
+    barrier = await driver.index.read_barrier(thread, step)
+    assert barrier is not None
+    return barrier
 
 
 def _failure(*, abandoned: bool = False) -> ParkGiveUpFailure:
@@ -405,7 +420,7 @@ async def test_a_waiters_wait_is_reported_once(platform: Platform, one: NeutralD
     assert [key for key, _payload in platform.fired] == [K1]
     assert platform.delivered == []
     assert platform.reported_waits == [(ResumeBuffered(remaining_ids=["asked"]), K1)]
-    assert (await one.index.read_resolution("s", "s")).served == {K1}  # type: ignore[union-attr]
+    assert (await _resolution(one, "s", "s")).served == {K1}
 
 
 async def test_of_two_waiters_one_nested_in_the_other_the_outermosts_wait_alone_is_reported(
@@ -459,7 +474,7 @@ async def test_a_receiver_its_end_never_reached_is_fired_by_what_its_key_says(
 
     told = [K1, K1] if key_now == "detached" else [K1, K1, K2]
     assert [key for key, _payload in platform.fired] == told
-    assert (await one.index.read_resolution("s", "s")).served == {K1, K2}  # type: ignore[union-attr]
+    assert (await _resolution(one, "s", "s")).served == {K1, K2}
 
 
 async def test_a_receiver_that_is_no_waiter_reads_the_end_of_the_call_it_answered(
@@ -477,7 +492,7 @@ async def test_a_receiver_that_is_no_waiter_reads_the_end_of_the_call_it_answere
 
     assert [key for key, _payload in platform.fired] == [K1, K2]
     assert [end["run"] for end, _door in platform.delivered] == ["w", "v"]
-    assert (await one.index.read_resolution("s", "s")).returned == (ResumeHandedOff(),)  # type: ignore[union-attr]
+    assert (await _resolution(one, "s", "s")).returned == (ResumeHandedOff(),)
 
 
 async def test_a_waiter_that_drives_now_turns_the_fire_away_and_the_next_delivery_lands(
@@ -589,8 +604,8 @@ async def test_a_waiter_takes_the_deadline_of_the_step_it_waits_for_as_it_parks(
     await one.park("v", [K2], deadline=_SOON, other_steps=(bounded,))
     gone = StepFields("gone", "gone", {}, must_stand=False, deadline_for=K3)
     await one.park("u", [K3], deadline=_SOON, other_steps=(gone,))
-    assert (await one.index.read_barrier("v", "v")).deadlines == {K2: _SOON + timedelta(days=1)}  # type: ignore[union-attr]
-    assert (await one.index.read_barrier("u", "u")).deadlines == {K3: _SOON}  # type: ignore[union-attr]
+    assert (await _barrier(one, "v", "v")).deadlines == {K2: _SOON + timedelta(days=1)}
+    assert (await _barrier(one, "u", "u")).deadlines == {K3: _SOON}
 
 
 async def test_a_re_park_keeps_the_steps_waiters_and_its_record_lists_none(
@@ -631,8 +646,8 @@ async def test_a_later_deadline_grows_each_waiter_and_theirs_and_an_earlier_one_
 
     await grow_waiters(one.index, "s", "s", _LATER)
 
-    assert (await two.index.read_barrier("w", "w")).deadlines == {K1: _LATER}  # type: ignore[union-attr]
-    assert (await one.index.read_barrier("ww", "ww")).deadlines == {K2: _LATER}  # type: ignore[union-attr]
+    assert (await _barrier(two, "w", "w")).deadlines == {K1: _LATER}
+    assert (await _barrier(one, "ww", "ww")).deadlines == {K2: _LATER}
     assert await fake_redis.ttl(two.index.entry_key(K1)) > before
     until = _LATER + timedelta(seconds=500)
     assert (two.kept, one.kept) == ([("w", until)], [("ww", until)])
@@ -640,7 +655,7 @@ async def test_a_later_deadline_grows_each_waiter_and_theirs_and_an_earlier_one_
 
     await grow_waiters(one.index, "s", "s", _SOON)
     assert (two.kept, one.kept) == ([("w", until)], [("ww", until)])
-    assert (await two.index.read_barrier("w", "w")).deadlines == {K1: _LATER}  # type: ignore[union-attr]
+    assert (await _barrier(two, "w", "w")).deadlines == {K1: _LATER}
 
 
 async def test_a_waiters_growth_stops_at_its_drivers_bound(one: NeutralDriver, two: NeutralDriver) -> None:
@@ -650,7 +665,7 @@ async def test_a_waiters_growth_stops_at_its_drivers_bound(one: NeutralDriver, t
 
     await grow_waiters(one.index, "s", "s", _LATER)
 
-    assert (await two.index.read_barrier("w", "w")).deadlines == {K1: two.bound}  # type: ignore[union-attr]
+    assert (await _barrier(two, "w", "w")).deadlines == {K1: two.bound}
 
 
 async def test_the_replay_of_a_re_park_makes_up_a_growth_that_was_lost(one: NeutralDriver, two: NeutralDriver) -> None:
@@ -664,7 +679,7 @@ async def test_the_replay_of_a_re_park_makes_up_a_growth_that_was_lost(one: Neut
     waits = await one.answer("q", "the answer again")
 
     assert waits == SuspendedInteraction(interaction_id="q2", expiry_at=_LATER, interaction_ids=["q2"])
-    assert (await two.index.read_barrier("w", "w")).deadlines == {K1: _LATER}  # type: ignore[union-attr]
+    assert (await _barrier(two, "w", "w")).deadlines == {K1: _LATER}
     assert two.kept == [("w", _LATER + timedelta(seconds=500))]
 
 
@@ -927,7 +942,7 @@ async def test_a_field_written_as_a_step_is_ended_from_outside_refuses_the_end(
             await kill("q", "taken down", continuation_tool="one_resume", run_delivery_id="run-door")
 
     await kill("q", "taken down", continuation_tool="one_resume", run_delivery_id="run-door")
-    assert (await one.index.read_resolution("s", "s")).resolution == "aborted"  # type: ignore[union-attr]
+    assert (await _resolution(one, "s", "s")).resolution == "aborted"
 
 
 async def test_a_kill_of_a_resolved_step_kills_the_waiters_its_end_did_not_reach_and_drops_it(

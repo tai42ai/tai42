@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import Acknowledged, EngineState, ResolvedInput, SessionRuntime
+from tai42_contract.agent_kinds import Acknowledged, EngineState, ResolvedInput, RewindResult, SessionRuntime
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.sandbox.models import PreparedEnvironment
@@ -104,7 +104,7 @@ async def test_an_environment_the_kind_cannot_give_fails_the_open_under_its_code
     def no_environment(template: AgentTemplate) -> PreparedEnvironment:
         raise ValueError("bad kind_settings")
 
-    world.kind.environment = no_environment  # type: ignore[method-assign]
+    world.kind.environment = no_environment
     view = await open_session(agent=world.agent)
     (failed,) = await world.until_event(view["id"], "session.failed")
     assert failed.data == {"code": "open_failed", "message": "bad kind_settings"}
@@ -227,11 +227,11 @@ async def test_a_rewind_the_kind_refuses_brings_the_engine_down_before_the_hold_
     await world.until_event(session_id, "turn.ended")
     await world.released(session_id)
 
-    async def refusing(rt: SessionRuntime, turn: int) -> None:
+    async def refusing(rt: SessionRuntime, turn: int) -> RewindResult:
         world.kind.calls.append(f"rewind {turn}")
         raise RuntimeError("no checkpoint")
 
-    world.kind.rewind = refusing  # type: ignore[assignment]
+    world.kind.rewind = refusing
     world.kind.calls.clear()
     await rewind_session(session_id, turn=1)
     (refused,) = await world.until_event(session_id, "error")
@@ -508,7 +508,7 @@ async def test_a_turn_taken_over_converts_none(converting: Converting) -> None:
     world.kind.hold_turn.set()
     await hold_ended(task)
 
-    world.kind.attach = mid_turn  # type: ignore[method-assign]
+    world.kind.attach = mid_turn
     await taken_by_the_next_holder(session_id)
     await world.until_event(session_id, "turn.ended")
 

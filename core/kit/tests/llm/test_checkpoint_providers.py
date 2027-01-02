@@ -81,7 +81,7 @@ def test_each_built_in_store_states_its_three_facts():
 def test_the_provider_view_is_read_only_and_sorted_by_name():
     providers = checkpoint_providers()
     with pytest.raises(TypeError):
-        providers["other"] = providers["memory"]  # type: ignore[index]
+        providers["other"] = providers["memory"]  # pyright: ignore[reportIndexIssue] - a registry written through its view is the fault refused
     assert list(providers) == sorted(providers)
 
 
@@ -247,7 +247,7 @@ def test_a_store_missing_a_hook_is_refused_naming_it(restored_checkpoint_provide
 
 def test_only_a_provider_class_registers(restored_checkpoint_providers):
     with pytest.raises(TypeError, match="CheckpointProvider subclass"):
-        register_checkpoint_provider(object)  # type: ignore[arg-type]
+        register_checkpoint_provider(object)  # pyright: ignore[reportArgumentType] - a class that is no provider is given to be refused
 
 
 # --------------------------------------------------------------------------- #

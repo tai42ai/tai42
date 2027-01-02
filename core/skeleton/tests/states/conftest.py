@@ -46,6 +46,7 @@ from psycopg.errors import InFailedSqlTransaction, UniqueViolation
 from psycopg.types.json import Json, Jsonb
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import RetryLevel
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import park_until
 
@@ -142,11 +143,11 @@ class _FakeCursor:
     async def __aexit__(self, *exc: object) -> bool:
         return False
 
-    async def execute(self, sql: str, params: Any = ()) -> None:
+    async def execute(self, query: Query, params: Any = ()) -> None:
         if self.connection.aborted:
             raise InFailedSqlTransaction("current transaction is aborted, commands ignored until end of transaction")
         try:
-            await self._dispatch(sql, params)
+            await self._dispatch(statement_text(query), params)
         except Exception:
             if self.connection.in_transaction:
                 self.connection.aborted = True
@@ -231,7 +232,6 @@ class FakeStatesPg:
         self.lock_timeouts: list[str] = []
         self.advisory_locks: list[str] = []
         self.shared_advisory_locks: list[str] = []
-        self.attachment_joins = 0
         self.transactions = 0
         self.library_evictions = 0
         self._clock = 0
@@ -544,7 +544,6 @@ def _lock_apply_declaration(cur, pg, norm, params):
 )
 def _apply_attach_rows(cur, pg, norm, params):
     (state,) = params
-    pg.attachment_joins += 1
     rows = []
     for (s, template), attach in pg.attachments.items():
         if s != state:
@@ -969,8 +968,8 @@ _RECORD_VIEW = (
     "AND f.canonical_kind = c.kind AND f.canonical_key = c.key), '[]'::json) AS folded_from"
 )
 _RECORD_VIEW_PENDING = (
-    ", EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %(keys)s::text[] "  # noqa: S608 a fake-store match pattern, never executed
-    f"AND {unapplied_for('%(turn)s::text')}) AS outbox_pending"
+    ", EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %(keys)s::text[] "
+    f"AND {statement_text(unapplied_for('%(turn)s::text'))}) AS outbox_pending"
 )
 _RECORD_VIEW_FROM = (
     " FROM canonical c LEFT JOIN state_records r "
@@ -1281,7 +1280,7 @@ _LEDGER_KEY = (
 )
 
 
-@_on(rf"SELECT 1 AS present FROM state_applied_ops WHERE {_LEDGER_KEY}$")  # noqa: S608 a fake-store match pattern, never executed
+@_on(rf"SELECT 1 AS present FROM state_applied_ops WHERE {_LEDGER_KEY}$")
 def _select_applied_op(cur, pg, norm, params):
     cur._one = {"present": 1} if tuple(params) in pg.applied_ops else None
 
@@ -1298,7 +1297,7 @@ def _insert_applied_op(cur, pg, norm, params):
         cur.rowcount = 1
 
 
-@_on(rf"DELETE FROM state_applied_ops WHERE {_LEDGER_KEY}$")  # noqa: S608 a fake-store match pattern, never executed
+@_on(rf"DELETE FROM state_applied_ops WHERE {_LEDGER_KEY}$")
 def _delete_applied_op(cur, pg, norm, params):
     cur.rowcount = int(pg.applied_ops.pop(tuple(params), None) is not None)
 
@@ -1585,11 +1584,11 @@ def _writes_page(cur, pg, norm, params):
 
 # -- retention sweep ---------------------------------------------------------
 @_on(
-    r"DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "  # noqa: S608 a fake-store match pattern, never executed
+    r"DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "
     r"AND COALESCE\(d.retention_days, %\(default\)s\) IS NOT NULL "
     r"AND now\(\) - r.updated_at > make_interval\(days => COALESCE\(d.retention_days, %\(default\)s\)\) "
     r"AND NOT EXISTS \(SELECT 1 FROM state_outbox CROSS JOIN LATERAL unnest\(record_keys\) AS written "
-    rf"WHERE {re.escape(UNAPPLIED)} "
+    rf"WHERE {re.escape(statement_text(UNAPPLIED))} "
     r"AND written::jsonb = jsonb_build_array\(r.state, r.target_kind, r.target_name, r.subject_kind, r.subject_key\)\) "
     r"RETURNING r.state$"
 )
@@ -1648,8 +1647,8 @@ def _overlaps(row_keys: list[str], keys: list[str]) -> bool:
 
 
 @_exact(
-    "SELECT a.canonical_kind, a.canonical_key, EXISTS (SELECT 1 FROM state_outbox "  # noqa: S608 a fake-store match pattern, never executed
-    f"WHERE record_keys && %(keys)s::text[] AND {unapplied_for('%(turn)s::text')}) AS outbox_pending "
+    "SELECT a.canonical_kind, a.canonical_key, EXISTS (SELECT 1 FROM state_outbox "
+    f"WHERE record_keys && %(keys)s::text[] AND {statement_text(unapplied_for('%(turn)s::text'))}) AS outbox_pending "
     "FROM (SELECT 1) AS one LEFT JOIN state_subject_aliases a "
     "ON a.state = %(state)s AND a.target_kind = %(tk)s AND a.target_name = %(tn)s "
     "AND a.alias_kind = %(kind)s AND a.alias_key = %(key)s"
@@ -1764,8 +1763,8 @@ def _insert_outbox_awaiting(cur, pg, norm, params):
 
 
 @_on(
-    r"^SELECT id, status, .* FROM state_outbox WHERE turn_id = %s AND "  # noqa: S608 a fake-store match pattern, never executed
-    + re.escape(HELD)
+    r"^SELECT id, status, .* FROM state_outbox WHERE turn_id = %s AND "
+    + re.escape(statement_text(HELD))
     + r" ORDER BY id FOR UPDATE$"
 )
 def _outbox_lock_held(cur, pg, norm, params):
@@ -1804,7 +1803,7 @@ def _outbox_mark_released_calls(cur, pg, norm, params):
     )
 
 
-@_exact(f"DELETE FROM state_outbox WHERE turn_id = %s AND {HELD}")  # noqa: S608 a fake-store match pattern, never executed
+@_exact(f"DELETE FROM state_outbox WHERE turn_id = %s AND {statement_text(HELD)}")
 def _outbox_finish_unmade(cur, pg, norm, params):
     (turn_id,) = params
     gone = [i for i, o in pg.outbox.items() if o["turn_id"] == turn_id and _held(o)]
@@ -1823,9 +1822,9 @@ def _outbox_park(cur, pg, norm, params):
 
 
 @_exact(
-    "UPDATE state_outbox SET turn_id = %s, status = 'parked', "  # noqa: S608 a fake-store match pattern, never executed
+    "UPDATE state_outbox SET turn_id = %s, status = 'parked', "
     "subject_keys = ARRAY(SELECT DISTINCT k FROM unnest(subject_keys || %s::text[]) AS k) "
-    f"WHERE turn_id = %s AND {HELD}"
+    f"WHERE turn_id = %s AND {statement_text(HELD)}"
 )
 def _outbox_rekey(cur, pg, norm, params):
     to_turn, subject_keys, from_turn = params
@@ -1897,8 +1896,8 @@ def _shared_advisory_lock(cur, pg, norm, params):
 
 
 @_exact(
-    "SELECT id, status FROM state_outbox WHERE id < %s AND record_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
-    f"AND {unapplied_for('(SELECT turn_id FROM state_outbox WHERE id = %s)')} ORDER BY id LIMIT 1"
+    "SELECT id, status FROM state_outbox WHERE id < %s AND record_keys && %s::text[] "
+    f"AND {statement_text(unapplied_for('(SELECT turn_id FROM state_outbox WHERE id = %s)'))} ORDER BY id LIMIT 1"
 )
 def _outbox_older_unapplied(cur, pg, norm, params):
     row_id, keys, _row_id = params
@@ -1945,8 +1944,8 @@ def _outbox_delete(cur, pg, norm, params):
 
 
 @_on(
-    r"^UPDATE state_outbox SET attempts = attempts \+ %\(inc\)s, last_error = %\(error\)s, "  # noqa: S608 a fake-store match pattern, never executed
-    rf".* WHERE id = %\(id\)s AND (status = 'pending' AND {re.escape(DUE)}"
+    r"^UPDATE state_outbox SET attempts = attempts \+ %\(inc\)s, last_error = %\(error\)s, "
+    rf".* WHERE id = %\(id\)s AND (status = 'pending' AND {re.escape(statement_text(DUE))}"
     r"|status = 'running' AND claimed_by = %\(claim\)s) "
     r"RETURNING status, attempts, extract\(epoch FROM next_attempt_at - clock_timestamp\(\)\)::float8 AS retry_in$"
 )
@@ -1975,8 +1974,8 @@ def _outbox_record_failure(cur, pg, norm, params):
 
 
 @_exact(
-    "SELECT EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
-    f"AND {unapplied_for('%s::text')}) AS pending"
+    "SELECT EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %s::text[] "
+    f"AND {statement_text(unapplied_for('%s::text'))}) AS pending"
 )
 def _outbox_check_records(cur, pg, norm, params):
     keys, turn = params
@@ -1987,15 +1986,18 @@ def _outbox_check_records(cur, pg, norm, params):
     }
 
 
-@_exact(f"SELECT EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %s::text[] AND {UNAPPLIED}) AS pending")  # noqa: S608 a fake-store match pattern, never executed
+@_exact(
+    "SELECT EXISTS (SELECT 1 FROM state_outbox "
+    f"WHERE record_keys && %s::text[] AND {statement_text(UNAPPLIED)}) AS pending"
+)
 def _outbox_fold_recheck(cur, pg, norm, params):
     (keys,) = params
     cur._one = {"pending": any(_unapplied(o) and _overlaps(o["record_keys"], keys) for o in pg.outbox.values())}
 
 
 @_exact(
-    "SELECT id, status FROM state_outbox WHERE record_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
-    f"AND {unapplied_for('%s::text')} ORDER BY id"
+    "SELECT id, status FROM state_outbox "
+    f"WHERE record_keys && %s::text[] AND {statement_text(unapplied_for('%s::text'))} ORDER BY id"
 )
 def _outbox_unapplied_on_records(cur, pg, norm, params):
     keys, turn = params
@@ -2007,11 +2009,11 @@ def _outbox_unapplied_on_records(cur, pg, norm, params):
 
 
 @_exact(
-    "SELECT id, status, record_keys, subject_keys, targets, states, run_id, trace_id, parent_span_id, records, "  # noqa: S608 a fake-store match pattern, never executed
+    "SELECT id, status, record_keys, subject_keys, targets, states, run_id, trace_id, parent_span_id, records, "
     "subjects, calls, calls_done, attempts, next_attempt_at, claimed_by, lease_until, last_error, failed_phase, "
     "created_at, applicable_at, records_applied_at, failed_at, turn_id, landed_status FROM state_outbox "
     "WHERE states @> ARRAY[%s]::text[] "
-    f"AND {unapplied_for('%s::text')} ORDER BY id"
+    f"AND {statement_text(unapplied_for('%s::text'))} ORDER BY id"
 )
 def _outbox_unapplied_on_state(cur, pg, norm, params):
     state, turn = params
@@ -2022,7 +2024,10 @@ def _outbox_unapplied_on_state(cur, pg, norm, params):
     ]
 
 
-@_exact(f"SELECT id, subjects FROM state_outbox WHERE states @> ARRAY[%s]::text[] AND {UNAPPLIED} ORDER BY id")  # noqa: S608 a fake-store match pattern, never executed
+@_exact(
+    "SELECT id, subjects FROM state_outbox "
+    f"WHERE states @> ARRAY[%s]::text[] AND {statement_text(UNAPPLIED)} ORDER BY id"
+)
 def _held_saves_on_state(cur, pg, norm, params):
     (state,) = params
     cur._all = [
@@ -2033,8 +2038,8 @@ def _held_saves_on_state(cur, pg, norm, params):
 
 
 @_exact(
-    "SELECT id, status, subject_keys FROM state_outbox WHERE subject_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
-    f"AND {outstanding_for('%s::text')} ORDER BY id"
+    "SELECT id, status, subject_keys FROM state_outbox WHERE subject_keys && %s::text[] "
+    f"AND {statement_text(outstanding_for('%s::text'))} ORDER BY id"
 )
 def _outbox_outstanding_on_subjects(cur, pg, norm, params):
     keys, turn = params
@@ -2046,8 +2051,8 @@ def _outbox_outstanding_on_subjects(cur, pg, norm, params):
 
 
 @_exact(
-    "SELECT id, status, subject_keys FROM state_outbox WHERE subject_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
-    f"AND ({outstanding_for('%s::text')} OR {status_in('parked')}) ORDER BY id"
+    "SELECT id, status, subject_keys FROM state_outbox WHERE subject_keys && %s::text[] "
+    f"AND ({statement_text(outstanding_for('%s::text'))} OR {statement_text(status_in('parked'))}) ORDER BY id"
 )
 def _outbox_outstanding_or_parked_on_subjects(cur, pg, norm, params):
     keys, turn = params
@@ -2060,8 +2065,8 @@ def _outbox_outstanding_or_parked_on_subjects(cur, pg, norm, params):
 
 
 @_exact(
-    "SELECT id, status, subject_keys, targets FROM state_outbox WHERE targets && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
-    f"AND ({outstanding_for('%s::text')} OR {status_in('parked')}) ORDER BY id"
+    "SELECT id, status, subject_keys, targets FROM state_outbox WHERE targets && %s::text[] "
+    f"AND ({statement_text(outstanding_for('%s::text'))} OR {statement_text(status_in('parked'))}) ORDER BY id"
 )
 def _outbox_outstanding_on_targets(cur, pg, norm, params):
     targets, turn = params
@@ -2091,8 +2096,8 @@ def _outbox_calls_waiting_on(cur, pg, norm, params):
 
 
 @_exact(
-    "SELECT id, status, subject_keys FROM state_outbox WHERE id < %s AND subject_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
-    f"AND {outstanding_for('(SELECT turn_id FROM state_outbox WHERE id = %s)')} ORDER BY id LIMIT 1"
+    "SELECT id, status, subject_keys FROM state_outbox WHERE id < %s AND subject_keys && %s::text[] "
+    f"AND {statement_text(outstanding_for('(SELECT turn_id FROM state_outbox WHERE id = %s)'))} ORDER BY id LIMIT 1"
 )
 def _outbox_blocker(cur, pg, norm, params):
     row_id, keys, _row_id = params
@@ -2109,7 +2114,10 @@ def _outbox_blocker(cur, pg, norm, params):
     )
 
 
-@_exact(f"SELECT DISTINCT unnest(states) AS state FROM state_outbox WHERE {unapplied_for('%s::text')} ORDER BY state")  # noqa: S608 a fake-store match pattern, never executed
+@_exact(
+    "SELECT DISTINCT unnest(states) AS state FROM state_outbox "
+    f"WHERE {statement_text(unapplied_for('%s::text'))} ORDER BY state"
+)
 def _outbox_unapplied_states(cur, pg, norm, params):
     (turn,) = params
     cur._all = [
@@ -2159,7 +2167,7 @@ def svc(monkeypatch: pytest.MonkeyPatch, acting_deployment: None) -> Iterator[St
     the bound resource manager."""
     set_states_service_gate(monkeypatch, configured=True)
     with tai42_app.bound(_FakeApp()):
-        yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+        yield StatesService(store=FakeStatesStore())
 
 
 @pytest.fixture
@@ -2205,7 +2213,7 @@ REAL_POSTGRES_FIXTURES = pytest.mark.usefixtures("states_fake_app_bound", "door_
 def unbound_svc(monkeypatch: pytest.MonkeyPatch, acting_deployment: None) -> StatesService:
     """A states service over the in-memory fake store, the store configured and no app bound."""
     set_states_service_gate(monkeypatch, configured=True)
-    return StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+    return StatesService(store=FakeStatesStore())
 
 
 class ProbeKind:

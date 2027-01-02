@@ -27,6 +27,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 import tai42_kit.db.migrations as kit_migrations
+from fastmcp.tools import Tool
+from fastmcp.tools.tool_transform import TransformedTool
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.presets import PresetSpec
 from tai42_kit.db import ComponentStatus, MigrationScript
@@ -96,6 +98,13 @@ async def _register_versioned(name: str, base_tool: str) -> None:
     await instance.app.preset_manager.register(name, body.base_tool, body.fixed_kwargs, [], body.description)
 
 
+async def _parent_of(name: str) -> Tool:
+    """The tool the transformed tool ``name`` was made from."""
+    tool = await instance.app.tools.get_tool(name)
+    assert isinstance(tool, TransformedTool)
+    return tool.parent_tool
+
+
 def test_reload_mcp_reregisters_dependent_preset_over_new_base(versioning_pg, monkeypatch):
     async def run():
         monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(return_value=[_FakeMcpTool()]))
@@ -103,7 +112,7 @@ def test_reload_mcp_reregisters_dependent_preset_over_new_base(versioning_pg, mo
             assert "svc__ping" in await instance.app.tools.get_tools()
             # A preset over the MCP base tool.
             await instance.app.preset_manager.register("myp", "svc__ping", {}, [], "d")
-            old_parent = (await instance.app.tools.get_tool("myp")).parent_tool  # type: ignore[attr-defined]
+            old_parent = await _parent_of("myp")
 
             await _reload_mcp("svc")
 
@@ -111,7 +120,7 @@ def test_reload_mcp_reregisters_dependent_preset_over_new_base(versioning_pg, mo
             # (the reconciliation re-registered it from spec, not the stale closure).
             assert instance.app.preset_manager.is_registered("myp")
             new_base = await instance.app.tools.get_tool("svc__ping")
-            new_parent = (await instance.app.tools.get_tool("myp")).parent_tool  # type: ignore[attr-defined]
+            new_parent = await _parent_of("myp")
             assert new_parent is new_base
             assert new_parent is not old_parent
 

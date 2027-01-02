@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final, Protocol, cast
+from typing import TYPE_CHECKING, Any, Final, Protocol, cast, override
 
 from tai42_kit.llm.checkpoint.retention import ThreadRetention
 
@@ -70,6 +70,15 @@ class FinishedThreadLedger(Protocol):
         must be timezone-aware.
         """
         ...
+
+
+class WalkedThreadLedger(FinishedThreadLedger):
+    """The ledger of a store without an index of its own: its stale threads are found through the saver."""
+
+    @override
+    async def stale_threads(self, saver: BaseCheckpointSaver, *, now: datetime, default_minutes: int) -> list[str]:
+        """The threads past their waiting horizon, walked through ``saver``."""
+        return await stale_threads_by_walk(saver, self.declared_waiting, now=now, default_minutes=default_minutes)
 
 
 def as_utc(at: datetime) -> datetime:

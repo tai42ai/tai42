@@ -36,7 +36,8 @@ const UNFINISHED: Readonly<Record<FormErrorValues['unfinished']['input'], ReplyC
 function rangeSpan({ min, max }: FormErrorValues['range_span']): string {
   if (min !== undefined && max !== undefined) return replyText('field_range_span', { min, max });
   if (min !== undefined) return replyText('field_range_span_min', { min });
-  return replyText('field_range_span_max', { max: max! });
+  if (max !== undefined) return replyText('field_range_span_max', { max });
+  throw new Error('a range outside its span was given neither bound');
 }
 
 const other = (): string => replyText('field_other');

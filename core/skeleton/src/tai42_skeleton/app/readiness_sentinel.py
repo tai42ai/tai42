@@ -18,7 +18,7 @@ import os
 logger = logging.getLogger(__name__)
 
 READY_SENTINEL_PATH_ENV = "TAI_READY_SENTINEL_PATH"
-DEFAULT_READY_SENTINEL_PATH = "/tmp/tai-ready"  # noqa: S108 fixed, well-known path by design, not a randomized tempfile
+DEFAULT_READY_SENTINEL_PATH = "/tmp/tai-ready"  # noqa: S108 - the path an operator's probe tests by name
 
 
 def ready_sentinel_path() -> str:

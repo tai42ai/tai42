@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, Final
 
+from psycopg import sql
 from tai42_contract.sessions import SessionRecord, SessionState
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
@@ -14,28 +15,30 @@ from tai42_kit.db import component_store_settings
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.db.transactions import skeleton_transaction
 
-#: The record's columns, in the order :func:`record_of` reads them.
-RECORD_COLUMNS: Final = (
+_COLUMN_NAMES: Final = (
     "id, owner, key, origin, forked_from, agent, agent_version, built_version, started_builds, kind, state, "
     "keep_running, sandbox_profile, network, cpu, memory_mb, disk_class, idle_seconds, sandbox_session_id, "
     "opened_at, last_turn_at, last_work_at, last_files_at, closed_at, expires_at, expiry_cause, kind_state_until, "
     "removal_at, open_work, holder, lease_until"
 )
 
-_FIELDS: Final = tuple(name.strip() for name in RECORD_COLUMNS.split(","))
+#: The record's columns, in the order :func:`record_of` reads them.
+RECORD_COLUMNS: Final = sql.SQL(_COLUMN_NAMES)
 
-_GET_SQL: Final = f"SELECT {RECORD_COLUMNS} FROM sessions WHERE id = %s"  # noqa: S608 -- constant fragment
+_FIELDS: Final = tuple(name.strip() for name in _COLUMN_NAMES.split(","))
+
+_GET_SQL: Final = sql.SQL("SELECT {columns} FROM sessions WHERE id = %s").format(columns=RECORD_COLUMNS)
 
 # A reader's list: the owner's sessions, or, for a restricted key, the ones it opened; the state filter
 # compares the state every reader reads (a session past its deadline lists as ``expired``).
-_LIST_SQL: Final = (
-    f"SELECT {RECORD_COLUMNS} FROM sessions WHERE owner = %(owner)s "  # noqa: S608 -- constant fragment
+_LIST_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM sessions WHERE owner = %(owner)s "
     "AND (%(key)s::text IS NULL OR key = %(key)s) "
     "AND (%(agent)s::text IS NULL OR agent = %(agent)s) "
     "AND (%(state)s::text IS NULL OR (CASE WHEN state IN ('closing', 'closed', 'expired') THEN state "
     "WHEN expires_at <= now() THEN 'expired' ELSE state END) = %(state)s) "
     "ORDER BY opened_at DESC, id DESC"
-)
+).format(columns=RECORD_COLUMNS)
 
 # The mode a holder's renewal takes: a writer of the row waits behind it and it behind them, while a foreign-key
 # insert under the row (an input's, a command's) goes through.

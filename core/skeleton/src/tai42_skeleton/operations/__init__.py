@@ -48,6 +48,7 @@ _INFRA_MODULES = frozenset(
         "listing_failure",
         "projection",
         "registry",
+        "reload_notes",
         "_authority",
         "_broadcast",
         "_marketplace_errors",

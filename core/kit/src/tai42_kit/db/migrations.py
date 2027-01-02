@@ -287,7 +287,7 @@ async def _run_python(conn: AsyncConnection, entry: MigrationEntry, script: Migr
     sys.modules[module.__name__] = module
     try:
         code = compile(script.sql, module.__file__, "exec", dont_inherit=True)
-        exec(code, module.__dict__)  # noqa: S102 packaged, trusted code, run as the chain's own
+        exec(code, module.__dict__)  # noqa: S102 - a migration file the component's own package ships
         await module.run(conn)
     finally:
         sys.modules.pop(module.__name__, None)

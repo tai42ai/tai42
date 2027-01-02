@@ -17,6 +17,7 @@ from psycopg.errors import UniqueViolation
 from tai42_contract.connectors.models import ConnectionFacts, ConnectionRecord
 from tai42_contract.connectors.store import StoredConnection
 from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.clients.testing import client_ctx_by_class
 
@@ -24,6 +25,7 @@ import tai42_skeleton.connectors.store.connection_cache as connection_cache
 import tai42_skeleton.connectors.store.redis_pg as redis_pg
 from tai42_skeleton.connectors.store.persistence import sealed_connection
 from tai42_skeleton.connectors.store.redis_pg import _COLUMNS, RedisPgConnectorTokenStore, _connection, _values
+from tai42_skeleton.utils.redis_typing import awaited
 
 from .conftest import CID
 
@@ -135,7 +137,8 @@ class FakeCursor:
     async def __aexit__(self, *exc: object) -> bool:
         return False
 
-    async def execute(self, sql: str, params: Sequence[Any] = ()) -> None:
+    async def execute(self, query: Query, params: Sequence[Any] = ()) -> None:
+        sql = statement_text(query)
         self._pg.executed.append((sql, params))
         verb = sql.split(maxsplit=1)[0]
         self._answer = {
@@ -272,8 +275,8 @@ class FakeConn:
     def cursor(self) -> FakeCursor:
         return FakeCursor(self._pg)
 
-    async def execute(self, sql: str, params: Sequence[Any] = ()) -> None:
-        await FakeCursor(self._pg).execute(sql, params)
+    async def execute(self, query: Query, params: Sequence[Any] = ()) -> None:
+        await FakeCursor(self._pg).execute(query, params)
 
     def transaction(self) -> _Transaction:
         return _Transaction(self._pg)
@@ -313,7 +316,7 @@ class FlakyRedis:
 
     async def entry(self, connection_id: str) -> dict[bytes, bytes]:
         """The cache entry as it lies in Redis."""
-        return await self.real.hgetall(f"connectors:rec:{connection_id}")  # pyright: ignore[reportGeneralTypeIssues]
+        return await awaited(self.real.hgetall(f"connectors:rec:{connection_id}"))
 
 
 def wire_store(monkeypatch: pytest.MonkeyPatch, clients: list[type] | None = None) -> tuple[FlakyRedis, FakePg]:

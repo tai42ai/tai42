@@ -7,10 +7,11 @@ from __future__ import annotations
 
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 
 from tai42_skeleton.conversations.record_scripts import _CLAIM_INBOUND_LUA
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
-from tai42_skeleton.utils.redis_typing import awaited, eval_script
+from tai42_skeleton.utils.redis_typing import eval_script
 
 
 class RecordDedupeMixin(RecordStoreBase):
@@ -23,10 +24,7 @@ class RecordDedupeMixin(RecordStoreBase):
         :meth:`_claim_dedupe` stays the authority concurrent accepts arbitrate through.
         """
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            owner = await awaited(r.get(key))
-        if owner is None:
-            return None
-        return owner.decode() if isinstance(owner, bytes) else owner
+            return await redis_key_text(r, key)
 
     async def _claim_dedupe(self, key: str, message_id: str) -> str:
         """Atomically get-or-set a dedupe marker for ``message_id`` and return the ``message_id`` that OWNS the key.
@@ -41,7 +39,7 @@ class RecordDedupeMixin(RecordStoreBase):
             owner = await eval_script(
                 r, _CLAIM_INBOUND_LUA, 1, key, message_id, self.settings.inbound_dedupe_ttl_seconds
             )
-        return owner.decode() if isinstance(owner, bytes) else owner
+        return redis_text(owner)
 
     async def get_inbound_owner(self, channel: str, provider_message_id: str) -> str | None:
         """Return the ``message_id`` owning ``(channel, provider_message_id)``, or ``None`` — the channel fast path."""

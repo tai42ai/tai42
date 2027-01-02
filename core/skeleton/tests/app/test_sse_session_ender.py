@@ -29,7 +29,11 @@ from starlette.types import Receive, Scope, Send
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
-from tai42_skeleton.app.transport_stream import bind_sse_session_ender, transport_session_ender
+from tai42_skeleton.app.transport_stream import (
+    _SSE_SESSION_ENDER,
+    bind_sse_session_ender,
+    transport_session_ender,
+)
 
 from ._served_app import IGNORE_UNCLOSED_SSE_READER
 
@@ -141,7 +145,7 @@ async def test_closing_the_lifespan_that_owns_an_sse_app_ends_its_sessions_first
     async def _end() -> None:
         log.append("sessions ended")
 
-    app.state.tai42_end_sse_sessions = _end
+    setattr(app.state, _SSE_SESSION_ENDER, _end)
     lifespan = SubAppLifespan(app)
     await lifespan.start()
     await lifespan.aclose()
@@ -157,7 +161,7 @@ async def test_the_lifespan_exits_even_when_ending_the_sessions_fails() -> None:
     async def _end() -> None:
         raise RuntimeError("session end failed")
 
-    app.state.tai42_end_sse_sessions = _end
+    setattr(app.state, _SSE_SESSION_ENDER, _end)
     lifespan = SubAppLifespan(app)
     await lifespan.start()
     with pytest.raises(RuntimeError, match="session end failed"):

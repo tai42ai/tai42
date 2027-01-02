@@ -28,6 +28,7 @@ __all__ = [
     "check_time_pages",
     "closed_period",
     "days_from_today",
+    "is_iso_date",
 ]
 
 #: The date-constraint keywords a ``date``/``date-time`` property may carry.
@@ -60,13 +61,13 @@ def closed_period(entry: Any) -> tuple[datetime.date, datetime.date] | None:
     if not isinstance(entry, dict):
         return None
     days = cast("dict[Any, Any]", entry)
-    if days.keys() != {"from", "to"} or not (_is_iso_date(days["from"]) and _is_iso_date(days["to"])):
+    if days.keys() != {"from", "to"} or not (is_iso_date(days["from"]) and is_iso_date(days["to"])):
         return None
     return datetime.date.fromisoformat(days["from"]), datetime.date.fromisoformat(days["to"])
 
 
-def _is_iso_date(value: Any) -> bool:
-    # A ``YYYY-MM-DD`` (zero-padded) string naming a real calendar date.
+def is_iso_date(value: Any) -> bool:
+    """Whether ``value`` is a ``YYYY-MM-DD`` (zero-padded) string naming a real calendar date."""
     if not isinstance(value, str) or not _DATE_RE.match(value):
         return False
     try:
@@ -81,7 +82,7 @@ def _prop_is_date(prop: dict[str, Any]) -> bool:
 
 
 def _check_bound_date(name: str, key: str, value: Any) -> None:
-    if not _is_iso_date(value) and days_from_today(value) is None:
+    if not is_iso_date(value) and days_from_today(value) is None:
         raise ValueError(
             f"form schema property {name!r} {key} must be a YYYY-MM-DD date or today, today+N or today-N "
             f"(N whole days), got {value!r}"
@@ -98,7 +99,7 @@ def _is_before(date: str, other: str) -> bool:
 
 
 def _check_unavailable_entry(name: str, entry: Any) -> None:
-    if isinstance(entry, str) and (_is_iso_date(entry) or entry.lower() in FORM_WEEKDAYS):
+    if isinstance(entry, str) and (is_iso_date(entry) or entry.lower() in FORM_WEEKDAYS):
         return
     period = closed_period(entry)
     if period is None:

@@ -45,7 +45,6 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.manifest import Manifest  # noqa: F401 — the model-validate seam tests patch
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object
 from tai42_skeleton.operations.tool_extensions import get_tool_extensions as _get_tool_extensions_op

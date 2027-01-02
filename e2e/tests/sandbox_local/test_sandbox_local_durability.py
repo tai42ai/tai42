@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from tai42_contract.sandbox import SandboxDiskLostError, SandboxSession
 
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 from ._support import SESSION_HOME, LocalSandbox, compute_directory, holder_pid, session_spec, shell
 

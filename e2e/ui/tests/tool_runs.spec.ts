@@ -11,6 +11,7 @@
  */
 import { expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { apiHeaders, seedCredential, uniq } from './helpers';
 
 test.describe('', { tag: needs('kind:tool_runs', 'probe-tools') }, () => {
@@ -42,15 +43,19 @@ test.describe('', { tag: needs('kind:tool_runs', 'probe-tools') }, () => {
     // API: the same run record is terminal-succeeded with the baked result.
     const recordRes = await request.get(`/api/tool-runs/${runId}`, { headers: apiHeaders() });
     expect(recordRes.status(), await recordRes.text()).toBe(200);
-    const record = (await recordRes.json()) as { data: { status: string; result: unknown; tool_name: string } };
+    const record = (await recordRes.json()) as {
+      data: { status: string; result: unknown; tool_name: string };
+    };
     expect(record.data.status).toBe('succeeded');
     expect(record.data.tool_name).toBe('e2e_echo');
     expect(record.data.result).toBe(payload);
 
     // API: the tool's recent-runs list carries this run.
-    const listRes = await request.get('/api/tool-runs?tool_name=e2e_echo', { headers: apiHeaders() });
+    const listRes = await request.get('/api/tool-runs?tool_name=e2e_echo', {
+      headers: apiHeaders(),
+    });
     expect(listRes.status(), await listRes.text()).toBe(200);
-    const list = (await listRes.json()) as { data: Array<{ run_id: string }> };
+    const list = (await listRes.json()) as { data: { run_id: string }[] };
     expect(list.data.some((r) => r.run_id === runId)).toBe(true);
   });
 

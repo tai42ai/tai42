@@ -141,7 +141,7 @@ async def _search(
     ctx: Context,
     query: Annotated[str, Field(alias="search-text")],
     factor: int = Depends(lambda: 2),
-    language: str = None,  # pyright: ignore[reportArgumentType]  # noqa: RUF013
+    language: Annotated[str, Field(min_length=2)] = "",
 ) -> str:
     return query
 

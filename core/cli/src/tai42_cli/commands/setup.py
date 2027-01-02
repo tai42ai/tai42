@@ -84,7 +84,7 @@ def _resolve_token(token: str | None) -> str:
     A ``-`` value reads the token from stdin, stripped. An absent token prompts on a
     TTY and otherwise raises — an unattended run must supply the token explicitly.
     """
-    if token == "-":  # noqa: S105 constant identifier, not a secret value
+    if token == "-":  # noqa: S105 - the "-" of `tai setup` that names stdin, no token
         return sys.stdin.readline().strip()
     if token is not None:
         return token
@@ -160,12 +160,9 @@ def _resolve_login(
             )
         return None
     kinds = setup_login["kinds"]
-    if password is not None:
-        assert email is not None  # noqa: S101 — _validate_login_flags guarantees email with a password
-        return _password_login(kinds, email, password)
-    if invite:
-        assert email is not None  # noqa: S101 — _validate_login_flags guarantees email with an invite
-        return _invite_login(kinds, email)
+    # An email comes with a password or an invite, never alone, and neither comes without one.
+    if email is not None:
+        return _invite_login(kinds, email) if password is None else _password_login(kinds, email, password)
     if no_login:
         return None
     return _prompt_login(kinds)
@@ -185,9 +182,16 @@ def _require_needs_setup(methods: Any) -> None:
         raise typer.Exit(1)
 
 
-def _validate_recover_flags(
-    recover: bool,
-    manifest_path: str | None,
+def _required_display_name(display_name: str | None, manifest_path: str | None) -> str:
+    """The owner's display name for the initialize path, where it is required and ``--manifest-path`` is refused."""
+    if manifest_path is not None:
+        raise typer.BadParameter("--manifest-path applies to --recover only")
+    if display_name is None:
+        raise typer.BadParameter("--display-name is required", param_hint="--display-name")
+    return display_name
+
+
+def _refuse_initialize_flags(
     display_name: str | None,
     user: str | None,
     password: str | None,
@@ -196,19 +200,11 @@ def _validate_recover_flags(
     no_login: bool,
     email: str | None,
 ) -> None:
-    """Reject flag combinations that do not belong to the chosen path, before any token read.
+    """Reject every initialize-only option on the recover path, before any token read.
 
-    On the initialize path ``--display-name`` is required and ``--manifest-path`` is a usage
-    error (it applies to ``--recover`` only). On the recover path only ``--token``,
-    ``--key-user``, ``--key-description`` and ``--manifest-path`` apply — every initialize-only
-    option is a usage error, since recovery re-mints the EXISTING owner's key.
+    Only ``--token``, ``--key-user``, ``--key-description`` and ``--manifest-path`` apply there, since
+    recovery re-mints the EXISTING owner's key.
     """
-    if not recover:
-        if manifest_path is not None:
-            raise typer.BadParameter("--manifest-path applies to --recover only")
-        if display_name is None:
-            raise typer.BadParameter("--display-name is required", param_hint="--display-name")
-        return
     initialize_only = (
         display_name is not None
         or user is not None
@@ -317,15 +313,13 @@ def setup(
     initializing (see the module help for its outcomes).
     """
     ctx_obj = app_context(ctx)
-    _validate_recover_flags(
-        recover, manifest_path, display_name, user, password, password_file, invite, no_login, email
-    )
+    if recover:
+        _refuse_initialize_flags(display_name, user, password, password_file, invite, no_login, email)
+        _run_recovery(ctx_obj, _resolve_token(token), key_user, key_description, manifest_path)
+        return
+    owner_display_name = _required_display_name(display_name, manifest_path)
     reject_double_stdin(token, password_file, param_hint="--token/--password-file")
     resolved_token = _resolve_token(token)
-    if recover:
-        _run_recovery(ctx_obj, resolved_token, key_user, key_description, manifest_path)
-        return
-    assert display_name is not None  # noqa: S101 — _validate_recover_flags requires it on the initialize path
     password_value = read_secret_arg(
         password, password_file, param_hint="--password", file_param_hint="--password-file"
     )
@@ -337,7 +331,7 @@ def setup(
     body = compact(
         {
             "setup_token": resolved_token,
-            "owner_display_name": display_name,
+            "owner_display_name": owner_display_name,
             "owner_user_id": user,
             "key_user_id": key_user,
             "key_description": key_description,

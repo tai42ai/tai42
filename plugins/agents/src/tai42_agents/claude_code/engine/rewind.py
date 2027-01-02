@@ -23,7 +23,7 @@ from .turn_point import NoTurnPointError, TurnPoint, find_turn_point
 from .turns_ledger import TurnsLedger
 
 
-class RewindRefused(Exception):  # noqa: N818 - the word of the code it carries
+class RewindRefused(Exception):  # noqa: N818 - the rewind's answer: its code and message go into the result frame
     """The rewind is refused and this act cut nothing; ``error`` is what the session is told."""
 
     def __init__(self, message: str) -> None:

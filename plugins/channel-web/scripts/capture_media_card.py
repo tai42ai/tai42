@@ -58,7 +58,7 @@ import tempfile
 import threading
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Literal
+from typing import Literal, override
 
 import httpx
 import trustme
@@ -122,8 +122,8 @@ class _ImageHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(self.image_bytes)
 
-    # ``format`` mirrors the http.server.BaseHTTPRequestHandler.log_message(self, format, *args) override.
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+    @override
+    def log_message(self, format: str, *args: object) -> None:
         # Quiet: the capture's own prints are the only output that matters.
         return
 

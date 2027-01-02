@@ -70,18 +70,18 @@ def test_the_terminal_failure_reply_is_keyword_only():
     assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
     assert parameter.default is None
     with pytest.raises(TypeError):
-        RunTerminalFailed(_OUTCOME, "Sorry.")  # type: ignore[misc]
+        RunTerminalFailed(_OUTCOME, "Sorry.")  # pyright: ignore[reportCallIssue] - the refused call is what the test proves
 
 
 @pytest.mark.parametrize("value", _INVALID_REPLIES)
 def test_a_terminal_failure_refuses_an_invalid_reply_at_the_raise_site(value: object):
     with pytest.raises(ValidationError):
-        RunTerminalFailed(_OUTCOME, reply=value)  # type: ignore[arg-type]
+        RunTerminalFailed(_OUTCOME, reply=value)  # pyright: ignore[reportArgumentType] - the refused value is what the test passes
 
 
 def test_a_terminal_failure_round_trips_through_pickle():
     # A worker or a supervisor may carry the exception across a process seam.
-    restored = pickle.loads(pickle.dumps(RunTerminalFailed(_OUTCOME, reply="R")))  # noqa: S301 -- the test's own payload
+    restored = pickle.loads(pickle.dumps(RunTerminalFailed(_OUTCOME, reply="R")))  # noqa: S301 - the bytes are this line's own pickle of the reply
     assert isinstance(restored, RunTerminalFailed)
     assert restored.outcome == _OUTCOME
     assert restored.reply == "R"
@@ -100,4 +100,4 @@ def test_a_run_failed_carries_a_valid_reply_and_round_trips_its_json():
 @pytest.mark.parametrize("value", _INVALID_REPLIES)
 def test_a_run_failed_refuses_an_invalid_reply(value: object):
     with pytest.raises(ValidationError):
-        RunFailed(outcome=_OUTCOME, reply=value)  # type: ignore[arg-type]
+        RunFailed.model_validate({"outcome": _OUTCOME, "reply": value})

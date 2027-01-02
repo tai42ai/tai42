@@ -49,8 +49,8 @@ target `provides`. `TAI_E2E_TARGET` is one of:
 
 ```yaml
 url: https://stack.example.com
-key_env: TAI_E2E_KEY   # the NAME of the variable holding the login key, never the key
-provides:              # facts the stack cannot report about itself
+key_env: TAI_E2E_KEY # the NAME of the variable holding the login key, never the key
+provides: # facts the stack cannot report about itself
   - probe-tools
   - mutable
 ```
@@ -64,7 +64,7 @@ import { TARGET, TARGETS_DIR } from './tests/target';
 
 export default defineConfig({
   use: { baseURL: TARGET?.url ?? 'http://127.0.0.1:8000' },
-  webServer: TARGET ? undefined : { /* builds the suite's own stack */ },
+  webServer: TARGET ? undefined : {/* builds the suite's own stack */},
   reporter: [
     ['list'],
     ['@tai42/e2e-playwright-target/left-out-reporter', { targetsDir: TARGETS_DIR }],
@@ -85,15 +85,17 @@ import { needs } from '@tai42/e2e-playwright-target';
 // The whole file, in an untitled group that leaves the test titles as written.
 test.describe('', { tag: needs('kind:storage') }, () => {
   // A group that needs more adds its own.
-  test.describe('an edit', { tag: needs('mutable') }, () => { /* ... */ });
+  test.describe('an edit', { tag: needs('mutable') }, () => {
+    /* ... */
+  });
 });
 ```
 
-| Need | Met by |
-|------|--------|
-| `kind:<kind>`, `kind:<kind>:<name>` | the stack reports that kind on (and names `<name>`) |
-| `off:<kind>` | the stack reports that kind off |
-| `probe-tools`, `mutable`, `package-runners` | the target file lists it under `provides` |
+| Need                                                                                                                       | Met by                                                                         |
+| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `kind:<kind>`, `kind:<kind>:<name>`                                                                                        | the stack reports that kind on (and names `<name>`)                            |
+| `off:<kind>`                                                                                                               | the stack reports that kind off                                                |
+| `probe-tools`, `mutable`, `package-runners`                                                                                | the target file lists it under `provides`                                      |
 | `process`, `store`, `files`, `helper`, `setting`, `topology`, `cli`, `metrics`, `second-stack`, `fixture-page`, `no-stack` | only a stack the run builds; text after a `:` is for the reader (`helper:llm`) |
 
 A test that needs nothing more than the page and the login key declares `needs()`. A test

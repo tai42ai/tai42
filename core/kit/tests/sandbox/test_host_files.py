@@ -125,10 +125,10 @@ async def test_a_write_whose_caller_timed_out_leaves_its_file_as_it_was_then_and
     body = host_files._write_regular_file
     ended = threading.Event()
 
-    def _slow_body(*args: object) -> None:
+    def _slow_body(*args: Any) -> None:
         time.sleep(_SLOW_WRITE_SECONDS)
         try:
-            body(*args)  # type: ignore[arg-type]
+            body(*args)
         finally:
             ended.set()
 

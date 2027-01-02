@@ -31,6 +31,8 @@ from tai42_contract.interactions import (
     set_resumed_lineage,
 )
 
+from ._refusals import assert_frozen
+
 
 def test_default_is_none():
     # No resuming driver bound: an async ask raised here has no continuation tool.
@@ -299,7 +301,6 @@ def test_the_chained_lineage_is_isolated_per_task():
 
 
 def test_run_failed_round_trips_json_and_is_frozen():
-    from pydantic import ValidationError
 
     from tai42_contract.interactions import RunFailed
 
@@ -307,8 +308,7 @@ def test_run_failed_round_trips_json_and_is_frozen():
     restored = RunFailed.model_validate_json(failed.model_dump_json())
     assert restored == failed
     assert restored.outcome == {"status": "error", "error": "provider down", "nested": {"k": [1, 2]}}
-    with pytest.raises(ValidationError):
-        failed.outcome = {}  # type: ignore[misc]
+    assert_frozen(failed)
 
 
 def test_run_failed_is_exported_beside_resume_buffered():

@@ -50,10 +50,12 @@ def _members(stream: bytes) -> list[tuple[str, str, bytes | str | None]]:
     return sorted(members, key=lambda member: member[1])
 
 
-async def test_a_file_put_and_the_directories_made_on_its_way_carry_the_time_of_the_put() -> None:
+async def test_a_file_put_and_the_directories_made_on_its_way_carry_the_time_of_the_put(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     container = bare_container()
     container.files["/workspace"] = None
-    archives = _recorded_archives(container)
+    archives = _recorded_archives(monkeypatch, container)
     before = int(time.time())
     await container_session(container)._put_file("/workspace/a/b/c.txt", b"c", existing_directory="/workspace")
     after = time.time()
@@ -62,10 +64,12 @@ async def test_a_file_put_and_the_directories_made_on_its_way_carry_the_time_of_
     assert all(before <= modified <= after for modified in times.values())
 
 
-async def test_the_directories_made_for_a_directory_put_carry_its_time_and_its_own_entry_keeps_the_stream_s() -> None:
+async def test_the_directories_made_for_a_directory_put_carry_its_time_and_its_own_entry_keeps_the_stream_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     container = bare_container()
     container.files["/workspace"] = None
-    archives = _recorded_archives(container)
+    archives = _recorded_archives(monkeypatch, container)
     own = tarfile.TarInfo(".")
     own.type = tarfile.DIRTYPE
     own.mtime = 1700000000
@@ -88,7 +92,7 @@ def _modified_times(archive: bytes) -> dict[str, float]:
         return {member.name: member.mtime for member in tar.getmembers()}
 
 
-def _recorded_archives(container: FakeContainer) -> list[bytes]:
+def _recorded_archives(monkeypatch: pytest.MonkeyPatch, container: FakeContainer) -> list[bytes]:
     archives: list[bytes] = []
     extract = container.extract
 
@@ -96,11 +100,11 @@ def _recorded_archives(container: FakeContainer) -> list[bytes]:
         archives.append(data)
         await extract(path, data, as_own_user=as_own_user)
 
-    container.extract = recording  # type: ignore[method-assign]
+    monkeypatch.setattr(container, "extract", recording)
     return archives
 
 
-def _recorded_extracts(container: FakeContainer) -> list[tuple[str, list[str]]]:
+def _recorded_extracts(monkeypatch: pytest.MonkeyPatch, container: FakeContainer) -> list[tuple[str, list[str]]]:
     extracts: list[tuple[str, list[str]]] = []
     extract = container.extract
 
@@ -109,7 +113,7 @@ def _recorded_extracts(container: FakeContainer) -> list[tuple[str, list[str]]]:
             extracts.append((path, tar.getnames()))
         await extract(path, data, as_own_user=as_own_user)
 
-    container.extract = recording  # type: ignore[method-assign]
+    monkeypatch.setattr(container, "extract", recording)
     return extracts
 
 
@@ -189,10 +193,12 @@ async def test_a_directory_put_into_the_session_of_an_image_that_names_no_user_b
 # -- a directory put -----------------------------------------------------------------
 
 
-async def test_a_directory_put_into_a_standing_directory_extracts_the_stream_there_as_it_is() -> None:
+async def test_a_directory_put_into_a_standing_directory_extracts_the_stream_there_as_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     container = bare_container()
     container.files["/workspace/dir"] = None
-    extracts = _recorded_extracts(container)
+    extracts = _recorded_extracts(monkeypatch, container)
     session = container_session(container)
     await session._put_directory("/workspace/dir", _TREE, existing_directory="/workspace/dir")
     with tarfile.open(fileobj=io.BytesIO(_TREE)) as tar:
@@ -202,10 +208,12 @@ async def test_a_directory_put_into_a_standing_directory_extracts_the_stream_the
     assert "/workspace/dir/pipe" in container.fifos
 
 
-async def test_a_directory_put_at_a_missing_path_makes_it_under_its_existing_directory_first() -> None:
+async def test_a_directory_put_at_a_missing_path_makes_it_under_its_existing_directory_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     container = bare_container()
     container.files["/workspace/dir"] = None
-    extracts = _recorded_extracts(container)
+    extracts = _recorded_extracts(monkeypatch, container)
     session = container_session(container)
     await session._put_directory(
         "/workspace/dir/x/y", tar_of(("file", "./c.txt", b"c")), existing_directory="/workspace/dir"
@@ -214,10 +222,12 @@ async def test_a_directory_put_at_a_missing_path_makes_it_under_its_existing_dir
     assert container.files["/workspace/dir/x/y/c.txt"] == b"c"
 
 
-async def test_a_directory_put_at_a_missing_path_makes_it_as_the_stream_s_own_entry_has_it() -> None:
+async def test_a_directory_put_at_a_missing_path_makes_it_as_the_stream_s_own_entry_has_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     container = bare_container()
     container.files["/workspace/dir"] = None
-    archives = _recorded_archives(container)
+    archives = _recorded_archives(monkeypatch, container)
     own = tarfile.TarInfo(".")
     own.type = tarfile.DIRTYPE
     own.mode = 0o700
@@ -294,14 +304,16 @@ async def test_a_directory_gone_since_the_kit_read_it_is_a_miss() -> None:
         await session._get_directory("/workspace/gone")
 
 
-async def test_a_file_where_the_kit_read_a_directory_is_refused_as_no_directory() -> None:
+async def test_a_file_where_the_kit_read_a_directory_is_refused_as_no_directory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     container = bare_container()
     container.files["/workspace/dir"] = None
     container.files["/workspace/dir/inner"] = b"x"
     session = container_session(container)
 
     stat_of_a_file = container.archive_response("/workspace/dir/inner")
-    container.archive_response = lambda path: stat_of_a_file  # type: ignore[method-assign]
+    monkeypatch.setattr(container, "archive_response", lambda path: stat_of_a_file)
     with pytest.raises(SandboxNotADirectoryError):
         await session._get_directory("/workspace/dir")
     assert stat_of_a_file.closed

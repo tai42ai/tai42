@@ -33,9 +33,9 @@ from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.manifests import IDP_CONNECTOR, TOOL_CONNECTOR
 from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.connection_steps import MARKS_REFUSAL
 from tai42_e2e_kinds.names import EXTERNAL_CHANNEL, EXTERNAL_CONNECTOR, EXTERNAL_FORM_FIELD, EXTERNAL_FORM_WAY
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("kind:connectors")
 

@@ -172,7 +172,8 @@ async def routed_identity(create: ChannelConversationRouteCreate, *, owner: str)
 
 def _channel_of(route: ChannelConversationRouteCreate) -> str:
     channel = door_channel(route.door)
-    assert channel is not None  # noqa: S101 a channel route's door names a channel
+    if channel is None:
+        raise RuntimeError(f"channel route {route.route_name!r} has the door {route.door!r}, which names no channel")
     return channel
 
 

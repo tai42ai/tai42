@@ -23,7 +23,7 @@ from tai42_skeleton.operations.states_door import states_door
 from tai42_skeleton.states.service import StatesService
 
 from .conftest import FakeStatesPg
-from .fake_service_store import _STATE, FakeStatesStore, _template_doc
+from .fake_service_store import _STATE, _template_doc, fake_store_of
 
 pytestmark = pytest.mark.usefixtures("check_resources_held")
 
@@ -41,7 +41,7 @@ async def test_list_and_get_template(svc: StatesService) -> None:
 
 async def test_a_stored_template_body_the_model_refuses_is_a_fault_at_every_read(svc: StatesService) -> None:
     await svc.put_template(_template_doc("m1"), replace=False)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     store.templates["m1"]["body"]["stray_key"] = "SECRETVALUE"
     svc._catalog.drop_template("m1")
     reads = (svc.list_templates, svc.list_templates_catalog, lambda: svc.get_template("m1"))
@@ -127,7 +127,7 @@ async def test_put_template_replace_stores_an_effective_schema_the_declare_rules
     await svc.put_template(_template_doc("m"), replace=False)
     await svc.attach("alerts", "m", AttachBody(path=["box"]))
     await svc.put_template(_template_doc("m", schema=_DEFS_FRAGMENT), replace=True)
-    effective = await svc.effective_schema_for("alerts")
+    effective = (await svc.served_declaration("alerts"))["effective_schema"]
     validate_schema(effective)
     assert effective["properties"]["box"]["properties"]["tag"] == {"$ref": "#/properties/box/$defs/t"}
 
@@ -136,13 +136,13 @@ async def test_put_template_replace_refuses_a_composition_the_declare_rules_refu
     await svc.put_declaration(_STATE)
     await svc.put_template(_template_doc("m"), replace=False)
     await svc.attach("alerts", "m", AttachBody(path=["box"]))
-    before = await svc.effective_schema_for("alerts")
+    before = (await svc.served_declaration("alerts"))["effective_schema"]
     with pytest.raises(
         TemplateInUseError,
         match=r"on state 'alerts' no longer validates: .*'urn:example:box' below the root is not allowed",
     ):
         await svc.put_template(_template_doc("m", schema=_ID_FRAGMENT), replace=True)
-    assert await svc.effective_schema_for("alerts") == before
+    assert (await svc.served_declaration("alerts"))["effective_schema"] == before
 
 
 async def test_delete_template_paths(svc: StatesService) -> None:

@@ -215,7 +215,9 @@ async def test_append_trims_to_max_entries(fake_redis: FakeRedis, monkeypatch: p
     assert texts == ["m2", "m3", "m4"]
 
 
-async def test_append_writes_the_entry_and_its_ttl_in_one_pipeline(fake_redis: FakeRedis):
+async def test_append_writes_the_entry_and_its_ttl_in_one_pipeline(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
     # XADD + EXPIRE unpipelined would be two round trips on every single frame.
     calls: list[str] = []
 
@@ -235,8 +237,8 @@ async def test_append_writes_the_entry_and_its_ttl_in_one_pipeline(fake_redis: F
             calls.extend(self.queued)
             return [None for _ in self.queued]
 
-    monkeypatch_pipeline = _CountingPipeline()
-    fake_redis.pipeline = lambda: monkeypatch_pipeline  # type: ignore[method-assign]
+    pipeline = _CountingPipeline()
+    monkeypatch.setattr(fake_redis, "pipeline", lambda: pipeline)
 
     await append_message(IDENTITY, VISITOR_ID, "in", "hello")
 

@@ -56,9 +56,9 @@ def test_the_wire_marker_carries_the_park_owner():
 
 def test_the_marker_builder_requires_both_id_lists():
     with pytest.raises(TypeError, match="interaction_ids"):
-        suspended_interaction_marker("i1", None, "agent_resume")  # type: ignore[call-arg]
+        suspended_interaction_marker("i1", None, "agent_resume")  # pyright: ignore[reportCallIssue] - both id lists are left out to be refused
     with pytest.raises(TypeError, match="caller_interaction_ids"):
-        suspended_interaction_marker("i1", None, "agent_resume", interaction_ids=["i1"])  # type: ignore[call-arg]
+        suspended_interaction_marker("i1", None, "agent_resume", interaction_ids=["i1"])  # pyright: ignore[reportCallIssue] - the caller's id list is left out to be refused
 
 
 def _conforms(schema: dict[str, Any], instance: object) -> bool:

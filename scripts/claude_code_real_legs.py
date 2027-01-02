@@ -85,7 +85,7 @@ def resolve_image(reference: str) -> str:
     command = ["docker", "buildx", "imagetools", "inspect", reference, "--format", "{{json .Manifest.Digest}}"]
     failure = f"::error::cannot resolve the image {reference!r} to a digest"
     try:
-        result = subprocess.run(  # noqa: S603 fixed argv; the reference is the caller's own setting
+        result = subprocess.run(  # noqa: S603 - the one open word is the image reference, the caller's own setting
             command, capture_output=True, text=True, check=False, timeout=_RESOLVE_TIMEOUT_S
         )
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -116,7 +116,7 @@ def main() -> int:
     """Run the legs of the credentials present."""
     present = [seam for seam in SEAMS if os.environ.get(seam.key_variable)]
     env = legs_environment(os.environ, present)
-    return subprocess.run(PYTEST_COMMAND, cwd=E2E_DIR, env=env, check=False).returncode  # noqa: S603 fixed argv
+    return subprocess.run(PYTEST_COMMAND, cwd=E2E_DIR, env=env, check=False).returncode  # noqa: S603 - a constant command
 
 
 if __name__ == "__main__":

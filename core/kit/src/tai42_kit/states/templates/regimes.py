@@ -14,35 +14,9 @@ from tai42_contract.states.errors import SchemaValidationError, TemplateValidati
 from tai42_contract.states.models import RegimeName
 
 from tai42_kit.states.schema_walk import pointer_places
-from tai42_kit.states.templates.model import StateTemplate
 from tai42_kit.states.templates.parameters import is_marker
 
 REGIMES = frozenset(typing.get_args(RegimeName))
-
-
-def _pattern_prefix_matches(pattern: list[str], path: list[Any]) -> bool:
-    """Whether ``pattern`` (with ``"*"`` wildcards) matches a leading run of ``path``.
-
-    The regime is declared AT or ABOVE the fill; ``"*"`` matches one index or key.
-    """
-    if len(pattern) > len(path):
-        return False
-    return all(seg == "*" or seg == path[i] for i, seg in enumerate(pattern))
-
-
-def regime_for(template: StateTemplate, relative_path: list[Any]) -> str:
-    """The regime governing ``relative_path``.
-
-    The ``regime`` of the LONGEST (most specific) declared regime path that matches it as a prefix, else
-    ``"free"``.
-    """
-    best = "free"
-    best_len = -1
-    for rule in template.regimes:
-        if _pattern_prefix_matches(rule.path, relative_path) and len(rule.path) > best_len:
-            best = rule.regime
-            best_len = len(rule.path)
-    return best
 
 
 # The keywords whose schemas the same value is checked against, by how they hold them.

@@ -18,6 +18,7 @@ import pytest
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import TextContent
 from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider
 
 from tai42_skeleton.app.instance import app
@@ -125,4 +126,6 @@ async def test_a_session_s_call_is_judged_as_the_route_judges_the_token_that_car
                 called = await session.call_tool(TOOL, {})
                 assert (route.status_code == 200, not called.isError) == (carried_by == ADMITTED,) * 2, called
                 if carried_by == REFUSED:
-                    assert "policy condition rejected" in called.content[0].text  # type: ignore[union-attr]
+                    refusal = called.content[0]
+                    assert isinstance(refusal, TextContent)
+                    assert "policy condition rejected" in refusal.text

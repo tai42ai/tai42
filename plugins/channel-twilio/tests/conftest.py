@@ -12,6 +12,7 @@ import hashlib
 import hmac
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlencode
@@ -281,6 +282,8 @@ class _StubApp:
 
 _stub_app = _StubApp()
 tai42_app.bind(_stub_app)
+# The doors register on the bound handle as their module loads.
+import_module("tai42_channel_twilio.inbound")
 
 
 class FakeHttpx:

@@ -458,6 +458,7 @@ async def test_mcp_create_connect_timeout_raises_named(monkeypatch):
     class _BlockingClient(_FakeMCPClient):
         async def __aenter__(self):
             await asyncio.Event().wait()  # never set -> blocks forever
+            return self
 
     _fake_mcp(monkeypatch, _BlockingClient, _FakeMCPTransport())
     monkeypatch.setenv("MCP_CLIENT_CONNECT_TIMEOUT_SECONDS", "0.01")
@@ -481,6 +482,7 @@ async def test_every_caller_of_a_hung_mcp_server_fails_with_the_one_connect_they
             nonlocal connects
             connects += 1
             await asyncio.Event().wait()
+            return self
 
     async def call():
         async with client_ctx(mcp_mod.FastMCPClient, config={"title": "srv", "config": {"url": "http://h/mcp"}}):
@@ -866,19 +868,22 @@ def test_pg_disconnection_exceptions():
 
 
 def _pg_fake_pool(monkeypatch):
-    """Make ``PostgresClient`` pool a fake whose ``closed`` flag records its close."""
+    """Make ``PostgresClient`` pool a fake whose ``closed`` flag records its close; the pools it makes, in order."""
+    made = []
 
     class _FakePool:
         closed = False
 
     async def _create(self, **kwargs):
-        return _FakePool()
+        made.append(_FakePool())
+        return made[-1]
 
     async def _close(self, client):
         client.closed = True
 
     monkeypatch.setattr(pg_mod.PostgresClient, "_create", _create)
     monkeypatch.setattr(pg_mod.PostgresClient, "_close", _close)
+    return made
 
 
 def test_pg_pool_timeout_is_an_unavailable_transport_error():
@@ -935,15 +940,15 @@ async def test_pg_operational_error_in_a_lease_evicts_the_pool(monkeypatch, make
 
     from tai42_kit.loop_bound import release_loop_bound_resources
 
-    _pg_fake_pool(monkeypatch)
+    made = _pg_fake_pool(monkeypatch)
     client = pg_mod.PostgresClient()
     try:
         with pytest.raises(ClientDisconnectedError):
-            async with client.current(dsn="postgresql://u@h/db") as pool:
+            async with client.current(dsn="postgresql://u@h/db"):
                 raise make_error()
-        assert pool.closed is True
+        assert made[0].closed is True
         async with client.current(dsn="postgresql://u@h/db") as fresh:
-            assert fresh is not pool
+            assert fresh is not made[0]
     finally:
         await release_loop_bound_resources()
 
@@ -954,17 +959,17 @@ async def test_pg_operational_error_in_a_lease_evicts_the_pool(monkeypatch, make
 async def test_pg_error_that_loses_no_connection_goes_through_and_keeps_the_pool(monkeypatch, make_error):
     from tai42_kit.loop_bound import release_loop_bound_resources
 
-    _pg_fake_pool(monkeypatch)
+    made = _pg_fake_pool(monkeypatch)
     client = pg_mod.PostgresClient()
     error = make_error()
     try:
         with pytest.raises(type(error)) as raised:
-            async with client.current(dsn="postgresql://u@h/db") as pool:
+            async with client.current(dsn="postgresql://u@h/db"):
                 raise error
         assert raised.value is error
-        assert pool.closed is False
+        assert made[0].closed is False
         async with client.current(dsn="postgresql://u@h/db") as again:
-            assert again is pool
+            assert again is made[0]
     finally:
         await release_loop_bound_resources()
 

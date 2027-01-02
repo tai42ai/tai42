@@ -49,6 +49,7 @@ _WORKER_SCRIPT = textwrap.dedent(
     os.environ["TAI_PROCESS_PRELUDE"] = "gevent.monkey:patch_all"
 
     import asyncio
+    import importlib
     import json
     import logging
     import sys
@@ -59,7 +60,7 @@ _WORKER_SCRIPT = textwrap.dedent(
 
     redis_url, tests_dir, case = sys.argv[1:4]
     sys.path.insert(0, tests_dir)
-    import conftest  # noqa: F401
+    importlib.import_module("conftest")
 
     from tai42_kit.fork_gate import fork_gate
 

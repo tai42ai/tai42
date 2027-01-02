@@ -7,11 +7,36 @@ updates:
     groups:
       github-actions:
         patterns:
-          - "*"
+          - '*'
+    # Moved by the update of the shared lints, with the files and the pins of its release.
+    ignore:
+      - dependency-name: 'tai42ai/tai42-lint'
   - package-ecosystem: uv
     directory: /
     schedule:
       interval: weekly
+    # The group `lint`, moved by the update of the shared lints.
+    ignore:
+      - dependency-name: 'import-linter'
+      - dependency-name: 'pyright'
+      - dependency-name: 'ruff'
+      - dependency-name: 'vulture'
+  # The lint tools of the root's own JavaScript.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        patterns:
+          - '*'
+    # The update of the shared lints moves these together, with the action's tag.
+    ignore:
+      - dependency-name: '@tai42/lint'
+      - dependency-name: 'eslint'
+      - dependency-name: 'knip'
+      - dependency-name: 'prettier'
+      - dependency-name: 'typescript'
   - package-ecosystem: npm
     directory: /plugins/channel-web
     schedule:
@@ -19,13 +44,14 @@ updates:
     groups:
       npm:
         patterns:
-          - "*"
-    # typescript-eslint has no TypeScript >=7 support yet (upstream tracking:
-    # https://github.com/typescript-eslint/typescript-eslint/issues/10940), so a
-    # TS 7 bump breaks the lint toolchain. Revisit when that support lands.
+          - '*'
+    # The update of the shared lints moves these together, with the action's tag.
     ignore:
-      - dependency-name: "typescript"
-        versions: [">=7"]
+      - dependency-name: '@tai42/lint'
+      - dependency-name: 'eslint'
+      - dependency-name: 'knip'
+      - dependency-name: 'prettier'
+      - dependency-name: 'typescript'
   - package-ecosystem: npm
     directory: /e2e
     schedule:
@@ -33,7 +59,14 @@ updates:
     groups:
       npm:
         patterns:
-          - "*"
+          - '*'
+    # The update of the shared lints moves these together, with the action's tag.
+    ignore:
+      - dependency-name: '@tai42/lint'
+      - dependency-name: 'eslint'
+      - dependency-name: 'knip'
+      - dependency-name: 'prettier'
+      - dependency-name: 'typescript'
   # release-please, pinned once for the release-label check and the release
   # workflow, so a bump moves projecting and minting together.
   - package-ecosystem: npm
@@ -43,4 +76,11 @@ updates:
     groups:
       npm:
         patterns:
-          - "*"
+          - '*'
+    # The update of the shared lints moves these together, with the action's tag.
+    ignore:
+      - dependency-name: '@tai42/lint'
+      - dependency-name: 'eslint'
+      - dependency-name: 'knip'
+      - dependency-name: 'prettier'
+      - dependency-name: 'typescript'

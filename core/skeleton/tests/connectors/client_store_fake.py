@@ -43,7 +43,7 @@ class FakeClientStore:
         connector_id: str,
         issuer: str,
         client_id: str,
-        source: str,
+        source: StoredClientSource,
         client_secret: str | None = "stored-secret",
         auth_method: ClientAuthMethod = "client_secret_post",
         redirect_uri: str | None = None,
@@ -57,7 +57,7 @@ class FakeClientStore:
             connector_id=connector_id,
             issuer=issuer,
             client_id=client_id,
-            source=source,  # type: ignore[arg-type]
+            source=source,
             redirect_uri=redirect_uri,
             secret_expires_at=secret_expires_at,
             dead=dead,

@@ -9,8 +9,9 @@
  * owner's, a connector lent to the owner under its lender's name and the owner's variables by name
  * alone, and a server started by a command shows its arguments and values.
  */
-import { expect, test, type APIRequestContext, type Locator } from '@playwright/test';
+import { type APIRequestContext, expect, type Locator, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import {
   API_KEY,
   apiHeaders,

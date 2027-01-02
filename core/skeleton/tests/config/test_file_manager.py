@@ -378,7 +378,7 @@ def test_write_env_preserves_existing_unrelated_keys(tmp_path) -> None:
 
 def test_write_env_drops_empty_and_none_values(tmp_path) -> None:
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    mgr.write_env({"A": "1", "B": "", "C": None})  # type: ignore[dict-item]
+    mgr.write_env({"A": "1", "B": "", "C": None})  # pyright: ignore[reportArgumentType] - the null value is what the write drops
     parsed = mgr.read_env()
     assert parsed == {"A": "1"}
 
@@ -487,7 +487,7 @@ def test_replace_env_deletes_uninvited_keys(tmp_path) -> None:
 
 def test_replace_env_drops_empty_and_none_values(tmp_path) -> None:
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    mgr.replace_env({"A": "1", "B": "", "C": None})  # type: ignore[dict-item]
+    mgr.replace_env({"A": "1", "B": "", "C": None})  # pyright: ignore[reportArgumentType] - the null value is what the replace drops
     assert mgr.read_env() == {"A": "1"}
 
 

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import owned_rows
@@ -51,10 +52,11 @@ class _Txn(_FakeTxn):
 class _Cursor(_FakeCursor):
     _pg: FakePublicationsPg
 
-    async def _execute(self, sql: str, params: tuple = ()) -> None:
-        norm = " ".join(sql.split())
+    async def _execute(self, sql: Query, params: tuple = ()) -> None:
+        text = statement_text(sql)
+        norm = " ".join(text.split())
         if not self._is_the_publications(norm):
-            await super()._execute(sql, params)
+            await super()._execute(text, params)
             standing = {document["id"] for document in self._pg.documents}
             self._pg.settings = {key: row for key, row in self._pg.settings.items() if key in standing}
             return

@@ -20,7 +20,7 @@ Its only tai-* dependencies are `tai42-contract` (the accounts ABC, the injected
 admin-services and settings Protocols, and the login-method metadata models) and
 `tai42-kit` (the registry it registers through, the Postgres and Redis clients and
 the session/invite hash). It **never** imports the skeleton — the plugin is
-contract-facing, and the import is banned by ruff.
+contract-facing, and the repository's layers contract refuses the import.
 
 ## The TAI ecosystem
 
@@ -69,15 +69,15 @@ only accounts), and the member actions surface the refusal as a `409`.
 
 Public (`/api/login/*`, always-public prefix):
 
-| Route | Does |
-|---|---|
-| `POST /api/login/password` | Verify email + password, mint a session. Failures-only throttling; uniform 401; argon2 verify on every attempt (503 load-shed under a hash flood). |
-| `POST /api/login/invite/accept` | Consume an invite, set the first password, mint a session. |
+| Route                           | Does                                                                                                                                               |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/login/password`      | Verify email + password, mint a session. Failures-only throttling; uniform 401; argon2 verify on every attempt (503 load-shed under a hash flood). |
+| `POST /api/login/invite/accept` | Consume an invite, set the first password, mint a session.                                                                                         |
 
 Authed (`/api/auth/users*`, reserved prefix):
 
-| Route | Does |
-|---|---|
+| Route                             | Does                                                      |
+| --------------------------------- | --------------------------------------------------------- |
 | `PUT /api/auth/users/me/password` | Change your own password; every OTHER session is revoked. |
 
 **Self-service password route stays.** `PUT /api/auth/users/me/password` is
@@ -105,20 +105,20 @@ Behavior config and the sign-in limit's Redis connection are the plugin's own
 connection resolves through the central database registry on the component's
 binding (the plugin never reads skeleton config):
 
-| Env var | Default | Meaning |
-|---|---|---|
-| `TAI_DB_BINDING_TAI42_ACCOUNTS_POSTGRES` | `default` | The named database in the central registry the plugin's tables live in. The bound database is declared under `TAI_DATABASE_<NAME>_PG_*`; the `default` binding is `TAI_DATABASE_DEFAULT_PG_*`. |
-| `TAI_ACCOUNTS_SESSION_IDLE_SECONDS` | `86400` | Sliding-idle session expiry. |
-| `TAI_ACCOUNTS_SESSION_ABSOLUTE_SECONDS` | `2592000` | Absolute session cap from mint. |
-| `TAI_ACCOUNTS_INVITE_TTL_SECONDS` | `259200` | Invite validity from mint. |
-| `TAI_ACCOUNTS_LOGIN_BACKOFF_THRESHOLD` | `5` | Consecutive per-account failures before a further one is answered with a wait. |
-| `TAI_ACCOUNTS_LOGIN_BACKOFF_CAP_SECONDS` | `900` | Longest per-account wait. |
-| `TAI_ACCOUNTS_LOGIN_IP_MAX_ATTEMPTS` | `30` | Per-IP failed attempts per window. |
-| `TAI_ACCOUNTS_LOGIN_IP_WINDOW_SECONDS` | `900` | Per-IP fixed window. |
-| `TAI_ACCOUNTS_LOGIN_HASH_CONCURRENCY` | `2 × CPU count` | Max concurrent argon2 verifies (load-shed above). |
-| `TAI_ACCOUNTS_LOGIN_HASH_WAIT_SECONDS` | `2.0` | Wait before a login sheds with 503 under hash saturation. |
-| `TAI_ACCOUNTS_REDIS_URL` | unset | Redis of the sign-in limit's counters; falls back to `TAI_DEFAULT_REDIS_URL`. One of the two must be set. |
-| `TAI_ACCOUNTS_REDIS_KEY_PREFIX` | = `pg_db` | Per-deployment Redis namespace (derived from `pg_db` when unset). |
+| Env var                                  | Default         | Meaning                                                                                                                                                                                        |
+| ---------------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TAI_DB_BINDING_TAI42_ACCOUNTS_POSTGRES` | `default`       | The named database in the central registry the plugin's tables live in. The bound database is declared under `TAI_DATABASE_<NAME>_PG_*`; the `default` binding is `TAI_DATABASE_DEFAULT_PG_*`. |
+| `TAI_ACCOUNTS_SESSION_IDLE_SECONDS`      | `86400`         | Sliding-idle session expiry.                                                                                                                                                                   |
+| `TAI_ACCOUNTS_SESSION_ABSOLUTE_SECONDS`  | `2592000`       | Absolute session cap from mint.                                                                                                                                                                |
+| `TAI_ACCOUNTS_INVITE_TTL_SECONDS`        | `259200`        | Invite validity from mint.                                                                                                                                                                     |
+| `TAI_ACCOUNTS_LOGIN_BACKOFF_THRESHOLD`   | `5`             | Consecutive per-account failures before a further one is answered with a wait.                                                                                                                 |
+| `TAI_ACCOUNTS_LOGIN_BACKOFF_CAP_SECONDS` | `900`           | Longest per-account wait.                                                                                                                                                                      |
+| `TAI_ACCOUNTS_LOGIN_IP_MAX_ATTEMPTS`     | `30`            | Per-IP failed attempts per window.                                                                                                                                                             |
+| `TAI_ACCOUNTS_LOGIN_IP_WINDOW_SECONDS`   | `900`           | Per-IP fixed window.                                                                                                                                                                           |
+| `TAI_ACCOUNTS_LOGIN_HASH_CONCURRENCY`    | `2 × CPU count` | Max concurrent argon2 verifies (load-shed above).                                                                                                                                              |
+| `TAI_ACCOUNTS_LOGIN_HASH_WAIT_SECONDS`   | `2.0`           | Wait before a login sheds with 503 under hash saturation.                                                                                                                                      |
+| `TAI_ACCOUNTS_REDIS_URL`                 | unset           | Redis of the sign-in limit's counters; falls back to `TAI_DEFAULT_REDIS_URL`. One of the two must be set.                                                                                      |
+| `TAI_ACCOUNTS_REDIS_KEY_PREFIX`          | = `pg_db`       | Per-deployment Redis namespace (derived from `pg_db` when unset).                                                                                                                              |
 
 **First owner.** The first owner is created by the platform's one-step setup door,
 not by this plugin. That door creates the owner principal and, when this provider is
@@ -168,9 +168,8 @@ serving a broken door.
 In the deployment manifest:
 
 ```yaml
-lifecycle_modules: ["tai42_accounts_postgres"]                 # provider registration
-routers_modules: ["tai42_accounts_postgres.routes_login",
-                  "tai42_accounts_postgres.routes_users"]       # login + self-service password
+lifecycle_modules: ['tai42_accounts_postgres'] # provider registration
+routers_modules: ['tai42_accounts_postgres.routes_login', 'tai42_accounts_postgres.routes_users'] # login + self-service password
 ```
 
 Member administration is the Studio's own generic Members page over the provider's

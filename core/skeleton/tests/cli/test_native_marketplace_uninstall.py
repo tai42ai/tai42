@@ -11,7 +11,7 @@ import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from click.testing import CliRunner, Result
@@ -169,7 +169,7 @@ def test_an_offline_uninstall_whose_layer_still_conflicts_exits_non_zero_and_kee
     async def conflicting_pip(args: list[str], /, *, env: Any = None) -> str:
         raise PipFailedError(args, 1, "ERROR: ResolutionImpossible: tai42-other pins tai42-contract==0.0.1")
 
-    h.pip = conflicting_pip  # type: ignore[assignment]
+    h.pip = cast("Any", conflicting_pip)
     before = layer_inputs(h)
 
     result = _invoke()

@@ -328,8 +328,9 @@ def worker_in_process(sent: _SentMessages, stored_results: None, monkeypatch: py
     monkeypatch.setattr(celery_app.amqp, "send_task_message", run)
 
 
+@pytest.mark.usefixtures("worker_in_process")
 async def test_a_waited_task_that_asks_runs_under_the_waiting_run_and_hands_it_the_pause(
-    worker_in_process: None, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pause = SuspendedInteraction(interaction_id="i-1", interaction_ids=["i-1"])
     doors: list[Any] = []

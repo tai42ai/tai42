@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.environment_variables import OTEL_SDK_DISABLED
 from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from tai42_contract.monitoring import MonitoringExportHealth, MonitoringLevel, SpanKind
@@ -28,7 +29,8 @@ def _raise(*_: Any, **__: Any) -> None:
 @pytest.mark.parametrize("method", ["update", "set_trace_metadata", "end"])
 def test_a_failing_span_method_is_logged_and_counted(writer: OtelWriter, caplog: pytest.LogCaptureFixture, method: str):
     span = writer.open_span(name="n", kind=SpanKind.CHAIN)
-    otel = span._otel  # type: ignore[attr-defined]
+    assert isinstance(span, OtelSpan)
+    otel = span._otel
     otel.set_attribute = _raise
     otel.set_attributes = _raise
     with caplog.at_level(logging.ERROR):
@@ -50,6 +52,17 @@ def test_a_failing_open_is_counted_and_returns_an_inert_handle(writer: OtelWrite
     span.update(output=1)
     span.set_trace_metadata(name="n", tags=["t"])
     span.end()
+    assert writer.export_health().records_failed == 1
+
+
+def test_a_record_of_a_disabled_sdk_is_lost_logged_and_counted(
+    writer: OtelWriter, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv(OTEL_SDK_DISABLED, "true")
+    with caplog.at_level(logging.ERROR, logger="tai42_kit"):
+        span = writer.open_span(name="n", kind=SpanKind.CHAIN)
+    assert span.id == ""
+    assert "monitoring open_span failed" in caplog.text
     assert writer.export_health().records_failed == 1
 
 
@@ -77,8 +90,8 @@ def test_a_flush_that_times_out_is_logged(writer: OtelWriter, caplog: pytest.Log
     writer.open_span(name="n", kind=SpanKind.CHAIN).end()
     pipeline = writer._pipeline
     assert pipeline is not None
-    pipeline.provider.force_flush = lambda *a, **k: False  # type: ignore[method-assign]
-    pipeline.meter_provider.force_flush = lambda *a, **k: False  # type: ignore[method-assign]
+    pipeline.provider.force_flush = lambda *a, **k: False
+    pipeline.meter_provider.force_flush = lambda *a, **k: False
     with caplog.at_level(logging.ERROR):
         writer.flush()
     assert "did not complete within the span processor's timeout" in caplog.text

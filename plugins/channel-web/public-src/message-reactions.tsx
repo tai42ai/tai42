@@ -89,7 +89,9 @@ export function OwnReactions({
     setError(null);
     setSending(true);
     onReact(messageId, emoji, emojis.includes(emoji)).then(
-      () => setSending(false),
+      () => {
+        setSending(false);
+      },
       (err: unknown) => {
         setSending(false);
         setError(visitorMessage(err));
@@ -116,7 +118,9 @@ export function OwnReactions({
               className="tcw-reaction"
               aria-label={`Remove your reaction ${emoji}`}
               aria-disabled={sending}
-              onClick={() => tap(emoji)}
+              onClick={() => {
+                tap(emoji);
+              }}
               onKeyDown={closeOnEscape}
               onFocus={() => {
                 focusedChip.current = emoji;

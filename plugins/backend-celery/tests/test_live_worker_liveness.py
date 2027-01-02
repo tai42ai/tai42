@@ -29,6 +29,7 @@ import redis
 from celery.worker import state
 from tai42_kit.fork_gate import fork_gate
 from tai42_kit.liveness import LivenessFile, backend_liveness_settings, check_liveness
+from tai42_kit.settings import reset_all_settings
 
 from tai42_backend_celery.core import embedded_beat, liveness_step
 
@@ -182,7 +183,7 @@ def test_an_embedded_beat_reports_into_its_own_file_which_the_worker_reads(
 ) -> None:
     monkeypatch.setenv("TAI_BACKEND_LIVENESS_INTERVAL", str(_INTERVAL))
     monkeypatch.setenv("TAI_BACKEND_LIVENESS_GRACE", str(_GRACE))
-    backend_liveness_settings.cache_clear()
+    reset_all_settings()
     settings = backend_liveness_settings()
     beat_path = embedded_beat.embedded_beat_path(settings)
     app = _app_on(monkeypatch, live_broker)
@@ -220,7 +221,7 @@ def test_a_second_beat_waiting_on_the_lock_keeps_its_file_fresh(
 ) -> None:
     monkeypatch.setenv("TAI_BACKEND_LIVENESS_INTERVAL", str(_INTERVAL))
     monkeypatch.setenv("TAI_BACKEND_LIVENESS_GRACE", str(_GRACE))
-    backend_liveness_settings.cache_clear()
+    reset_all_settings()
     settings = backend_liveness_settings()
     beat_path = embedded_beat.embedded_beat_path(settings)
     app = _app_on(monkeypatch, live_broker)
@@ -269,7 +270,7 @@ def test_a_worker_stopped_before_its_consumer_starts_reaps_its_embedded_beat_and
 
     monkeypatch.setenv("TAI_BACKEND_LIVENESS_INTERVAL", str(_INTERVAL))
     monkeypatch.setenv("TAI_BACKEND_LIVENESS_GRACE", str(_GRACE))
-    backend_liveness_settings.cache_clear()
+    reset_all_settings()
     settings = backend_liveness_settings()
     beat_path = embedded_beat.embedded_beat_path(settings)
     silent = socket.create_server(("127.0.0.1", 0))

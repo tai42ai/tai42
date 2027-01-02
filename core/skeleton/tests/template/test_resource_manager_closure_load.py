@@ -43,7 +43,7 @@ def _record_render_starts(manager: ResourceManager, store: _InMemoryStorage) -> 
         with scope(loop, preload, includes):
             yield
 
-    manager._render_scope = recording_scope  # type: ignore[method-assign]
+    manager._render_scope = recording_scope
     return started
 
 
@@ -57,7 +57,7 @@ async def test_the_includes_of_a_template_load_in_one_round() -> None:
         }
     )
     release = store.hold("lib/a.j2", "lib/b.j2", "lib/c.j2")
-    render = asyncio.create_task(manager.render_by_id("page.j2"))
+    render = asyncio.create_task(manager.render_templated_text(TemplatedText(id="page.j2")))
     try:
         await store.until_in_flight(3)
     finally:
@@ -82,7 +82,7 @@ async def test_nested_includes_resolve_and_each_distinct_id_is_read_once() -> No
             "lib/d.j2": "d",
         }
     )
-    assert await manager.render_by_id("page.j2") == "[a(c(d))|b(c(d))]"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "[a(c(d))|b(c(d))]"
     assert Counter(store.calls) == {
         ("load", "page.j2"): 1,
         ("load", "lib/a.j2"): 1,
@@ -103,7 +103,7 @@ async def test_extends_and_import_targets_are_loaded_before_the_render() -> None
         }
     )
     started = _record_render_starts(manager, store)
-    assert await manager.render_by_id("page.j2") == "<hi>"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "<hi>"
     assert started == ["lib/base.j2,lib/macros.j2"]
 
 
@@ -117,8 +117,8 @@ async def test_concurrent_renders_share_one_read_of_a_common_include() -> None:
     )
     release = store.hold("lib/a.j2")
     renders = [
-        asyncio.create_task(manager.render_by_id("page.j2")),
-        asyncio.create_task(manager.render_by_id("other.j2")),
+        asyncio.create_task(manager.render_templated_text(TemplatedText(id="page.j2"))),
+        asyncio.create_task(manager.render_templated_text(TemplatedText(id="other.j2"))),
     ]
     # A read in flight is keyed by the loop that runs it and the id; the renders' loads run on this loop.
     slot = (asyncio.get_running_loop(), "lib/a.j2")
@@ -140,18 +140,18 @@ async def test_a_warm_render_reads_nothing() -> None:
             "lib/c.j2": "c",
         }
     )
-    assert await manager.render_by_id("page.j2") == "ac"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "ac"
     reads_after_the_first_render = list(store.calls)
-    assert await manager.render_by_id("page.j2") == "ac"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "ac"
     assert store.calls == reads_after_the_first_render
 
 
 async def test_a_required_missing_include_raises_naming_it_and_is_remembered_absent() -> None:
     manager, store = _manager({"page.j2": 'X{% include "lib/none.j2" %}'})
     with pytest.raises(TemplateNotFoundError, match=r"its include 'lib/none.j2' is not stored"):
-        await manager.render_by_id("page.j2")
+        await manager.render_templated_text(TemplatedText(id="page.j2"))
     with pytest.raises(TemplateNotFoundError):
-        await manager.render_by_id("page.j2")
+        await manager.render_templated_text(TemplatedText(id="page.j2"))
     assert store.calls.count(("load", "lib/none.j2")) == 1
 
 
@@ -159,7 +159,7 @@ async def test_ignore_missing_renders_blank_under_the_closure_load() -> None:
     manager, store = _manager(
         {"page.j2": 'X[{% include ["lib/none.j2", "lib/a.j2"] ignore missing %}]', "lib/a.j2": "a"}
     )
-    assert await manager.render_by_id("page.j2") == "X[a]"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "X[a]"
     assert Counter(store.calls) == {("load", "page.j2"): 1, ("load", "lib/none.j2"): 1, ("load", "lib/a.j2"): 1}
 
 
@@ -185,14 +185,14 @@ async def test_a_dependency_the_render_never_reaches_does_not_fail_it(
     manager, store = _manager({"page.j2": _UNTAKEN, "lib/bad.j2": bad_source, "lib/ok.j2": "ok"})
     if failure is not None:
         store.failures["lib/bad.j2"] = failure
-    assert await manager.render_by_id("page.j2") == "ok"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "ok"
 
 
 async def test_a_storage_error_on_a_reached_dependency_raises_as_itself_without_a_second_read() -> None:
     manager, store = _manager({"page.j2": _TAKEN, "lib/bad.j2": "x", "lib/ok.j2": "ok"})
     store.failures["lib/bad.j2"] = ConnectionError("store down")
     with pytest.raises(ConnectionError, match="store down"):
-        await manager.render_by_id("page.j2")
+        await manager.render_templated_text(TemplatedText(id="page.j2"))
     assert store.calls.count(("load", "lib/bad.j2")) == 1
 
 
@@ -202,7 +202,7 @@ async def test_a_reached_dependency_that_is_not_text_is_refused_naming_its_paren
     with pytest.raises(
         TemplateNotTextError, match=r"^references stored id 'page.j2', which could not be rendered: .*lib/bad.j2"
     ):
-        await manager.render_by_id("page.j2")
+        await manager.render_templated_text(TemplatedText(id="page.j2"))
     assert store.calls.count(("load", "lib/bad.j2")) == 1
 
 
@@ -210,14 +210,14 @@ async def test_a_dependency_that_does_not_parse_is_not_descended_into() -> None:
     manager, store = _manager(
         {"page.j2": _UNTAKEN, "lib/bad.j2": '{% include "lib/c.j2" %}{% if %}', "lib/ok.j2": "ok"}
     )
-    assert await manager.render_by_id("page.j2") == "ok"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "ok"
     assert all(call[1] != "lib/c.j2" for call in store.calls)
 
 
 async def test_cancelling_a_render_cancels_the_reads_of_its_dependencies() -> None:
     manager, store = _manager({"page.j2": '{% include "lib/a.j2" %}', "lib/a.j2": "a"})
     release = store.hold("lib/a.j2")
-    render = asyncio.create_task(manager.render_by_id("page.j2"))
+    render = asyncio.create_task(manager.render_templated_text(TemplatedText(id="page.j2")))
     try:
         await store.until_in_flight(1)
         render.cancel()
@@ -252,14 +252,14 @@ async def test_an_eviction_after_the_preload_makes_the_render_read_the_dependenc
             evict(manager)
 
     monkeypatch.setattr(DependencyPreload, "load", preload_then_write)
-    assert await manager.render_by_id("page.j2") == "new"
-    assert await manager.render_by_id("page.j2") == "new"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "new"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "new"
 
 
 async def test_an_include_that_does_not_parse_is_refused_naming_its_parent() -> None:
     manager, _ = _manager({"page.j2": '{% include "lib/a.j2" %}', "lib/a.j2": "{% if %}"})
     with pytest.raises(TemplateBodyError, match=r"^references stored id 'page.j2', which could not be rendered: "):
-        await manager.render_by_id("page.j2")
+        await manager.render_templated_text(TemplatedText(id="page.j2"))
 
 
 async def test_an_inline_render_loads_its_includes_before_it_begins() -> None:
@@ -283,8 +283,8 @@ async def test_template_reads_records_every_include_and_probe_under_concurrent_r
     )
     with template_reads() as reads:
         rendered = await asyncio.gather(
-            manager.render_by_id("page.j2", locales=("he",)),
-            manager.render_by_id("other.j2"),
+            manager.render_templated_text(TemplatedText(id="page.j2"), ("he",)),
+            manager.render_templated_text(TemplatedText(id="other.j2")),
         )
     assert rendered == ["ac", "b"]
     assert reads == {"page.j2@he", "page.j2", "other.j2", "lib/a.j2", "lib/b.j2", "lib/c.j2"}
@@ -316,20 +316,20 @@ async def test_a_render_after_an_eviction_does_not_join_the_read_in_flight_befor
     if held == "page.j2":
         store.items["page.j2"] = "old"
     release = store.hold(held)
-    before = asyncio.create_task(manager.render_by_id("page.j2"))
+    before = asyncio.create_task(manager.render_templated_text(TemplatedText(id="page.j2")))
     try:
         await store.until_in_flight(1)
         store.items[held] = "new"
         evict(manager)
         del store._held[held]  # only the read begun before the write stays held
-        after = asyncio.create_task(manager.render_by_id("page.j2"))
+        after = asyncio.create_task(manager.render_templated_text(TemplatedText(id="page.j2")))
         await _until_reading(manager, store, held)
         await poll_until(after.done)
     finally:
         release.set()
     await before
     assert await after == "new"
-    assert await manager.render_by_id("page.j2") == "new"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "new"
 
 
 async def test_an_inline_template_that_cannot_be_compiled_is_refused_as_its_body_fault() -> None:
@@ -342,7 +342,7 @@ async def test_an_inline_template_that_cannot_be_compiled_is_refused_as_its_body
 async def test_a_missing_dependency_is_read_once_per_render_with_the_cache_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=0, max_size=0))
     manager, store = _manager({"page.j2": '{% include "lib/x.j2" ignore missing %}ok'})
-    assert await manager.render_by_id("page.j2") == "ok"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "ok"
     assert store.calls == [("load", "page.j2"), ("load", "lib/x.j2")]
 
 
@@ -354,11 +354,14 @@ async def test_renders_outnumbering_the_default_pool_finish_when_their_loads_nee
         await asyncio.to_thread(lambda: None)
         return await stored_load(path)
 
-    store.load = load_on_the_default_pool  # type: ignore[method-assign]
+    store.load = load_on_the_default_pool
     loop = asyncio.get_running_loop()
     small = ThreadPoolExecutor(max_workers=2)
     loop.set_default_executor(small)
-    renders = [asyncio.ensure_future(manager.render_by_id("page.j2", {"name": "lib/a.j2"})) for _ in range(4)]
+    renders = [
+        asyncio.ensure_future(manager.render_templated_text(TemplatedText(id="page.j2", kwargs={"name": "lib/a.j2"})))
+        for _ in range(4)
+    ]
     try:
         assert await asyncio.wait_for(asyncio.gather(*renders), timeout=WAIT_TIMEOUT_S) == ["a"] * 4
     finally:
@@ -373,7 +376,9 @@ async def test_an_eviction_after_a_render_is_cancelled_still_reaches_its_running
         {"page.j2": '{% include name %}{% include "lib/a.j2" %}', "lib/a.j2": "old", "lib/b.j2": "b"}
     )
     release = store.hold("lib/b.j2")
-    render = asyncio.create_task(manager.render_by_id("page.j2", {"name": "lib/b.j2"}))
+    render = asyncio.create_task(
+        manager.render_templated_text(TemplatedText(id="page.j2", kwargs={"name": "lib/b.j2"}))
+    )
     try:
         await store.until_in_flight(1)
         render.cancel()
@@ -386,4 +391,4 @@ async def test_an_eviction_after_a_render_is_cancelled_still_reaches_its_running
     async with asyncio.timeout(WAIT_TIMEOUT_S):
         while not manager._render_cache.has_dependency("lib/a.j2"):
             await asyncio.sleep(0.01)
-    assert await manager.render_by_id("page.j2", {"name": "lib/b.j2"}) == "bnew"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2", kwargs={"name": "lib/b.j2"})) == "bnew"

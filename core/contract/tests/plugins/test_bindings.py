@@ -183,7 +183,7 @@ def test_the_mark_table_is_read_only():
     from tai42_contract.plugins import KIND_MARKS, KindMark, PluginItemKind
 
     with pytest.raises(TypeError):
-        KIND_MARKS[PluginItemKind.TOOL] = KindMark.INFRASTRUCTURE  # pyright: ignore[reportIndexIssue]
+        KIND_MARKS[PluginItemKind.TOOL] = KindMark.INFRASTRUCTURE  # pyright: ignore[reportIndexIssue] - the refused write is what the test proves
 
 
 def test_a_channel_connector_is_many_and_every_other_kind_one():

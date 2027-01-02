@@ -203,12 +203,12 @@ async def web_chat_page(request: Request) -> Response:
         # The dead record fails loud in the decoder; the door re-mints. Value-free.
         logger.warning("web chat page ignored a session for identity %s: its stored record was refused", identity)
         registration = None
-    existing = token if _serves(registration, identity) else None
+    live = registration if _serves(registration, identity) else None
     navigation = is_document_navigation(request)
-    visitor_id = registration.visitor_id if registration is not None and existing is not None else None
+    visitor_id = live.visitor_id if live is not None else None
     replies = await chat_replies(identity, visitor_id, locale)
 
-    if existing is None:
+    if live is None:
         # The navigation guard runs BEFORE the gate check: a non-navigation answers
         # ``not_a_navigation`` regardless of any presented code, so no response ever
         # differs by code validity (no oracle).
@@ -221,8 +221,7 @@ async def web_chat_page(request: Request) -> Response:
     try:
         build = load_build()
     except PublicBuildError as exc:
-        # Surface the actionable build error (path + build step) in the message line for operators.
-        logger.exception("web chat page cannot be served: %s", exc)  # noqa: TRY401
+        logger.error("web chat page cannot be served: %s", exc)  # noqa: TRY400 - the build error names the path and the step to run
         return _reply_page(replies, "page_unavailable", 500)
     mount_base = _mount_base(request, f"{CHAT_PATH}/{{identity}}")
     response = Response(
@@ -238,14 +237,13 @@ async def web_chat_page(request: Request) -> Response:
         media_type=HTML_CONTENT_TYPE,
         headers={"content-security-policy": PAGE_CSP, **_NOSNIFF, "cache-control": _NO_STORE, **_REFERRER_POLICY},
     )
-    if existing is not None:
+    if token is not None and live is not None:
         # A NAVIGATION carrying params rewrites the live visitor's params (same token,
         # same visitor id); a cross-site subresource must not, and empty params leave
         # the stored ones untouched.
         if params and navigation:
-            assert registration is not None  # noqa: S101 (type-narrowing invariant guaranteed above; assert keeps the complexity floor)
-            await update_session_params(existing, registration, params, settings)
-        set_session_cookie(response, existing, settings, mount_base, identity)
+            await update_session_params(token, live, params, settings)
+        set_session_cookie(response, token, settings, mount_base, identity)
     else:
         await _mint_session(response, identity, settings, params, mount_base)
     return response
@@ -291,8 +289,7 @@ async def web_asset(request: Request) -> Response:
     try:
         build = load_build()
     except PublicBuildError as exc:
-        # Surface the actionable build error (path + build step) in the message line for operators.
-        logger.exception("web chat asset cannot be served: %s", exc)  # noqa: TRY401
+        logger.error("web chat asset cannot be served: %s", exc)  # noqa: TRY400 - the error's text is the cause whole; the frames are this door's
         return _error(_PAGE_UNAVAILABLE, 500)
     if name not in build.integrity:
         return _error("not found", 404)

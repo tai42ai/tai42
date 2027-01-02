@@ -738,7 +738,7 @@ async def test_denial_causes_are_internally_distinguishable(mem, pg, redis, monk
     meta = _a_grantable_read_route()
     _, level_cause = grant_map_admits(meta, "GET", {})  # empty map → constant deny
     assert level_cause is DenialCause.LEVEL_MISS
-    assert DenialCause.HARD_FENCE is not DenialCause.LEVEL_MISS is not DenialCause.SCOPE_MISS
+    assert DenialCause.HARD_FENCE is not DenialCause.LEVEL_MISS
 
 
 # -- the admin control plane is HARD-FENCED to editor/viewer -----------------

@@ -25,7 +25,7 @@ from tai42_kit.sandbox.exec_deadline import DeadlineVerdict
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
-from ...stream_drain import drain  # noqa: TID252 shared across the suite's packages
+from ...stream_drain import drain
 from .children import (
     DETACHED_SURVIVOR,
     EXITING_STDIN_HOLDER,

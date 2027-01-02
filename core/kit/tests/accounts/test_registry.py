@@ -39,7 +39,7 @@ from tai42_kit.accounts.registry import (
 
 
 @pytest.fixture(autouse=True)
-def _clean_registries() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
+def _clean_registries() -> Iterator[None]:
     """Run each test against empty accounts and identity registries.
 
     Both registries are module-global state, and register_accounts_provider dual-writes into the

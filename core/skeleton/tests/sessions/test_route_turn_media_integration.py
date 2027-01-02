@@ -25,7 +25,7 @@ from tai42_kit.time_testing import wait_reached
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
-from tai42_skeleton.conversations.media_meta import InboundMediaMeta, InboundMediaMetaStore
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.interactions import media_claims
 from tai42_skeleton.interactions.media_claims import ClaimingKind, MediaClaimed, claim_media, settle_media_claim
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
@@ -37,6 +37,7 @@ from tai42_skeleton.sessions.route_turn import RouteTurnOpening
 from tai42_skeleton.settings.media_ingest import media_retention_settings
 
 from .._fakes.settled_attaches import settled
+from ._media_claims import meta_of
 from .conftest import (
     SESSIONS_DOOR,
     SentReplies,
@@ -130,12 +131,6 @@ async def _sent(session_id: str, media_id: str) -> dict[str, Any]:
         return await deliver_input(session_id, SessionInput(text="see the file", attachments=[media_id]))
 
 
-async def _meta(store: InboundMediaMetaStore, media_id: str) -> InboundMediaMeta:
-    meta = await store.get(media_id)
-    assert meta is not None
-    return meta
-
-
 async def _turn_on(world: SessionWorld, replies: SentReplies, *, address: str = "alice") -> str:
     session_id = await world.opened()
     replies.session_id = session_id
@@ -167,12 +162,12 @@ async def test_the_owner_s_pending_upload_the_program_adds_fails_the_turn_and_is
         "a start program and a state binding add only a media a record holds "
         "or an image an ask or a notification stored"
     )
-    meta = await _meta(media_store, media_id)
+    meta = await meta_of(media_store, media_id)
     assert (meta.pending, meta.claims) == (True, ())
     assert await media_store.score(media_id) == horizon
 
     answer = await _sent(session_id, media_id)
-    meta = await _meta(media_store, media_id)
+    meta = await meta_of(media_store, media_id)
     assert (meta.pending, meta.bound_record_kind, meta.bound_record_id) == (False, "input", answer["input_id"])
 
 
@@ -194,7 +189,7 @@ async def test_another_s_or_an_expired_upload_the_program_adds_fails_the_turn_wi
         "not yours",
         "fails_turn": True,
     }
-    assert (await _meta(media_store, media_id)).claims == ()
+    assert (await meta_of(media_store, media_id)).claims == ()
 
 
 async def test_a_media_a_neutral_record_holds_is_handed_again_on_another_thread_past_its_pending_life_and_first_session(
@@ -222,7 +217,7 @@ async def test_a_media_a_neutral_record_holds_is_handed_again_on_another_thread_
         assert written is not None
         assert written.shaped is not None
         assert written.shaped.attachments == [media_id]
-    meta = await _meta(media_store, media_id)
+    meta = await meta_of(media_store, media_id)
     assert (meta.pending, meta.bound_record_kind, meta.bound_record_id) == (False, _NOTE, "n-1")
     assert await media_store.score(media_id) is None
 
@@ -236,7 +231,7 @@ async def test_a_media_whose_record_is_written_and_its_settle_skipped_is_settled
     await _turn_on(world, replies)
 
     assert [handed.attachments[0].path for handed in world.kind.inputs] == [".inbox/1/notes.txt"]
-    meta = await _meta(media_store, media_id)
+    meta = await meta_of(media_store, media_id)
     assert (meta.pending, meta.bound_record_kind, meta.bound_record_id) == (False, _NOTE, "n-1")
 
 
@@ -264,7 +259,7 @@ async def test_a_holder_lost_during_the_shaping_leaves_the_next_holder_to_shape_
     await delivering
 
     assert [handed.attachments[0].path for handed in world.kind.inputs] == [".inbox/1/notes.txt"]
-    assert (await _meta(media_store, media_id)).bound_record_id == "n-1"
+    assert (await meta_of(media_store, media_id)).bound_record_id == "n-1"
 
 
 async def test_a_media_lost_between_its_admission_and_its_turn_s_start_fails_the_turn_at_its_placement(

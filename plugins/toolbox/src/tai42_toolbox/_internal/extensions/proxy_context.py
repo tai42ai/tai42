@@ -14,7 +14,7 @@ host is resolved and validated (see :func:`build_route`).
 
 from __future__ import annotations
 
-import random
+import secrets
 from urllib.parse import unquote, urlparse
 
 from pydantic import Field
@@ -74,7 +74,7 @@ def _select_proxy_url(proxies: list[str] | None, settings: ProxySettings) -> str
 
     if not candidates:
         raise ValueError("No proxies available")
-    return random.choice(candidates)  # noqa: S311 non-cryptographic randomness (jitter/backoff/id)
+    return secrets.choice(candidates)
 
 
 def _unescaped(part: str | None) -> str | None:

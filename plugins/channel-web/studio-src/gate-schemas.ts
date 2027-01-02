@@ -14,14 +14,12 @@ export const webEntryCode = z.object({
   created_at: z.string(),
   expires_at: z.string().nullable(),
 });
-export type WebEntryCode = z.infer<typeof webEntryCode>;
 
 /** The gate read — the gate flag and its live codes. */
 export const webEntryGate = z.object({
   enabled: z.boolean(),
   codes: z.array(webEntryCode),
 });
-export type WebEntryGate = z.infer<typeof webEntryGate>;
 
 /** The gate flag after a write. */
 export const webEntryGateState = z.object({ enabled: z.boolean() });

@@ -75,9 +75,11 @@ async def test_pending_messages_of_an_unknown_after_is_empty(store):
 
 async def test_the_facet_forwards_pending_messages_to_the_app():
     from tai42_skeleton.app.conversations_facet import ConversationsFacet
+    from tai42_skeleton.app.server import TaiMCP
 
-    class _App:
+    class _App(TaiMCP):
         def __init__(self) -> None:
+            super().__init__(name="pending-messages")
             self.seen: str | None = None
 
         async def _conversation_pending_messages(self, *, after: str):
@@ -85,7 +87,7 @@ async def test_the_facet_forwards_pending_messages_to_the_app():
             return []
 
     app = _App()
-    facet = ConversationsFacet(app)  # pyright: ignore[reportArgumentType]
+    facet = ConversationsFacet(app)
     assert await facet.pending_messages(after="lead") == []
     assert app.seen == "lead"
 

@@ -75,9 +75,6 @@ def test_correlation_store_is_runtime_checkable_and_shaped():
     from tai42_contract.channels import Correlation, CorrelationStore
 
     class _Ok:
-        async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
-            return True
-
         async def get_correlation(self, key: str) -> Correlation | None:
             return None
 
@@ -85,14 +82,11 @@ def test_correlation_store_is_runtime_checkable_and_shaped():
             return None
 
     class _MissingRelease:
-        async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
-            return True
-
         async def get_correlation(self, key: str) -> Correlation | None:
             return None
 
-    # A fake implementing all three methods conforms structurally; one missing a
-    # method does not — the port is the full set/get/release surface, never partial.
+    # A fake implementing both methods conforms structurally; one missing a
+    # method does not — the port is the full get/release surface, never partial.
     assert isinstance(_Ok(), CorrelationStore)
     assert not isinstance(_MissingRelease(), CorrelationStore)
     assert not isinstance(object(), CorrelationStore)
@@ -115,9 +109,6 @@ def test_correlation_store_is_not_an_extension_of_channel():
             return _outcome()
 
     class _Store:
-        async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
-            return True
-
         async def get_correlation(self, key: str) -> Correlation | None:
             return None
 

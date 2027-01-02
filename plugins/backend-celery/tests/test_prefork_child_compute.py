@@ -80,7 +80,8 @@ def _fork_guarded_process() -> object:  # pragma: no cover - runs in the forked 
             raise AssertionError(
                 f"the billiard child {process.pid} did not exit within {WAIT_TIMEOUT_S}s; it was killed"
             )
-        return {**seen, "exit_code": process.exitcode}  # type: ignore[dict-item]
+        assert isinstance(seen, dict)
+        return {**seen, "exit_code": process.exitcode}
     finally:
         stop_compute_pool()
 

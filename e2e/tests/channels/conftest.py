@@ -41,4 +41,4 @@ def channel_case(
     fake_twilio: FakeTwilio,
 ) -> ChannelCase:
     stub = {"telegram": fake_telegram, "slack": fake_slack, "twilio": fake_twilio}[request.param]
-    return CASE_CLASSES[request.param](channel_stack, stub)  # type: ignore[arg-type]
+    return CASE_CLASSES[request.param](channel_stack, stub)

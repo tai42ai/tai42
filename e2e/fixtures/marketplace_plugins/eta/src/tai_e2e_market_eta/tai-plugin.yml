@@ -3,7 +3,7 @@ namespace: tai42
 name: e2e-eta
 package: tai-e2e-market-eta
 version: 0.0.0
-description: "Installable marketplace fixture plugin: an mcp-server item launching a one-tool stdio MCP server."
+description: 'Installable marketplace fixture plugin: an mcp-server item launching a one-tool stdio MCP server.'
 license: Apache-2.0
 repository: https://github.com/tai42ai/tai-e2e
 categories: [utilities]

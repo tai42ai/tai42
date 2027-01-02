@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, override
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
@@ -43,6 +43,7 @@ class ScriptedChatModel(BaseChatModel):
     _binds: list[dict[str, Any]] = PrivateAttr(default_factory=list)
 
     @property
+    @override
     def _llm_type(self) -> str:
         return "scripted"
 
@@ -56,7 +57,7 @@ class ScriptedChatModel(BaseChatModel):
         """The tool names and keywords of each ``bind_tools`` call, in order."""
         return self._binds
 
-    def bind_tools(self, tools: Any, **kwargs: Any) -> ScriptedChatModel:  # type: ignore[override]
+    def bind_tools(self, tools: Any, **kwargs: Any) -> ScriptedChatModel:
         names = [tool["name"] if isinstance(tool, dict) else tool.name for tool in tools]
         self._binds.append({"tools": names, **kwargs})
         return self

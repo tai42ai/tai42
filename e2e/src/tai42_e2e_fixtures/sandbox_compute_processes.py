@@ -7,11 +7,9 @@ which every descendant inherits. A program started with an environment of its ow
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import os
 import signal
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +17,8 @@ from typing import Final
 
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.sandbox import ComputeHolder
+
+from tai42_e2e_waiting import WaitTimeoutError, wait_for_async
 
 #: The variable of an exec's environment that names its compute directory.
 COMPUTE_VARIABLE: Final = "SANDBOX_FAKE_COMPUTE"
@@ -46,23 +46,28 @@ async def end_fallen_processes(parent: Path) -> None:
 
 
 async def _end_processes(of: Callable[[Path], bool]) -> list[ComputeProcess]:
-    deadline = time.monotonic() + _END_WAIT_SECONDS
     ended: dict[ComputeHolder, ComputeProcess] = {}
-    # Read again after each kill: a process may have started another one meanwhile.
-    while found := _processes(of):
-        processes = [process.holder for process in found]
-        ended |= {process.holder: process for process in found}
-        if time.monotonic() > deadline:
-            pids = ", ".join(str(process.pid) for process in processes)
-            raise SandboxError(
-                f"the compute's processes {pids} still run {_END_WAIT_SECONDS:g} seconds after their kill"
-            )
-        for process in processes:
+    found: list[ComputeProcess] = []
+
+    async def none_runs() -> bool:
+        # Read again after each kill: a process may have started another one meanwhile.
+        found[:] = _processes(of)
+        ended.update({process.holder: process for process in found})
+        for process in found:
             # The pid may be another process's by now.
-            if process.stands():
+            if process.holder.stands():
                 with contextlib.suppress(ProcessLookupError):
-                    os.kill(process.pid, signal.SIGKILL)
-        await asyncio.sleep(_POLL_SECONDS)  # noqa: TID251 — a killed process that is no child gives no signal of its end
+                    os.kill(process.holder.pid, signal.SIGKILL)
+        return not found
+
+    try:
+        # A killed process that is no child gives no signal of its end.
+        await wait_for_async(none_runs, deadline=_END_WAIT_SECONDS, interval=_POLL_SECONDS)
+    except WaitTimeoutError as exc:
+        pids = ", ".join(str(process.holder.pid) for process in found)
+        raise SandboxError(
+            f"the compute's processes {pids} still run {_END_WAIT_SECONDS:g} seconds after their kill"
+        ) from exc
     return list(ended.values())
 
 

@@ -42,6 +42,7 @@ from tai42_skeleton.tools.binding_save import validate_binding
 from .._fakes.states_gate import set_states_service_gate
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .conftest import FakeStatesPg
+from .fake_service_store import app_of, states_facet_over
 
 pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment")
 
@@ -90,7 +91,7 @@ _GAMMA = _template(
 @pytest.fixture
 async def facet(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch):
     set_states_service_gate(monkeypatch, configured=True)
-    with tai42_app.bound(SimpleNamespace(storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))):  # type: ignore[arg-type]
+    with tai42_app.bound(SimpleNamespace(storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))):
         svc = StatesService(store=PostgresStatesStore())
         await svc.put_declaration(
             StateDeclaration(
@@ -104,7 +105,7 @@ async def facet(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch):
             await svc.put_template(StateTemplateDocument.model_validate(doc), replace=False)
         await svc.attach("probe-state", "alpha", AttachBody(path=["a"]))
         await svc.attach("probe-state", "beta", AttachBody(path=["b"]))
-        yield StatesFacet(SimpleNamespace(_states_service=svc))  # type: ignore[arg-type]
+        yield states_facet_over(svc)
 
 
 async def test_an_unqualified_name_resolves_to_its_one_declaring_template(facet: StatesFacet) -> None:
@@ -285,10 +286,10 @@ async def test_the_binding_validation_resolves_an_attached_states_named_referenc
             )
         ]
     )
-    app = SimpleNamespace(states=facet, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer(), provider=None))
-    await validate_binding(app, binding, holder=None)  # type: ignore[arg-type]  # warm the catalog snapshot
+    app = app_of(states=facet, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer(), provider=None))
+    await validate_binding(app, binding, holder=None)
     states_pg.executed.clear()
-    await validate_binding(app, binding, holder=None)  # type: ignore[arg-type]
+    await validate_binding(app, binding, holder=None)
     assert [sql.split(" WHERE ")[0] for sql, _params in states_pg.executed] == [
         "SELECT version, subject_kinds, default_subject_kind, ownership FROM state_declarations",
         "SELECT version FROM state_declarations",

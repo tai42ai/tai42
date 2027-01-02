@@ -120,7 +120,7 @@ def runtime_import_offenders(package: str, allowed: frozenset[str]) -> list[str]
     The walk runs under this interpreter, so it judges the environment the caller runs in. Raises
     :class:`ImportWalkError` with the walk's output when the walk exits non-zero.
     """
-    result = subprocess.run(  # noqa: S603 fixed argv: this interpreter, the walk program, a package name
+    result = subprocess.run(  # noqa: S603 - this interpreter, the walk program, a package name
         [sys.executable, "-c", _RUNTIME_WALK, package],
         capture_output=True,
         text=True,

@@ -15,11 +15,12 @@ import logging
 import math
 from collections.abc import Awaitable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, cast, override
 from urllib.parse import parse_qs, urlsplit
 
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 from tai42_kit.clients.settings import RedisConnectionSettings
-from tai42_kit.llm.checkpoint.ledger import as_utc
+from tai42_kit.llm.checkpoint.ledger import FinishedThreadLedger, as_utc
 from tai42_kit.llm.checkpoint.providers import CheckpointProvider, CheckpointProviderFacts, register_checkpoint_provider
 from tai42_kit.llm.checkpoint.store_format import generation_marker
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
@@ -84,7 +85,7 @@ class RedisHandle:
     search_client: AsyncRedis
 
 
-class RedisFinishedThreadLedger:
+class RedisFinishedThreadLedger(FinishedThreadLedger):
     """The ledger of a Redis checkpoint store: a sorted set on the kit's own client.
 
     A thread's waiting retention is the TTL its saver stamps on every key it writes, so ``start``
@@ -98,6 +99,7 @@ class RedisFinishedThreadLedger:
         """``client``: the Redis client the kit built for the checkpoint saver."""
         self._client = client
 
+    @override
     async def start(self, thread_ids: Sequence[str], retention: ThreadRetention | None) -> None:
         """Remove the finished marks of ``thread_ids``."""
         await self.forget(thread_ids)
@@ -119,7 +121,7 @@ class RedisFinishedThreadLedger:
         members = await self._client.zrangebyscore(
             REDIS_FINISHED_THREADS_KEY, "-inf", as_utc(cutoff).timestamp(), start=0, num=limit
         )
-        return [member.decode() if isinstance(member, bytes) else member for member in members]
+        return [redis_text(member) for member in members]
 
     async def forget(self, thread_ids: Sequence[str]) -> None:
         """Remove ``thread_ids`` from the ledger."""
@@ -128,10 +130,12 @@ class RedisFinishedThreadLedger:
             return
         await self._client.zrem(REDIS_FINISHED_THREADS_KEY, *thread_ids)
 
+    @override
     async def declared_waiting(self, thread_ids: Sequence[str]) -> dict[str, int]:
         """Always empty: the waiting retention lives on the thread's own keys."""
         return {}
 
+    @override
     async def stale_threads(self, saver: BaseCheckpointSaver, *, now: datetime, default_minutes: int) -> list[str]:
         """Always empty: every key a write stamps carries the thread's waiting retention as its TTL.
 
@@ -237,7 +241,7 @@ class RedisCheckpointValueStore:
     async def held_digests(self, thread_id: str) -> set[str]:
         """Every digest the thread's index lists."""
         members = await cast("Awaitable[set[Any]]", self._client.smembers(self.index_key(thread_id)))
-        return {member.decode() if isinstance(member, bytes) else str(member) for member in members}
+        return {redis_text(member) for member in members}
 
     async def thread_key_pages(self, thread_id: str) -> AsyncIterator[list[str]]:
         """Every key the store holds for ``thread_id``, in pages: the index and the values it lists."""
@@ -417,6 +421,7 @@ class RedisCheckpointProvider(CheckpointProvider):
                     pipeline.expireat(key, at, gt=True)
                 await pipeline.execute()
 
+    @override
     def serializer(
         self, saver: BaseCheckpointSaver, compress_threshold: int | None
     ) -> tuple[Any, CheckpointCodec | None]:
@@ -426,6 +431,7 @@ class RedisCheckpointProvider(CheckpointProvider):
 
         return FaithfulRedisSerializer(), RedisFaithfulCodec(compress_threshold)
 
+    @override
     def value_encoding(self, saver: BaseCheckpointSaver, compress_threshold: int | None) -> RedisJsonValueEncoding:
         """The faithful JSON text, compressed above ``compress_threshold``."""
         from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer
@@ -484,7 +490,7 @@ class RedisCheckpointProvider(CheckpointProvider):
 
     async def recorded_generation(self, resource: CheckpointResource) -> int | None:
         """The generation the marker key holds; a marker that is not a number raises."""
-        return generation_marker(await resource.handle.client.get(REDIS_FORMAT_KEY))
+        return generation_marker(await redis_key_text(resource.handle.client, REDIS_FORMAT_KEY))
 
     async def record_generation(self, resource: CheckpointResource, generation: int) -> None:
         """Set the marker key unless it is set."""

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, override
 
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -22,6 +22,7 @@ from tai42_contract.monitoring import (
     MetricsResult,
     MonitoringFilter,
     MonitoringObservation,
+    MonitoringReader,
     MonitoringReadNotSupportedError,
     MonitoringTrace,
     ObservationNotFoundError,
@@ -84,7 +85,7 @@ def span_to_observation(span: ReadableSpan, *, with_payloads: bool = True) -> Mo
     )
 
 
-class InMemoryOtelReader:
+class InMemoryOtelReader(MonitoringReader):
     """A ``MonitoringReader`` over an ``InMemorySpanExporter``'s finished spans."""
 
     def __init__(self, exporter: InMemorySpanExporter) -> None:
@@ -132,10 +133,12 @@ class InMemoryOtelReader:
         """No measure and no dimension is served."""
         return MetricsCapability(measures=frozenset(), dimensions=frozenset())
 
+    @override
     async def query_metrics(self, query: MetricsQuery) -> MetricsResult:
         """Not supported."""
         raise MonitoringReadNotSupportedError(_NOT_SUPPORTED)
 
+    @override
     async def list_spans_in_window(
         self,
         t0: datetime,

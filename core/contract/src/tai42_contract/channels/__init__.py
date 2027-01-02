@@ -32,6 +32,9 @@ reports that window as a :class:`ReplyWindow` through its optional ``reply_windo
 
 from __future__ import annotations
 
+# The caps imported ``as`` their own names, here and below, are importable from this package though not in
+# its ``*`` export.
+from tai42_contract.channels.addresses import NOTIFICATION_ADDRESS_MAX_CHARS as NOTIFICATION_ADDRESS_MAX_CHARS
 from tai42_contract.channels.composition import check_interactive_composition
 from tai42_contract.channels.correlation import Correlation, CorrelationStore
 from tai42_contract.channels.delivery import ChannelAddress, ChannelDelivery, MessageReaction, SendOutcome
@@ -50,13 +53,8 @@ from tai42_contract.channels.inbound import (
     MessageReactionIn,
     ReactionClaim,
 )
-
-# Message/address caps and per-option caps are part of the channels attribute surface
-# (read by the conversations part shapes and by the ask/notify helpers) though not in the
-# ``*`` export; the explicit-alias re-export keeps them importable from this package.
-from tai42_contract.channels.notification import NOTIFICATION_ADDRESS_MAX_CHARS as NOTIFICATION_ADDRESS_MAX_CHARS
 from tai42_contract.channels.notification import NOTIFICATION_MESSAGE_MAX_CHARS as NOTIFICATION_MESSAGE_MAX_CHARS
-from tai42_contract.channels.notification import ChannelNotification
+from tai42_contract.channels.notification import ChannelNotification, MessageContent
 from tai42_contract.channels.options import (
     NOTIFICATION_FOOTER_MAX_CHARS,
     NOTIFICATION_SECTIONS_MAX,
@@ -99,6 +97,7 @@ __all__ = [
     "InboundAnswerResult",
     "InboundBridge",
     "LinkOption",
+    "MessageContent",
     "MessageReaction",
     "MessageReactionIn",
     "Option",

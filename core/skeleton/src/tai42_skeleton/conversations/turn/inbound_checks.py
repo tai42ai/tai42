@@ -9,8 +9,8 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.conversations import validate_inbound_form
-from tai42_contract.interactions import LocationElement, MediaItem, check_media_list, media_as_sent
-from tai42_contract.interactions.models import check_form_tag
+from tai42_contract.interactions import LocationElement, MediaItem
+from tai42_contract.interactions.models import check_form_tag, media_list_as_sent
 
 
 def _checked_params(params: dict[str, str] | None) -> dict[str, str] | None:
@@ -22,10 +22,10 @@ def _checked_params(params: dict[str, str] | None) -> dict[str, str] | None:
     if params is None:
         return None
     if not isinstance(params, dict):
-        raise ValueError(f"params must be a dict or None, got {type(params).__name__}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(f"params must be a dict or None, got {type(params).__name__}")  # noqa: TRY004 - accept refuses wrong params by ValueError before any write, as it does a wrong form
     for key, value in params.items():
         if not isinstance(key, str) or not isinstance(value, str):
-            raise ValueError("params must map str keys to str values")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+            raise ValueError("params must map str keys to str values")  # noqa: TRY004 - an entry of the wrong type is refused by ValueError as params that are no dict are
     return params
 
 
@@ -70,8 +70,7 @@ def _checked_attachments(attachments: list[MediaItem] | None) -> list[MediaItem]
     """
     if attachments is None:
         return None
-    check_media_list(attachments)
-    return [media_as_sent(item) for item in attachments]
+    return media_list_as_sent(attachments)
 
 
 def _checked_location(location: LocationElement | None) -> LocationElement | None:

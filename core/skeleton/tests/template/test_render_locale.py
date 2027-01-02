@@ -44,30 +44,30 @@ async def test_locale_variant_chain_prefers_specific_then_language_then_default(
             "welcome@he-IL": "shalom israel",
         }
     )
-    assert await manager.render_by_id("welcome", locales=("he-IL", "he")) == "shalom israel"
-    assert await manager.render_by_id("welcome", locales=("he",)) == "shalom"
+    assert await manager.render_templated_text(TemplatedText(id="welcome"), ("he-IL", "he")) == "shalom israel"
+    assert await manager.render_templated_text(TemplatedText(id="welcome"), ("he",)) == "shalom"
     # No he-IL variant present -> falls back to the language variant.
     manager2 = _manager({"welcome": "default", "welcome@he": "shalom"})
-    assert await manager2.render_by_id("welcome", locales=("he-IL", "he")) == "shalom"
+    assert await manager2.render_templated_text(TemplatedText(id="welcome"), ("he-IL", "he")) == "shalom"
     # No locale variant at all -> the bare default variant is the last chain link.
-    assert await manager2.render_by_id("welcome", locales=("en-US", "en")) == "default"
+    assert await manager2.render_templated_text(TemplatedText(id="welcome"), ("en-US", "en")) == "default"
 
 
 async def test_the_languages_are_tried_in_their_order_before_the_bare_id() -> None:
     manager = _manager({"welcome": "default", "welcome@it": "ciao", "welcome@he": "shalom"})
-    assert await manager.render_by_id("welcome", locales=("de-CH", "de", "it", "he")) == "ciao"
-    assert await manager.render_by_id("welcome", locales=("he", "it")) == "shalom"
+    assert await manager.render_templated_text(TemplatedText(id="welcome"), ("de-CH", "de", "it", "he")) == "ciao"
+    assert await manager.render_templated_text(TemplatedText(id="welcome"), ("he", "it")) == "shalom"
 
 
 async def test_no_variant_and_no_default_refuses_loudly() -> None:
     manager = _manager({"welcome@fr": "bonjour"})
     with pytest.raises(TemplateNotFoundError, match=r"welcome.*he"):
-        await manager.render_by_id("welcome", locales=("he",))
+        await manager.render_templated_text(TemplatedText(id="welcome"), ("he",))
 
 
 async def test_none_locale_renders_bare_template_unchanged() -> None:
     manager = _manager({"welcome": "hi {{ name }}", "welcome@he": "shalom"})
-    assert await manager.render_by_id("welcome", {"name": "Ada"}, locales=()) == "hi Ada"
+    assert await manager.render_templated_text(TemplatedText(id="welcome", kwargs={"name": "Ada"}), ()) == "hi Ada"
 
 
 async def test_list_format_uses_the_render_locale() -> None:

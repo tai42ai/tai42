@@ -34,13 +34,13 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from importlib import import_module
 from typing import TYPE_CHECKING, Any, Final
 
 from tai42_kit.llm.checkpoint import checkpoint_provider_facts, delete_checkpoint_thread, live_threads
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
 from tai42_kit.llm.settings import llm_provider_settings
 
-from tai42_skeleton.interactions import checkpoint_liveness  # noqa: F401 -- registers the interactions filter
 from tai42_skeleton.operations import operation
 from tai42_skeleton.operations.checkpoint_metrics import sweep_spared_counter
 from tai42_skeleton.operations.response_models.checkpoints import CheckpointSweepResult
@@ -48,6 +48,9 @@ from tai42_skeleton.operations.response_models.checkpoints import CheckpointSwee
 if TYPE_CHECKING:
     from langgraph.checkpoint.base import BaseCheckpointSaver
     from tai42_kit.llm.checkpoint import FinishedThreadLedger
+
+# Registers the interactions' live-thread filter.
+import_module("tai42_skeleton.interactions.checkpoint_liveness")
 
 logger = logging.getLogger(__name__)
 

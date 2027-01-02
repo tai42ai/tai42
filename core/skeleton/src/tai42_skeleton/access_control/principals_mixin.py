@@ -24,17 +24,20 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg.errors import UniqueViolation
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
 from tai42_contract.access_control import DISABLED_CLAIM
 from tai42_contract.access_control.models import AccessPolicy, PrincipalKind
 from tai42_contract.accounts.errors import LastAdminError
-from tai42_kit.clients.impl.postgres import Json, read_connection
+from tai42_kit.clients.impl.postgres import read_connection
 
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_CREATED_BY, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.policy_rows import (
+    LOCKED_POLICY_SQL,
+    POLICY_SQL,
+    insert_policy_body,
     policy_body_from_row,
     refuse_empty_policy_edit,
     resolve_policy_restore,
@@ -52,7 +55,7 @@ from tai42_skeleton.db.lock_keys import FIRST_PRINCIPAL_LOCK_KEY
 LAST_ADMIN_MESSAGE = "the last enabled admin principal cannot be demoted, disabled or deleted"
 
 # The principal row shape every principal read/insert returns, in one place.
-_PRINCIPAL_COLUMNS = "user_id, kind, display_name, created_by, disabled, created_at"
+_PRINCIPAL_COLUMNS = sql.SQL("user_id, kind, display_name, created_by, disabled, created_at")
 
 # Whether the deployment is initialised: a principal other than the deployment's own exists. Its one parameter is
 # ``DEPLOYMENT_KIND``.
@@ -117,7 +120,7 @@ async def _target_is_enabled_admin_on_cursor(cur: Any, user_id: str) -> bool:
     with no enabled admin.
     """
     await cur.execute(
-        "SELECT scopes, policy_data, condition FROM access_control_policies WHERE user_id = %s",
+        POLICY_SQL,
         (user_id,),
     )
     row = await cur.fetchone()
@@ -144,7 +147,7 @@ async def _apply_disabled_on_cursor(cur: Any, user_id: str, disabled: bool) -> d
     if cur.rowcount == 0:
         raise KeyError(f"cannot set disabled marker for unknown principal: {user_id!r}")
     await cur.execute(
-        "SELECT scopes, policy_data, condition FROM access_control_policies WHERE user_id = %s FOR UPDATE",
+        LOCKED_POLICY_SQL,
         (user_id,),
     )
     row = await cur.fetchone()
@@ -172,14 +175,17 @@ async def _insert_principal_on_cursor(
     refuse_reserved_principal_identity(user_id, kind)
     try:
         await cur.execute(
-            f"INSERT INTO access_control_principals (user_id, kind, display_name, created_by) "  # noqa: S608 constant column list, not user input
-            f"VALUES (%s, %s, %s, %s) RETURNING {_PRINCIPAL_COLUMNS}",
+            sql.SQL(
+                "INSERT INTO access_control_principals (user_id, kind, display_name, created_by) "
+                "VALUES (%s, %s, %s, %s) RETURNING {columns}"
+            ).format(columns=_PRINCIPAL_COLUMNS),
             (user_id, kind, display_name, created_by),
         )
     except UniqueViolation as exc:
         raise ValueError(f"principal already exists: {user_id!r}") from exc
     row = await cur.fetchone()
-    assert row is not None  # noqa: S101 — INSERT ... RETURNING always yields the inserted row
+    if row is None:
+        raise RuntimeError("the insert returned no principal row")
     return _principal_row(row)
 
 
@@ -189,7 +195,9 @@ async def _principal_rows_on(conn: AsyncConnection[TupleRow], user_ids: Collecti
         return {}
     async with conn.cursor() as cur:
         await cur.execute(
-            f"SELECT {_PRINCIPAL_COLUMNS} FROM access_control_principals WHERE user_id = ANY(%s)",  # noqa: S608 constant column list, not user input
+            sql.SQL("SELECT {columns} FROM access_control_principals WHERE user_id = ANY(%s)").format(
+                columns=_PRINCIPAL_COLUMNS
+            ),
             (sorted(set(user_ids)),),
         )
         rows = await cur.fetchall()
@@ -266,7 +274,9 @@ class PrincipalGuard:
         The authoritative row the refusal and mutation decide on, never a pre-lock snapshot.
         """
         await self._cur.execute(
-            f"SELECT {_PRINCIPAL_COLUMNS} FROM access_control_principals WHERE user_id = %s FOR UPDATE",  # noqa: S608 constant column list, not user input
+            sql.SQL("SELECT {columns} FROM access_control_principals WHERE user_id = %s FOR UPDATE").format(
+                columns=_PRINCIPAL_COLUMNS
+            ),
             (user_id,),
         )
         row = await self._cur.fetchone()
@@ -309,7 +319,7 @@ class PrincipalGuard:
     async def policy_body(self, user_id: str) -> dict[str, Any] | None:
         """The target's policy body locked ``FOR UPDATE`` under the guard, or ``None`` when it has none."""
         await self._cur.execute(
-            "SELECT scopes, policy_data, condition FROM access_control_policies WHERE user_id = %s FOR UPDATE",
+            LOCKED_POLICY_SQL,
             (user_id,),
         )
         row = await self._cur.fetchone()
@@ -325,10 +335,7 @@ class PrincipalGuard:
             await self._store._lock_and_validate_scopes(self._cur, body["scopes"])
         await self._write_own_policy(user_id, body)
         if self._cur.rowcount == 0:
-            await self._cur.execute(
-                "INSERT INTO access_control_policies (user_id, scopes, policy_data, condition) VALUES (%s, %s, %s, %s)",
-                (user_id, body["scopes"], Json(body["policy_data"]), Json(body["condition"])),
-            )
+            await insert_policy_body(self._cur, user_id, body)
 
     async def update_policy_fields(self, user_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
         """A partial policy edit under the guard, refused when it demotes the last enabled admin.
@@ -480,8 +487,9 @@ class PrincipalsStoreMixin(ABC):
             conn.cursor() as cur,
         ):
             await cur.execute(
-                "SELECT user_id, kind, display_name, created_by, disabled, created_at "
-                "FROM access_control_principals WHERE user_id = %s",
+                sql.SQL("SELECT {columns} FROM access_control_principals WHERE user_id = %s").format(
+                    columns=_PRINCIPAL_COLUMNS
+                ),
                 (user_id,),
             )
             row = await cur.fetchone()
@@ -495,8 +503,9 @@ class PrincipalsStoreMixin(ABC):
             conn.cursor() as cur,
         ):
             await cur.execute(
-                "SELECT user_id, kind, display_name, created_by, disabled, created_at "
-                "FROM access_control_principals ORDER BY created_at, user_id"
+                sql.SQL("SELECT {columns} FROM access_control_principals ORDER BY created_at, user_id").format(
+                    columns=_PRINCIPAL_COLUMNS
+                )
             )
             rows = await cur.fetchall()
         return [_principal_row(row) for row in rows]
@@ -522,8 +531,9 @@ class PrincipalsStoreMixin(ABC):
             conn.cursor() as cur,
         ):
             await cur.execute(
-                "UPDATE access_control_principals SET display_name = %s WHERE user_id = %s "
-                "RETURNING user_id, kind, display_name, created_by, disabled, created_at",
+                sql.SQL(
+                    "UPDATE access_control_principals SET display_name = %s WHERE user_id = %s RETURNING {columns}"
+                ).format(columns=_PRINCIPAL_COLUMNS),
                 (display_name, user_id),
             )
             row = await cur.fetchone()

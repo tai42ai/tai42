@@ -126,12 +126,14 @@ class CheckpointProvider(ABC):
         """
         raise NotImplementedError(f"the {self.name!r} checkpoint provider keeps no thread longer")
 
-    def check_thread_name(self, name: str) -> None:
+    def check_thread_name(self, name: str) -> None:  # noqa: ARG002 - the hook's own name for what every override reads
         """Raise where the store cannot keep a thread of ``name``; nothing is written. Default: every name is kept."""
         return
 
     def serializer(
-        self, saver: BaseCheckpointSaver, compress_threshold: int | None
+        self,
+        saver: BaseCheckpointSaver,
+        compress_threshold: int | None,  # noqa: ARG002 - read by the stores whose codec compresses; this default has none
     ) -> tuple[Any, CheckpointCodec | None]:
         """The serializer the kit guards on ``saver`` and the codec it installs around it.
 

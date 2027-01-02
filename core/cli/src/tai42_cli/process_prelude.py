@@ -53,10 +53,10 @@ def relaunch(name: str, env: Mapping[str, str]) -> NoReturn:
     flushed first: the new image does not inherit the buffers of this one, and no ``atexit`` hook
     of this image runs.
     """
-    sys.stdout.flush()  # noqa: TID251 flushed, not written
-    sys.stderr.flush()  # noqa: TID251 flushed, not written
-    # This interpreter, this module and the process's own arguments: nothing reaches a shell.
-    os.execve(sys.executable, [sys.executable, "-P", "-m", _ENTRY_MODULE, name, *sys.argv[1:]], dict(env))  # noqa: S606
+    sys.stdout.flush()  # noqa: TID251 - flushed before the process is replaced, not written
+    sys.stderr.flush()  # noqa: TID251 - flushed before the process is replaced, not written
+    argv = [sys.executable, "-P", "-m", _ENTRY_MODULE, name, *sys.argv[1:]]
+    os.execve(sys.executable, argv, dict(env))  # noqa: S606 - this interpreter on its own arguments; a shell is unwanted
 
 
 def _main() -> None:

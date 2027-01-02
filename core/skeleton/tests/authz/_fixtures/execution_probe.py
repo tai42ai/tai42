@@ -58,7 +58,7 @@ async def exec_probe_item(target: str, mark: str = "") -> str:
     return f"item:{target}:{mark}"
 
 
-fenced_route = register_operation_route(
+register_operation_route(
     tai42_app,
     operation_metadata_of(exec_probe_fenced),
     path="/api/exec-probe/{target}/fenced",
@@ -67,7 +67,7 @@ fenced_route = register_operation_route(
     door=TEST_ROUTES_DOOR.name,
 )
 
-read_route = register_operation_route(
+register_operation_route(
     tai42_app,
     operation_metadata_of(exec_probe_read),
     path="/api/exec-probe/read",
@@ -76,7 +76,7 @@ read_route = register_operation_route(
     door=TEST_ROUTES_DOOR.name,
 )
 
-item_route = register_operation_route(
+register_operation_route(
     tai42_app,
     operation_metadata_of(exec_probe_item),
     path="/api/exec-probe/{target}/item",

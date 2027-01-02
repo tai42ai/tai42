@@ -64,16 +64,17 @@ from tai42_skeleton.app.epoch import Epoch, current_epoch, current_epoch_or_none
 from tai42_skeleton.app.epoch_build import build_and_swap_epoch
 from tai42_skeleton.app.importer import import_or_reload_package
 from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
-from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 from tai42_skeleton.app.reload_gate import hold_recorded, recorded_wait, reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from ._admitted_request import served_request
+from ._asgi_ends import unread, unsent
 from ._boot_generation import ClosingSupervisor, SentinelServingApp, epoch_state_reset, install_boot, serve_sentinel
 from ._deferred_retire_tail import deferred_tails_finished
 from ._drain_report import DRAIN_ERROR
+from ._lifecycle_without_server import LifecycleWithoutServer
 
 pytestmark = pytest.mark.usefixtures(epoch_state_reset.__name__)
 
@@ -225,8 +226,8 @@ def _write_plugin_package(root: Path) -> None:
     """
     package = root / "epochplug"
     package.mkdir()
-    (package / "__init__.py").write_text("from epochplug.settings import EpochPlugSettings  # noqa: F401\n")
-    (package / "provider.py").write_text("from epochplug.settings import EpochPlugSettings  # noqa: F401\n")
+    (package / "__init__.py").write_text("from epochplug.settings import EpochPlugSettings\n")
+    (package / "provider.py").write_text("from epochplug.settings import EpochPlugSettings\n")
     (package / "settings.py").write_text(
         "from typing import ClassVar\n"
         "from pydantic_settings import SettingsConfigDict\n"
@@ -303,7 +304,7 @@ async def test_a_persist_that_raises_between_the_build_and_the_swap_discards_the
     refused = OSError(16, "Device or resource busy")
 
     async def _build(epoch: Epoch) -> SentinelServingApp:
-        epoch.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
+        epoch.supervisor = ClosingSupervisor(closed)
         return SentinelServingApp("should-not-serve")
 
     def _persist() -> None:
@@ -420,6 +421,8 @@ async def test_a_discarded_build_leaves_no_settings_group() -> None:
             env_prefix_owned: ClassVar[bool] = True
             size: int = 1
 
+        probe = f"{_ProbeSettings.__module__}.{_ProbeSettings.__qualname__}"
+        assert probe in [group.qualname for group in registered_settings()]
         assert "ZZPROBE_" in owned_env_prefixes()
         raise RuntimeError("deliberate build failure")
 
@@ -735,13 +738,13 @@ async def test_admission_counter_tracks_in_flight() -> None:
         assert ep.in_flight == (1 if scope["type"] == "http" else 0)
         served.append(scope["type"])
 
-    wrapper = EpochAdmissionApp(_inner, ep)  # type: ignore[arg-type]
-    await wrapper({"type": "http"}, None, None)  # type: ignore[arg-type]
+    wrapper = EpochAdmissionApp(_inner, ep)
+    await wrapper({"type": "http"}, unread, unsent)
     assert ep.in_flight == 0
     assert served == ["http"]
 
     # A non-HTTP scope passes through uncounted.
-    await wrapper({"type": "lifespan"}, None, None)  # type: ignore[arg-type]
+    await wrapper({"type": "lifespan"}, unread, unsent)
     assert ep.in_flight == 0
 
 
@@ -766,7 +769,7 @@ async def test_a_drain_exempt_stream_does_not_block_the_retire_drain(monkeypatch
     boot = current_epoch()
     closed: list[str] = []
 
-    boot.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(closed)
     boot.admit()  # the SSE request, admitted on this generation
     token = admission_mod._admission.set(admission_mod.Admission(epoch=boot, kind="served_request"))
     try:
@@ -808,7 +811,7 @@ async def test_a_non_exempt_in_flight_request_is_drained_before_aclose() -> None
     boot = current_epoch()
     order: list[str] = []
 
-    boot.supervisor = ClosingSupervisor(order, "aclose")  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(order, "aclose")
     boot.admit()  # a normal request, in flight and NOT exempt
 
     async def _finish_shortly() -> None:
@@ -840,7 +843,7 @@ async def test_admission_wrapper_releases_an_exempt_stream_exactly_once() -> Non
     async def _sse_app(scope, receive, send) -> None:
         admission_mod.mark_current_request_drain_exempt()  # request B (the SSE) exempts itself
 
-    await EpochAdmissionApp(_sse_app, boot)({"type": "http"}, None, None)  # type: ignore[arg-type]
+    await EpochAdmissionApp(_sse_app, boot)({"type": "http"}, unread, unsent)
     # B released its slot exactly once; the wrapper did NOT release again, so A's slot survives.
     assert boot.in_flight == 1
     boot.release()  # cleanup A
@@ -886,7 +889,7 @@ async def test_exemption_takes_effect_through_a_real_streaming_response() -> Non
         return None
 
     scope = {"type": "http", "method": "GET", "path": "/api/interactions/stream", "http_version": "1.1", "headers": []}
-    served = asyncio.create_task(EpochAdmissionApp(_app, ep)(scope, _receive, _send))  # type: ignore[arg-type]
+    served = asyncio.create_task(EpochAdmissionApp(_app, ep)(scope, _receive, _send))
     try:
         await asyncio.wait_for(exempted.wait(), timeout=WAIT_TIMEOUT_S)
         # The stream is STILL open (blocked on ``unblock``) yet the generation reads IDLE — the
@@ -947,7 +950,7 @@ async def test_reload_over_session_manager_defers_supervisor_close(monkeypatch: 
     install_boot("boot-app")
     boot = current_epoch()
     closed: list[str] = []
-    boot.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(closed)
     swapped = asyncio.Event()
     answer = asyncio.Event()
     drains = _time_drains(monkeypatch, boot)
@@ -1002,7 +1005,7 @@ async def test_a_driver_answering_past_the_drain_budget_keeps_its_transport(capl
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     budget = 0.05
 
     async def _driver() -> None:
@@ -1036,7 +1039,7 @@ async def test_a_request_waiting_on_the_gate_is_never_severed() -> None:
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
 
     async def _waiter() -> None:
         async with reload_gate.driving():
@@ -1071,7 +1074,7 @@ async def test_a_request_waiting_on_a_recorded_lock_held_outside_the_generation_
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     lock = ProcessLock()
     let_go = asyncio.Event()
 
@@ -1126,7 +1129,7 @@ async def test_a_request_in_a_recorded_wait_past_the_drain_budget_is_never_sever
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     budget = 0.05
     job_done = asyncio.Event()
 
@@ -1171,7 +1174,7 @@ async def test_an_engaged_retire_drains_its_client_pools_only_after_the_recorded
     boot = current_epoch()
     retired_number = boot.number
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     job_done = asyncio.Event()
 
     async def _record_pool_drain(number: int, deadline: float) -> None:
@@ -1264,7 +1267,7 @@ async def test_a_pass_through_waiter_is_ordinary_work_once_the_gate_turns_over(
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     budget = 0.1
     release = asyncio.Event()
 
@@ -1381,7 +1384,7 @@ async def test_retire_closes_the_previous_generations_serving_lifespan() -> None
 
     closed: list[str] = []
 
-    boot_epoch.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
+    boot_epoch.supervisor = ClosingSupervisor(closed)
 
     await build_and_swap_epoch(
         {"K": "v"},
@@ -1420,7 +1423,7 @@ async def test_a_reload_cancelled_after_the_build_finished_closes_the_new_genera
                 lifespan_exited.set()
 
     async def _build(epoch: Epoch) -> SentinelServingApp:
-        supervisor = SubAppLifespan(_LifespanApp())  # type: ignore[arg-type]
+        supervisor = SubAppLifespan(_LifespanApp())
         await supervisor.start()
         epoch.supervisor = supervisor
         # The waiter below wakes before the reload does: the build sets the event and
@@ -1457,7 +1460,7 @@ async def test_a_reload_cancelled_after_the_swap_runs_the_post_swap_handlers_the
     app_state = install_boot("boot-app")
     boot_epoch = current_epoch()
     closed: list[str] = []
-    boot_epoch.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
+    boot_epoch.supervisor = ClosingSupervisor(closed)
     reached, resume = asyncio.Event(), asyncio.Event()
     handlers_ran: list[Epoch] = []
 
@@ -1503,7 +1506,7 @@ async def test_a_build_failing_after_its_lifespan_entered_closes_that_lifespan()
     closed: list[str] = []
 
     async def _build(epoch: Epoch) -> SentinelServingApp:
-        epoch.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
+        epoch.supervisor = ClosingSupervisor(closed)
         raise RuntimeError("deliberate failure after the lifespan entered")
 
     with pytest.raises(RuntimeError, match="after the lifespan entered"):
@@ -1543,7 +1546,7 @@ async def test_a_proven_build_is_discarded_with_the_live_epoch_untouched(caplog:
         seen.append(os.environ["TAI_EPOCH_TEST_KEY"])
 
     async def _build(epoch: Epoch) -> SentinelServingApp:
-        epoch.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
+        epoch.supervisor = ClosingSupervisor(closed)
         return SentinelServingApp("proven")
 
     with caplog.at_level("ERROR"):
@@ -1911,7 +1914,7 @@ async def _door_reload_with_a_concurrent_request(
     )
     boot = current_epoch()
     order: list[str] = []
-    boot.supervisor = ClosingSupervisor(order)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(order)
     boot.admit()  # the concurrent request
     answered = asyncio.get_running_loop().create_future()
     swapped = asyncio.Event()
@@ -2117,23 +2120,26 @@ def test_epoch_handlers_dedup_and_preserve_order() -> None:
     def rehydrate_sub_mcp() -> None: ...
     def reset_reserved_paths() -> None: ...
 
-    class _App:
-        def __init__(self) -> None:
-            # Presets registered before sub-MCP on startup (the order that must
-            # hold), both also on reload; reset_reserved_paths is reload-only.
-            self._startup_handlers = {
-                "schema_gate": schema_gate,
-                "seed_roles": seed_roles,
-                "rehydrate_presets": rehydrate_presets,
-                "rehydrate_sub_mcp": rehydrate_sub_mcp,
-            }
-            self._reload_handlers = {
-                "reset_reserved_paths": reset_reserved_paths,
-                "rehydrate_presets": rehydrate_presets,
-                "rehydrate_sub_mcp": rehydrate_sub_mcp,
-            }
+    lifecycle = LifecycleWithoutServer()
+    # Presets registered before sub-MCP on startup (the order that must hold), both also on
+    # reload; reset_reserved_paths is reload-only.
+    lifecycle._startup_handlers.update(
+        {
+            "schema_gate": schema_gate,
+            "seed_roles": seed_roles,
+            "rehydrate_presets": rehydrate_presets,
+            "rehydrate_sub_mcp": rehydrate_sub_mcp,
+        }
+    )
+    lifecycle._reload_handlers.update(
+        {
+            "reset_reserved_paths": reset_reserved_paths,
+            "rehydrate_presets": rehydrate_presets,
+            "rehydrate_sub_mcp": rehydrate_sub_mcp,
+        }
+    )
 
-    handlers = TaiMCPLifecycleMixin._epoch_handlers(_App())  # type: ignore[arg-type]
+    handlers = lifecycle._epoch_handlers()
 
     # Each handler once, startup order preserved (presets before sub-MCP), the
     # reload-only handler appended after.

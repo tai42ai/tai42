@@ -124,7 +124,7 @@ def _serve_stored_library(files: dict[str, str]) -> None:
 
     holder = StoredJqLibrary(lambda: manager, sources)
     manager = ResourceManager(
-        _InMemoryStorage({uploaded_file_id(key): text for key, text in files.items()}),  # type: ignore[arg-type]
+        _InMemoryStorage({uploaded_file_id(key): text for key, text in files.items()}),
         on_evicted=holder.evicted,
         held_templates=_no_holders,
         held_alone=_none_held_alone,

@@ -19,7 +19,9 @@ from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
 from ._claude_support import CLAUDE_CODE, SCRIPTED_LEG, claude_session, signed_in
 
+# The stack runs no backend, so the module is ``backendless``.
 pytestmark = [
+    pytest.mark.backendless,
     pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "process:restart", "mutable"),
     SCRIPTED_LEG,
 ]

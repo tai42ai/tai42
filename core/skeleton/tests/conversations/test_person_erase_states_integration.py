@@ -32,7 +32,7 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.facets import StatesFacet
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.conversations.persons import PersonErasingError
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.states import db as states_db
@@ -93,7 +93,8 @@ async def states(monkeypatch) -> AsyncIterator[tuple[StatesService, str]]:
     await apply_platform_chains()
     set_states_service_gate(monkeypatch, configured=True)
     monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
-    svc = StatesService()
+    core = TaiMCP(name="person-erase-states")
+    svc = core._states_service
     monkeypatch.setattr(drain_mod, "live_states_service", lambda: svc)
     monkeypatch.setattr(sweep_mod, "live_states_service", lambda: svc)
 
@@ -101,8 +102,9 @@ async def states(monkeypatch) -> AsyncIterator[tuple[StatesService, str]]:
         return None
 
     monkeypatch.setattr(enqueue_mod, "dispatch_pending_save", _hold)
-    app = SimpleNamespace(_states_service=svc, storage=_FakeStorage(), on_serving_loop=lambda: False)
-    app.states = StatesFacet(app)  # pyright: ignore[reportArgumentType]
+    app = SimpleNamespace(
+        _states_service=svc, states=core.states, storage=_FakeStorage(), on_serving_loop=lambda: False
+    )
     monkeypatch.setattr(instance, "_app", app)
     state = f"st_{uuid.uuid4().hex[:12]}"
     template = f"tp-{uuid.uuid4().hex[:12]}"

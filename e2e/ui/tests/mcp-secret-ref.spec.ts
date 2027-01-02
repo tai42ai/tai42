@@ -25,8 +25,9 @@
  *    masked key-reference chip. The honest observable of a paste is the generated key
  *    (asserted through the API) and the masked chip.
  */
-import { expect, test, type APIRequestContext, type Page, type Request } from '@playwright/test';
+import { type APIRequestContext, expect, type Page, type Request, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import {
   apiHeaders,
   awaitMutation,
@@ -72,7 +73,9 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
     // reload out to the fleet. Drain it FIRST so this mcp-config POST lands on a free reload
     // gate instead of racing the in-flight reload into a (retriable, but slow) 503 storm.
     await waitForReloadSettle(request);
-    const leaves = Object.fromEntries(Object.entries(env).map(([leaf, key]) => [leaf, envMarker(key)]));
+    const leaves = Object.fromEntries(
+      Object.entries(env).map(([leaf, key]) => [leaf, envMarker(key)]),
+    );
     const res = await postConfig(request, '/api/mcp-config', {
       mcp: [{ title, config: { command: '/bin/true', env: leaves } }],
     });
@@ -163,7 +166,11 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
       // A non-JSON 503 is not the gate's envelope; the caller fails on its status.
       return false;
     }
-    return typeof parsed === 'object' && parsed !== null && (parsed as { reloading?: unknown }).reloading === true;
+    return (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      (parsed as { reloading?: unknown }).reloading === true
+    );
   }
 
   /**
@@ -211,7 +218,11 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
    * The op's response carries a COUNT, not the key name, so the generated key is discovered as
    * the single env key present after the op that was absent before it.
    */
-  async function pasteNewSecret(page: Page, request: APIRequestContext, leaf: string): Promise<string> {
+  async function pasteNewSecret(
+    page: Page,
+    request: APIRequestContext,
+    leaf: string,
+  ): Promise<string> {
     // Drain any residual reload (the seed's, a prior op's) so the combined secret-env op below
     // starts on a settled gate; a brief hold that still lands on the click is retried there.
     await waitForReloadSettle(request);
@@ -220,7 +231,9 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
     // The op's 200 is the SERVER's half. The editor shuts its Save door for the whole op —
     // draft, provenance record and all — so the door reopening is the observable that the
     // paste has fully landed in the UI and its generated key is sweep-eligible.
-    await expect(page.getByRole('button', { name: 'Save config' })).toBeEnabled({ timeout: 60_000 });
+    await expect(page.getByRole('button', { name: 'Save config' })).toBeEnabled({
+      timeout: 60_000,
+    });
     // Drain the op's reload so GET /api/config/env answers 200 (not a mid-reload 503) below.
     await waitForReloadSettle(request);
     // The op generated exactly one new env key (a transiently reduced mid-swap band cannot
@@ -281,7 +294,10 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
     await waitForReloadSettle(request);
   });
 
-  test('an existing !ENV secret reference renders a masked, revealable chip', async ({ page, request }) => {
+  test('an existing !ENV secret reference renders a masked, revealable chip', async ({
+    page,
+    request,
+  }) => {
     // Reload-gated seed + settle legs; on the busy full-suite stack these approach the 60s
     // default, so budget past it (see the sibling paste test).
     test.setTimeout(120_000);
@@ -314,7 +330,9 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
     test.setTimeout(120_000);
     const keyPre = uniq('E2E_MCP_PRE').toUpperCase();
     createdEnvKeys.add(keyPre);
-    const seedEnv = await postConfig(request, '/api/config/env', { env: { [keyPre]: uniq('secret') } });
+    const seedEnv = await postConfig(request, '/api/config/env', {
+      env: { [keyPre]: uniq('secret') },
+    });
     expect(seedEnv.status(), await seedEnv.text()).toBe(200);
     await seedEntry(request, uniq('e2e-paste'), keyPre);
 
@@ -333,7 +351,9 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
     await pasteUntilStored(page, ENV_ENTRY);
     // The editor shuts its Save door for the whole op; the door reopening is the observable
     // that the paste landed in the UI too, not just on the server.
-    await expect(page.getByRole('button', { name: 'Save config' })).toBeEnabled({ timeout: 60_000 });
+    await expect(page.getByRole('button', { name: 'Save config' })).toBeEnabled({
+      timeout: 60_000,
+    });
     // Drain the op's reload so GET /api/config/env answers 200 (not a mid-reload 503) below.
     await waitForReloadSettle(request);
 
@@ -347,7 +367,9 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
       .poll(
         async () => {
           const env = await storedEnv(request);
-          const keys = Object.keys(env).filter((k) => !before.has(k) && k !== 'TAI_ENV_SECRET_KEYS');
+          const keys = Object.keys(env).filter(
+            (k) => !before.has(k) && k !== 'TAI_ENV_SECRET_KEYS',
+          );
           if (keys.length === 1) generated = keys[0] ?? '';
           return { newKeys: keys.length, prePresent: env[keyPre] !== undefined };
         },
@@ -370,7 +392,10 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
       .poll(
         async () => {
           const env = await storedEnv(request);
-          return { generatedGone: env[generated] === undefined, prePresent: env[keyPre] !== undefined };
+          return {
+            generatedGone: env[generated] === undefined,
+            prePresent: env[keyPre] !== undefined,
+          };
         },
         { timeout: 30_000 },
       )
@@ -392,7 +417,9 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
     test.setTimeout(120_000);
     const seedKey = uniq('E2E_MCP_SEED').toUpperCase();
     createdEnvKeys.add(seedKey);
-    const env = await postConfig(request, '/api/config/env', { env: { [seedKey]: uniq('secret') } });
+    const env = await postConfig(request, '/api/config/env', {
+      env: { [seedKey]: uniq('secret') },
+    });
     expect(env.status(), await env.text()).toBe(200);
     await seedEntry(request, uniq('e2e-accept'), seedKey);
 
@@ -428,7 +455,9 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
     test.setTimeout(120_000);
     const keyPicked = uniq('E2E_MCP_KEEP').toUpperCase();
     createdEnvKeys.add(keyPicked);
-    const env = await postConfig(request, '/api/config/env', { env: { [keyPicked]: uniq('secret') } });
+    const env = await postConfig(request, '/api/config/env', {
+      env: { [keyPicked]: uniq('secret') },
+    });
     expect(env.status(), await env.text()).toBe(200);
     // The leaf references the pre-existing key directly (a PICKED reference — not pasted here),
     // so this editor never records it as session-generated.
@@ -438,7 +467,9 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
     await openMcpField(page);
     // A committed key reference (not a paste): the field offers "Change reference".
     await expect(
-      page.getByTestId(`mcp-secret-0-${ENV_ENTRY}`).getByRole('button', { name: 'Change reference' }),
+      page
+        .getByTestId(`mcp-secret-0-${ENV_ENTRY}`)
+        .getByRole('button', { name: 'Change reference' }),
     ).toBeVisible();
 
     // Remove the server — dropping the ONLY reference to the picked key — and save. Because this
@@ -471,7 +502,9 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
     const keyPicked = uniq('E2E_MCP_PICK').toUpperCase(); // the LEAF_PICK picked pre-existing key
     createdEnvKeys.add(seedGen);
     createdEnvKeys.add(keyPicked);
-    const env = await postConfig(request, '/api/config/env', { env: { [seedGen]: uniq('s1'), [keyPicked]: uniq('s2') } });
+    const env = await postConfig(request, '/api/config/env', {
+      env: { [seedGen]: uniq('s1'), [keyPicked]: uniq('s2') },
+    });
     expect(env.status(), await env.text()).toBe(200);
     await seedEntryEnv(request, uniq('e2e-split'), { [LEAF_GEN]: seedGen, [LEAF_PICK]: keyPicked });
 
@@ -494,7 +527,11 @@ test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
       .poll(
         async () => {
           const [mcp, env2] = await Promise.all([preservedMcp(request), storedEnv(request)]);
-          return { entries: mcp.length, genGone: env2[generated] === undefined, pickedKept: env2[keyPicked] !== undefined };
+          return {
+            entries: mcp.length,
+            genGone: env2[generated] === undefined,
+            pickedKept: env2[keyPicked] !== undefined,
+          };
         },
         { timeout: 30_000 },
       )

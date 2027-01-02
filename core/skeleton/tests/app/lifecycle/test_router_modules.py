@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 
+from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.route_defaults import CORE_API_ROUTERS, DEFAULT_API_ROUTERS, STUDIO_SPA_ROUTER
 from tai42_skeleton.manifest import Manifest
@@ -305,7 +306,9 @@ def test_load_all_routes_leaves_the_bound_app_exactly_as_it_found_it(monkeypatch
     def _record_universe_app() -> None:
         # The offline import needs a stand-in exposing ``http``; record which impl is
         # bound while it runs.
-        imports.append(type(tai42_app.http._app).__name__)  # pyright: ignore[reportAttributeAccessIssue]
+        surface = tai42_app.http
+        assert isinstance(surface, HttpSurface)
+        imports.append(type(surface._app).__name__)
 
     monkeypatch.setattr(scan, "_import_all_router_modules", _record_universe_app)
 

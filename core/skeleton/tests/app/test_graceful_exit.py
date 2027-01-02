@@ -71,7 +71,7 @@ class _SettledWaits:
             self._changed.set()
             await settled()
 
-        bus.deferred_exits_settled = published  # type: ignore[method-assign]
+        bus.deferred_exits_settled = published
 
     async def entered(self, count: int) -> None:
         """Return once the wait has been entered ``count`` times."""

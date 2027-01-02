@@ -53,7 +53,7 @@ def test_tests_the_target_cannot_serve_are_left_out(pytester: pytest.Pytester, a
 
     result.assert_outcomes(passed=1, deselected=4)
     assert result.ret == pytest.ExitCode.OK
-    suite = ElementTree.parse(junit).getroot().find("testsuite")  # noqa: S314 - the report of this test's own run
+    suite = ElementTree.parse(junit).getroot().find("testsuite")  # noqa: S314 - written by the pytest run a few lines above
     assert suite is not None
     assert (suite.get("tests"), suite.get("skipped")) == ("1", "0")
     assert [case.get("name") for case in suite.iter("testcase")] == ["test_met"]

@@ -17,12 +17,12 @@ build too (:mod:`~tai42_backend_celery.core.worker_signals`).
 
 from __future__ import annotations
 
-from functools import cached_property
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 from celery import Celery
 from celery.apps.worker import Worker
 from celery.platforms import IS_macOS
+from kombu.utils.objects import cached_property
 from tai42_kit.clients.impl.redis import redis_from_url_kwargs
 
 from tai42_backend_celery.core.job_json import configure_job_json
@@ -50,6 +50,7 @@ class HostedWorker(Worker):
     restart, its ``SIGUSR1`` stack dump or its ``SIGUSR2`` remote debugger.
     """
 
+    @override
     def install_platform_tweaks(self, worker: Any) -> None:
         """Apply Celery's macOS proxy-detection workaround, and install no signal handler."""
         if IS_macOS:
@@ -82,7 +83,8 @@ class HostedCelery(Celery):
     shared_loop: SharedLoop | None = None
 
     @cached_property
-    def Worker(self) -> type[HostedWorker]:  # noqa: N802 - Celery's own attribute name
+    @override
+    def Worker(self) -> type[HostedWorker]:
         """The worker application, bound to this app as Celery binds its own."""
         return self.subclass_with_self(HostedWorker)
 

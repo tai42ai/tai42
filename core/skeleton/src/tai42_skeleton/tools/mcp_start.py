@@ -40,7 +40,7 @@ import os
 import threading
 from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass
-from typing import Any, final
+from typing import Any, final, override
 
 from fastmcp.exceptions import ToolError
 from tai42_kit.clients.impl.mcp import FastMCPClient
@@ -58,6 +58,7 @@ class StartClient(FastMCPClient):
     ``MCP_CLIENT_CONNECT_TIMEOUT_SECONDS`` does not apply to it.
     """
 
+    @override
     def _connect_seconds(self, **kwargs: Any) -> float | None:
         return None
 
@@ -76,7 +77,7 @@ class StartId:
         self.ended = False
 
 
-class McpStartPending(ToolError):  # noqa: N818 - a start still in progress, an outcome a caller records
+class McpStartPending(ToolError):  # noqa: N818 - a public name callers catch for a start still in progress, no fault
     """The caller stopped waiting for an MCP server start that is still in progress.
 
     The start goes on up to the start budget ``lifetime``; its outcome reaches the caller's late-outcome hook

@@ -1,7 +1,6 @@
 """Public login routes — the ``/api/login/*`` namespace.
 
-Handlers take no settings argument: they reach the injected services through
-``service.provider_settings()``. A success body is the contract's
+A success body is the contract's
 :class:`~tai42_contract.accounts.LoginSession` under ``data``. Login failure is
 uniform: unknown email and wrong password both return a generic 401 and run a real
 argon2 verify so timing does not enumerate users. Every route declares
@@ -24,12 +23,8 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 from tai42_kit.utils.client_address import XFF_HEADER, client_bucket
 
-# Arms the accounts backup-section on_startup hook. Homed HERE (a manifest-loaded
-# router module the host imports only post-bind) and NOT in the package __init__ —
-# a pre-bind package import must never touch the bound handle. Idempotent: both
-# router modules arm it; the hook's registry guard makes the second a no-op.
-from tai42_accounts_postgres import backup as _backup  # noqa: F401
 from tai42_accounts_postgres import service
+from tai42_accounts_postgres.backup import register_accounts_backup_section
 from tai42_accounts_postgres.hashing import (
     DUMMY_HASH,
     HashCapacityError,
@@ -50,6 +45,11 @@ PUBLIC_PLUGIN_DOOR = DoorDeclaration(
     owner="tai42/accounts-postgres",
 )
 register_door(PUBLIC_PLUGIN_DOOR)
+
+# Armed here (a manifest-loaded router module the host imports only post-bind) and NOT in
+# the package __init__ — a pre-bind package import must never touch the bound handle.
+# Idempotent: both router modules arm it; the hook's registry guard makes the second a no-op.
+tai42_app.lifecycle.on_startup(register_accounts_backup_section)
 
 logger = logging.getLogger(__name__)
 

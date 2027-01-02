@@ -13,12 +13,11 @@ answered. A roll that would defer the exit with no scope open raises before anyt
 
 from __future__ import annotations
 
+from importlib import import_module
 from typing import Any, cast
 
 import pytest
 
-# ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
-import tai42_skeleton.app.bus_settings  # noqa: F401
 from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerBus, WorkerKind, WorkerResult
 from tai42_skeleton.app.recycle import TIMED_OUT, RecycleError, RecycleReport, RecycleRow, RecycleStop
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, WriterExitScope, writer_exit_scope
@@ -26,6 +25,9 @@ from tai42_skeleton.config.recycle_policy import recycle_decision
 from tai42_skeleton.config.recycle_roll import RollFailedError, decide_and_roll, roll_decided
 
 from .._fakes.bus import FakeBus
+
+# ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
+import_module("tai42_skeleton.app.bus_settings")
 
 _KEY = "TAI_BUS_HEARTBEAT_TTL"
 _CHANGE = "this config change"

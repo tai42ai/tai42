@@ -137,6 +137,14 @@ def _bound_names(variables: Iterable[str]) -> tuple[str, ...]:
     return tuple(sorted({*names, CURRENT_USER_VARIABLE}))
 
 
+def _keyed_program(
+    library: JqLibrary, expression: str, prelude: str, variables: Iterable[str], functions: Iterable[FunctionText]
+) -> tuple[JqProgram, str]:
+    """The program a worker is sent, and the digest it caches it under over ``library``."""
+    program = JqProgram(expression, prelude, _bound_names(variables), tuple(functions))
+    return program, _digest(library.digest, program)
+
+
 def _budget_exceeded(stage: str, timeout: float) -> JqBudgetExceededError:
     """The error of a jq ``stage`` killed past its ``timeout``, naming the budget."""
     return JqBudgetExceededError(f"jq {stage} exceeded {timeout}s (JQ_TIMEOUT_SECONDS); its worker was killed")
@@ -250,8 +258,7 @@ async def compile_check(
     raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`.
     """
     library = await current_library()
-    program = JqProgram(expression, prelude, _bound_names(variables), tuple(functions))
-    key = _digest(library.digest, program)
+    program, key = _keyed_program(library, expression, prelude, variables, functions)
     timeout = jq_settings().timeout_seconds
     try:
         files = await _run_over(library, compile_job, key, program, timeout=timeout)
@@ -277,8 +284,7 @@ async def _evaluate(
     than ``JQ_COMPILED_CACHE_BYTES`` raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`.
     """
     library = await current_library()
-    program = JqProgram(expression, prelude, _bound_names(variables), tuple(functions))
-    key = _digest(library.digest, program)
+    program, key = _keyed_program(library, expression, prelude, variables, functions)
     input_text = _envelope_text(envelope(payload, {**variables, CURRENT_USER_VARIABLE: current_user()}, count))
     timeout = jq_settings().timeout_seconds
     try:

@@ -20,6 +20,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
+from importlib import import_module
 from typing import Any, cast
 
 import pytest
@@ -33,8 +34,6 @@ from tai42_kit.time_testing import (
 )
 from tai42_kit.utils.run_bound import bounded_run
 
-# ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
-import tai42_skeleton.app.bus_settings  # noqa: F401
 import tai42_skeleton.app.lifecycle.carried_roll as carried_roll_module
 from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
 from tai42_skeleton.app.bus.ops import CarryRoll
@@ -47,6 +46,9 @@ from .._fakes.bus import FakeBus
 from .._fakes.hanging_call import hang_signalling
 from .._worker_bus import enable_bus
 from ..app._lifecycle_without_server import LifecycleWithoutServer
+
+# ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
+import_module("tai42_skeleton.app.bus_settings")
 
 pytestmark = pytest.mark.usefixtures("process_app_bound")
 

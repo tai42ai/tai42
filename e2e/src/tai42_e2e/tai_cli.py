@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from tai42_e2e.binaries import tai_bin
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 #: How long a command is given to end.
 _COMMAND_SECONDS = 90.0

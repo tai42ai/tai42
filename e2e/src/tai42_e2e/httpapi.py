@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 # How long a call polls past the reload gate's retriable ``reloading`` rejection, for the
 # admin API and the MCP edge alike. A liveness bound (a bound on a hang, not a performance
@@ -248,7 +248,7 @@ class ApiClient:
             if hold_seconds > 0:
                 # Hold the raw socket open for real wall-clock — the point is a client that stays
                 # connected through acceptance, then hangs up; there is no condition to poll.
-                _time.sleep(hold_seconds)  # noqa: TID251 — a bare synchronous socket, no event loop
+                _time.sleep(hold_seconds)  # noqa: TID251 - the client hangs up after this long; nothing tells it when
         finally:
             sock.close()
 

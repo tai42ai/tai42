@@ -3,45 +3,23 @@ human, never minted) carries no per-mint fingerprint, binds with the empty
 fingerprint, and matches only a policy that carries none — every other
 combination of the ONE equality stays fail-closed."""
 
+from typing import cast
+
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.access_control.models import AccessPolicy
 
+from tai42_skeleton.access_control.policy import PolicyEnforcer
 from tai42_skeleton.authz import execution as authz_execution
-from tai42_skeleton.authz.execution import assert_policy_matches_fingerprint, rebuild_execution_identity
+from tai42_skeleton.authz.execution import assert_identity_carries_authority, rebuild_execution_identity
 from tai42_skeleton.authz.refusals import IdentityAuthorityError
+
+_MISMATCH = "no longer matches the bound identity"
 
 
 def _policy(*, fingerprint: str | None = None, scopes: list[str] | None = None) -> AccessPolicy:
     data = {} if fingerprint is None else {KEY_FINGERPRINT_CLAIM: fingerprint}
     return AccessPolicy(scopes=scopes if scopes is not None else ["*"], policy_data=data)
-
-
-# -- the ONE equality, all four combinations ---------------------------------
-
-
-def test_a_fingerprintless_principal_matches_the_empty_bound_fingerprint():
-    # Account user: no mint identity stored, "" bound -> match (nothing to anchor).
-    assert_policy_matches_fingerprint(_policy(), "usr-human", bound_fingerprint="")
-
-
-def test_a_minted_key_never_matches_the_empty_bound_fingerprint():
-    # A gate-off-era record ("" bound) can never bind a MINTED key once the gate is on.
-    with pytest.raises(IdentityAuthorityError):
-        assert_policy_matches_fingerprint(_policy(fingerprint="fp-mint"), "svc-key", bound_fingerprint="")
-
-
-def test_a_bound_fingerprint_never_matches_a_policy_without_one():
-    # The key was reminted-away (or the record is foreign): stored None vs a real bound.
-    with pytest.raises(IdentityAuthorityError):
-        assert_policy_matches_fingerprint(_policy(), "svc-key", bound_fingerprint="fp-old")
-
-
-def test_a_minted_key_still_matches_its_own_fingerprint():
-    assert_policy_matches_fingerprint(_policy(fingerprint="fp-mint"), "svc-key", bound_fingerprint="fp-mint")
-
-
-# -- the rebuild builds account principals and stays fail-closed -------------
 
 
 class _FakeEnforcer:
@@ -53,6 +31,38 @@ class _FakeEnforcer:
 
     async def get_policy_at(self, user_id: str, version: int) -> AccessPolicy:
         return self._policy
+
+
+async def _assert_matches(policy: AccessPolicy, key: str, *, bound_fingerprint: str) -> None:
+    enforcer = cast("PolicyEnforcer", _FakeEnforcer(policy))
+    await assert_identity_carries_authority(enforcer, key, bound_fingerprint=bound_fingerprint)
+
+
+# -- the ONE equality, all four combinations ---------------------------------
+
+
+async def test_a_fingerprintless_principal_matches_the_empty_bound_fingerprint():
+    # Account user: no mint identity stored, "" bound -> match (nothing to anchor).
+    await _assert_matches(_policy(), "usr-human", bound_fingerprint="")
+
+
+async def test_a_minted_key_never_matches_the_empty_bound_fingerprint():
+    # A gate-off-era record ("" bound) can never bind a MINTED key once the gate is on.
+    with pytest.raises(IdentityAuthorityError, match=_MISMATCH):
+        await _assert_matches(_policy(fingerprint="fp-mint"), "svc-key", bound_fingerprint="")
+
+
+async def test_a_bound_fingerprint_never_matches_a_policy_without_one():
+    # The key was reminted-away (or the record is foreign): stored None vs a real bound.
+    with pytest.raises(IdentityAuthorityError, match=_MISMATCH):
+        await _assert_matches(_policy(), "svc-key", bound_fingerprint="fp-old")
+
+
+async def test_a_minted_key_still_matches_its_own_fingerprint():
+    await _assert_matches(_policy(fingerprint="fp-mint"), "svc-key", bound_fingerprint="fp-mint")
+
+
+# -- the rebuild builds account principals and stays fail-closed -------------
 
 
 @pytest.fixture
@@ -116,5 +126,5 @@ async def test_rebuild_posture_for_a_minted_key_with_a_stripped_fingerprint(gate
 async def test_a_durable_record_still_refuses_a_stripped_key(gate_on):
     # The durable side of the posture: a record that captured the real per-mint
     # fingerprint never matches a policy that has since lost it.
-    with pytest.raises(IdentityAuthorityError):
-        assert_policy_matches_fingerprint(_policy(), "svc-key-stripped", bound_fingerprint="fp-captured-at-write")
+    with pytest.raises(IdentityAuthorityError, match=_MISMATCH):
+        await _assert_matches(_policy(), "svc-key-stripped", bound_fingerprint="fp-captured-at-write")

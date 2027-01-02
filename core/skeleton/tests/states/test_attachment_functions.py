@@ -25,6 +25,7 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
+from .fake_service_store import states_facet_over
 from .owned_rows import TEMPLATE_OWNERSHIP
 
 if TYPE_CHECKING:
@@ -116,7 +117,7 @@ async def test_a_template_write_making_another_attachment_s_function_is_refused_
 
 
 def _facet(svc: StatesService) -> StatesFacet:
-    return StatesFacet(SimpleNamespace(_states_service=svc))  # type: ignore[arg-type]
+    return states_facet_over(svc)
 
 
 async def _held(svc: StatesService) -> list[FunctionText]:

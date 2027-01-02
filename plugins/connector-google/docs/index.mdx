@@ -1,6 +1,6 @@
 ---
-title: "Google connector"
-description: "Set up the Google Workspace OAuth app, scopes, and credentials for the Gmail, Calendar, Drive, Docs, Sheets, Slides, Chat, and People connector."
+title: 'Google connector'
+description: 'Set up the Google Workspace OAuth app, scopes, and credentials for the Gmail, Calendar, Drive, Docs, Sheets, Slides, Chat, and People connector.'
 ---
 
 Registers the `google` connector: each user's own OAuth connection, each unlocking
@@ -10,8 +10,8 @@ engine runs the OAuth flow, seals the tokens, and reaches Google's hosted MCP
 servers with the connection's own token.
 
 <Note>
-The operator must enable Google's MCP services in a Cloud project and use their own
-OAuth client before these endpoints answer.
+  The operator must enable Google's MCP services in a Cloud project and use their own OAuth client
+  before these endpoints answer.
 </Note>
 
 ## Install
@@ -27,16 +27,16 @@ Create a **Web application** OAuth 2.0 client in the Google Cloud console, and s
 Slides MCP server. In the same project, enable the product API and the MCP service of each
 service you intend to offer; the hosted MCP servers refuse the calls until both are enabled:
 
-| Service | Product API | MCP service |
-| --- | --- | --- |
-| Gmail | `gmail.googleapis.com` | `gmailmcp.googleapis.com` |
-| Calendar | `calendar-json.googleapis.com` | `calendarmcp.googleapis.com` |
-| Drive | `drive.googleapis.com` | `drivemcp.googleapis.com` |
-| Docs | `docs.googleapis.com` | `docsmcp.googleapis.com` |
-| Sheets | `sheets.googleapis.com` | `sheetsmcp.googleapis.com` |
-| Slides | `slides.googleapis.com` | `slidesmcp.googleapis.com` |
-| Chat | `chat.googleapis.com` | `chatmcp.googleapis.com` |
-| People | `people.googleapis.com` | none: the product API serves it |
+| Service  | Product API                    | MCP service                     |
+| -------- | ------------------------------ | ------------------------------- |
+| Gmail    | `gmail.googleapis.com`         | `gmailmcp.googleapis.com`       |
+| Calendar | `calendar-json.googleapis.com` | `calendarmcp.googleapis.com`    |
+| Drive    | `drive.googleapis.com`         | `drivemcp.googleapis.com`       |
+| Docs     | `docs.googleapis.com`          | `docsmcp.googleapis.com`        |
+| Sheets   | `sheets.googleapis.com`        | `sheetsmcp.googleapis.com`      |
+| Slides   | `slides.googleapis.com`        | `slidesmcp.googleapis.com`      |
+| Chat     | `chat.googleapis.com`          | `chatmcp.googleapis.com`        |
+| People   | `people.googleapis.com`        | none: the product API serves it |
 
 To send messages in Chat, also configure a Chat app in the same project, on the Google Chat
 API's **Configuration** page. Reading Chat needs none.
@@ -79,16 +79,16 @@ the user means to use.
 lets it write only the files it made or was given. The Docs, Sheets and Slides scopes
 `documents`, `spreadsheets` and `presentations` let it edit every file of their own type.
 
-| Service | MCP server | Scopes |
-| --- | --- | --- |
-| `gmail` | `https://gmailmcp.googleapis.com/mcp/v1` | `openid`, `email`, `gmail.readonly`, `gmail.compose` |
-| `calendar` | `https://calendarmcp.googleapis.com/mcp/v1` | `openid`, `email`, `calendar.calendarlist.readonly`, `calendar.events.freebusy`, `calendar.events.readonly` |
-| `drive` | `https://drivemcp.googleapis.com/mcp/v1` | `openid`, `email`, `drive.readonly`, `drive.file` |
-| `docs` | `https://docsmcp.googleapis.com/mcp/v1` | `openid`, `email`, `drive.readonly`, `drive.file`, `documents.readonly`, `documents` |
-| `sheets` | `https://sheetsmcp.googleapis.com/mcp/v1` | `openid`, `email`, `drive.readonly`, `drive.file`, `spreadsheets.readonly`, `spreadsheets` |
-| `slides` | `https://slidesmcp.googleapis.com/mcp/v1` | `openid`, `email`, `drive.readonly`, `drive.file`, `presentations.readonly`, `presentations` |
-| `chat` | `https://chatmcp.googleapis.com/mcp/v1` | `openid`, `email`, `chat.spaces.readonly`, `chat.memberships.readonly`, `chat.messages.readonly`, `chat.messages.create`, `chat.users.readstate` |
-| `people` | `https://people.googleapis.com/mcp/v1` | `openid`, `email`, `directory.readonly`, `userinfo.profile`, `contacts.readonly` |
+| Service    | MCP server                                  | Scopes                                                                                                                                           |
+| ---------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `gmail`    | `https://gmailmcp.googleapis.com/mcp/v1`    | `openid`, `email`, `gmail.readonly`, `gmail.compose`                                                                                             |
+| `calendar` | `https://calendarmcp.googleapis.com/mcp/v1` | `openid`, `email`, `calendar.calendarlist.readonly`, `calendar.events.freebusy`, `calendar.events.readonly`                                      |
+| `drive`    | `https://drivemcp.googleapis.com/mcp/v1`    | `openid`, `email`, `drive.readonly`, `drive.file`                                                                                                |
+| `docs`     | `https://docsmcp.googleapis.com/mcp/v1`     | `openid`, `email`, `drive.readonly`, `drive.file`, `documents.readonly`, `documents`                                                             |
+| `sheets`   | `https://sheetsmcp.googleapis.com/mcp/v1`   | `openid`, `email`, `drive.readonly`, `drive.file`, `spreadsheets.readonly`, `spreadsheets`                                                       |
+| `slides`   | `https://slidesmcp.googleapis.com/mcp/v1`   | `openid`, `email`, `drive.readonly`, `drive.file`, `presentations.readonly`, `presentations`                                                     |
+| `chat`     | `https://chatmcp.googleapis.com/mcp/v1`     | `openid`, `email`, `chat.spaces.readonly`, `chat.memberships.readonly`, `chat.messages.readonly`, `chat.messages.create`, `chat.users.readstate` |
+| `people`   | `https://people.googleapis.com/mcp/v1`      | `openid`, `email`, `directory.readonly`, `userinfo.profile`, `contacts.readonly`                                                                 |
 
 All scopes above are `https://www.googleapis.com/auth/<suffix>` except `openid` and
 `email`. The authorize request adds `access_type=offline`, `prompt=consent`, and
@@ -96,10 +96,9 @@ All scopes above are `https://www.googleapis.com/auth/<suffix>` except `openid` 
 scopes are carried forward.
 
 <Warning>
-Several of these scopes are Google **restricted** or **sensitive** scopes
-(`gmail.readonly`, `drive.readonly`) — app verification, and for restricted scopes
-an annual third-party security assessment, are required before external users may
-consent.
+  Several of these scopes are Google **restricted** or **sensitive** scopes (`gmail.readonly`,
+  `drive.readonly`) — app verification, and for restricted scopes an annual third-party security
+  assessment, are required before external users may consent.
 </Warning>
 
 ## Connect an account

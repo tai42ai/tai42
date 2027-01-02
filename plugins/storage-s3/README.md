@@ -62,20 +62,20 @@ storage_module: tai42_storage_s3
 Settings are read from the `STORAGE_S3_` environment group (see
 `S3Settings`):
 
-| Env var | Default | Purpose |
-| --- | --- | --- |
-| `STORAGE_S3_BUCKET` | — | Target bucket (required) |
-| `STORAGE_S3_ENDPOINT` | — | Custom endpoint (e.g. MinIO); scheme inferred from `SECURE` if omitted |
-| `STORAGE_S3_ACCESS_KEY` | — | AWS access key id |
-| `STORAGE_S3_SECRET_KEY` | — | AWS secret access key |
-| `STORAGE_S3_SECURE` | `true` | Use HTTPS |
-| `STORAGE_S3_REGION` | `us-east-1` | AWS region |
-| `STORAGE_S3_VERIFY_SSL` | `true` | Verify TLS certificates |
-| `STORAGE_S3_CONNECT_TIMEOUT` | `5` | Connect timeout (seconds) |
-| `STORAGE_S3_READ_TIMEOUT` | `30` | Read timeout (seconds) |
-| `STORAGE_S3_ADDRESSING_STYLE` | `auto` | `path` / `virtual` / `auto` |
-| `STORAGE_S3_REQUEST_CHECKSUM_CALCULATION` | — | `when_supported` / `when_required` |
-| `STORAGE_S3_CHECKSUM_ALGORITHM` | — | `CRC32` / `CRC32C` / `SHA1` / `SHA256` / `CRC64NVME` — the request-body checksum on `delete_objects` (which the S3 API requires one on) for a store that refuses the CRC32 default; uploads are optional and follow `STORAGE_S3_REQUEST_CHECKSUM_CALCULATION` (CRC32C/CRC64NVME need `botocore[crt]`) |
+| Env var                                   | Default     | Purpose                                                                                                                                                                                                                                                                                               |
+| ----------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STORAGE_S3_BUCKET`                       | —           | Target bucket (required)                                                                                                                                                                                                                                                                              |
+| `STORAGE_S3_ENDPOINT`                     | —           | Custom endpoint (e.g. MinIO); scheme inferred from `SECURE` if omitted                                                                                                                                                                                                                                |
+| `STORAGE_S3_ACCESS_KEY`                   | —           | AWS access key id                                                                                                                                                                                                                                                                                     |
+| `STORAGE_S3_SECRET_KEY`                   | —           | AWS secret access key                                                                                                                                                                                                                                                                                 |
+| `STORAGE_S3_SECURE`                       | `true`      | Use HTTPS                                                                                                                                                                                                                                                                                             |
+| `STORAGE_S3_REGION`                       | `us-east-1` | AWS region                                                                                                                                                                                                                                                                                            |
+| `STORAGE_S3_VERIFY_SSL`                   | `true`      | Verify TLS certificates                                                                                                                                                                                                                                                                               |
+| `STORAGE_S3_CONNECT_TIMEOUT`              | `5`         | Connect timeout (seconds)                                                                                                                                                                                                                                                                             |
+| `STORAGE_S3_READ_TIMEOUT`                 | `30`        | Read timeout (seconds)                                                                                                                                                                                                                                                                                |
+| `STORAGE_S3_ADDRESSING_STYLE`             | `auto`      | `path` / `virtual` / `auto`                                                                                                                                                                                                                                                                           |
+| `STORAGE_S3_REQUEST_CHECKSUM_CALCULATION` | —           | `when_supported` / `when_required`                                                                                                                                                                                                                                                                    |
+| `STORAGE_S3_CHECKSUM_ALGORITHM`           | —           | `CRC32` / `CRC32C` / `SHA1` / `SHA256` / `CRC64NVME` — the request-body checksum on `delete_objects` (which the S3 API requires one on) for a store that refuses the CRC32 default; uploads are optional and follow `STORAGE_S3_REQUEST_CHECKSUM_CALCULATION` (CRC32C/CRC64NVME need `botocore[crt]`) |
 
 ## Content-type behavior
 

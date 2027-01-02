@@ -13,9 +13,6 @@ from fastmcp import FastMCP
 from tai42_contract.access_control.identity import IdentityProvider
 
 from tai42_skeleton.app.epoch import current_epoch_or_none, epoch_being_built
-from tai42_skeleton.app.lifecycle.state import LifecycleState
-from tai42_skeleton.extensions import ExtensionRegistry
-from tai42_skeleton.tools import ToolRegistry
 
 if TYPE_CHECKING:
     import mcp
@@ -29,6 +26,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.channels.registry import ChannelRegistry
     from tai42_skeleton.connectors.managed_listing import MountedServer
     from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
+    from tai42_skeleton.extensions import ExtensionRegistry
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.ownership.registry import OwnershipRegistry
     from tai42_skeleton.presets.activation_cascades import PresetActivationCascadeRegistry
@@ -52,6 +50,7 @@ if TYPE_CHECKING:
         ToolExtrasRegistry,
         ToolPauseRegistry,
         ToolRefsRegistry,
+        ToolRegistry,
         ToolRunKindRegistry,
         ToolTierRegistry,
     )
@@ -64,8 +63,11 @@ if TYPE_CHECKING:
     from tai42_skeleton.webhooks.registry import WebhookVerifierRegistry
 
 
-class ServingCoreAccessMixin(LifecycleState):
-    """Lifecycle mixin exposing per-epoch serving-core collaborators as forwarding reads."""
+class ServingCoreAccessMixin:
+    """The per-epoch serving-core collaborators as forwarding reads, beneath the lifecycle state and its mixins."""
+
+    # The un-booted app's read target; ``None`` while an epoch serves.
+    _scaffold_core: "ServingCore | None" = None
 
     # -- per-epoch serving core (forwarding reads) -----------------------------
     # Every collaborator the lifecycle swaps per epoch is read through the serving
@@ -161,19 +163,19 @@ class ServingCoreAccessMixin(LifecycleState):
         self._serving_core._manifest = value
 
     @property
-    def _tool_registry(self) -> ToolRegistry:
+    def _tool_registry(self) -> "ToolRegistry":
         return self._serving_core._tool_registry
 
     @_tool_registry.setter
-    def _tool_registry(self, value: ToolRegistry) -> None:
+    def _tool_registry(self, value: "ToolRegistry") -> None:
         self._serving_core._tool_registry = value
 
     @property
-    def _extension_registry(self) -> ExtensionRegistry:
+    def _extension_registry(self) -> "ExtensionRegistry":
         return self._serving_core._extension_registry
 
     @_extension_registry.setter
-    def _extension_registry(self, value: ExtensionRegistry) -> None:
+    def _extension_registry(self, value: "ExtensionRegistry") -> None:
         self._serving_core._extension_registry = value
 
     @property

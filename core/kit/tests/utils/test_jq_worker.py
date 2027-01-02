@@ -19,17 +19,17 @@ from tai42_kit.utils.data.jq_worker import (
     JqSource,
     compile_and_evaluate_job,
     compile_job,
-    compile_jq,
     envelope,
     evaluate_cached_job,
     library_job,
 )
 
+from ._compiled_source import compiled
 from .jq_library_of_size import sized_library
 
 
 def _compile(expression: str, prelude: str = "", variables: tuple[str, ...] = ()):
-    return compile_jq(JqSource(expression, prelude, variables))
+    return compiled(JqSource(expression, prelude, variables))
 
 
 # A count past every value any program in this module emits, for a run that takes them all.
@@ -260,7 +260,7 @@ class TestTheOneCompile:
     """The author's text compiles bounded, which accepts or refuses it; a refused one compiles bare for its error."""
 
     def test_an_accepted_program_compiles_once_bounded(self, compiles):
-        program = compile_jq(_composed("scaled($n; own)", "def own: 1;", ("n",)))
+        program = compiled(_composed("scaled($n; own)", "def own: 1;", ("n",)))
         assert _all(program, None, {"n": 2}) == [11]
         (bounded,) = compiles
         text = "def base: 5;\ndef scaled($by; f): base * $by + f;\ndef own: 1;\nscaled($n; own)"
@@ -276,7 +276,7 @@ class TestTheOneCompile:
     @pytest.mark.parametrize("program", ["(base | .a) | (.b)) | (.c", "1)) , ((range(5)", "1)), 2, ((3", "1; 2"])
     def test_text_that_closes_the_bound_is_refused(self, compiles, program):
         with pytest.raises(JqCompileError) as exc:
-            compile_jq(_composed(program))
+            compiled(_composed(program))
         assert "at <top-level>, line 1, column" in str(exc.value)
         assert ["limit(" in text for text in compiles] == [True, False]
 
@@ -297,7 +297,7 @@ class TestTheOneCompile:
         composition = build_library(files).compose(program, "")
         assert len(composition.library) == chains * _DEFS_OF_A_CHAIN
         with pytest.raises(JqCompileError) as exc:
-            compile_jq(JqSource(program, composition.prelude, (), composition.library))
+            compiled(JqSource(program, composition.prelude, (), composition.library))
         assert str(exc.value) == (
             "too many function parameters or local function definitions (max 4095)\njq: 1 compile error"
         )
@@ -312,7 +312,7 @@ class TestTheOneCompile:
     def test_an_error_in_a_composed_def_of_the_callers_prelude_names_the_def(self):
         source = _composed("base, bad", 'def fine: "one\ntwo";\ndef bad: "one\ntwo", fine, $nope;')
         with pytest.raises(JqCompileError, match=r"\$nope is not defined at <prelude>, def bad/0, line 2, column"):
-            compile_jq(source)
+            compiled(source)
 
     def test_a_library_def_that_does_not_compile_is_named(self, compiles):
         prelude = 'def fine: "one\ntwo";\ndef broken: missing;'
@@ -324,14 +324,14 @@ class TestTheOneCompile:
             JqCompileError,
             match=r"missing/0 is not defined at jq library file 'lib/x\.jq', def broken/0, line 1, column",
         ):
-            compile_jq(JqSource("fine, broken", prelude, (), library))
+            compiled(JqSource("fine, broken", prelude, (), library))
         assert len(compiles) == 2
 
     @pytest.mark.parametrize(("body", "message"), [("$ENV", r"\$ENV is disabled"), ("$__in", r"\$__in is reserved")])
     def test_a_library_def_naming_a_sealed_variable_is_refused_before_any_compile(self, compiles, body, message):
         leak = ComposedDef(1, 1, "jq library file 'lib/x.jq'", "leak/0")
         with pytest.raises(JqCompileError, match=message):
-            compile_jq(JqSource("leak", f"def leak: {body};", (), (leak,)))
+            compiled(JqSource("leak", f"def leak: {body};", (), (leak,)))
         assert compiles == []
 
     def test_a_trailing_comment_and_a_continued_comment_compile(self):
@@ -414,7 +414,7 @@ class TestCompileErrorMessage:
 
     def test_an_error_in_a_prelude_def_of_several_lines_names_the_line_and_column_typed(self):
         with pytest.raises(JqCompileError) as exc:
-            compile_jq(_composed("f", "# note\ndef f:\n  .a\n  | $nope;"))
+            compiled(_composed("f", "# note\ndef f:\n  .a\n  | $nope;"))
         assert str(exc.value) == (
             "jq: error: $nope is not defined at <prelude>, def f/0, line 3, column 5\njq: 1 compile error"
         )
@@ -483,7 +483,7 @@ class TestCompileErrorMessage:
     )
     def test_a_string_continued_by_a_backslash_is_told_by_its_escape_and_place_alone(self, source, place):
         with pytest.raises(JqCompileError) as exc:
-            compile_jq(source)
+            compiled(source)
         assert str(exc.value) == (
             f"jq: error: Invalid escape at line 2, column 1 (while parsing '\"\\\n\"') at {place}\njq: 1 compile error"
         )
@@ -523,7 +523,7 @@ class TestCompileErrorMessage:
         prelude = 'def hidden: if . then "marker 17" else base end;\n'
         library = (ComposedDef(1, 1, "jq library file 'private.jq'", "hidden/0"),)
         with pytest.raises(JqCompileError) as exc:
-            compile_jq(JqSource("hidden", prelude, (), library))
+            compiled(JqSource("hidden", prelude, (), library))
         assert str(exc.value) == (
             "jq: error: base/0 is not defined at jq library file 'private.jq', def hidden/0, line 1, column 40\n"
             "jq: 1 compile error"
@@ -533,7 +533,7 @@ class TestCompileErrorMessage:
         library = (ComposedDef(1, 1, "jq library file 'private.jq'", "hidden/0"),)
         source = JqSource("hidden", 'def hidden: if . then "marker 17" else base end;\n', (), library)
         with pytest.raises(JqCompileError) as exc:
-            compile_jq(source)
+            compiled(source)
         assert exc.value.__cause__ is None
         assert exc.value.__context__ is None
         assert "marker 17" not in "".join(traceback.format_exception(exc.value))

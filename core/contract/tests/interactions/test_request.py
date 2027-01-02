@@ -529,7 +529,7 @@ def test_suspended_interaction_merged_step_lists_survive():
 
 def test_suspended_interaction_requires_interaction_id():
     with pytest.raises(ValueError, match=r"interaction_id"):
-        SuspendedInteraction()  # type: ignore[call-arg]
+        SuspendedInteraction.model_validate({})
 
 
 def test_suspended_interaction_rejects_naive_expiry_at():

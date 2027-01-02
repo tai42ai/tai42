@@ -34,7 +34,6 @@ from tai42_skeleton.app.mount_map import bind_module, build_mount_map
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.connectors.connection_steps import connection_steps, registrations_fresh
 
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures import probe_record
 from tai42_e2e_fixtures.account_channel import (
     DOOR_BODY_BYTES_MAX,
@@ -92,6 +91,7 @@ from tai42_e2e_kinds.names import (
     TWO_WAY_FIELD,
     TWO_WAY_PASTE_WAY,
 )
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("no-stack")
 
@@ -169,7 +169,7 @@ def app(store: ProbeStore) -> Iterator[SimpleNamespace]:
     stub = SimpleNamespace(
         channels=StubChannels(), conversations=StubConversations(accept_options=()), connectors=Connections()
     )
-    with tai42_app.bound(stub):  # type: ignore[arg-type]
+    with tai42_app.bound(stub):
         yield stub
 
 
@@ -300,7 +300,7 @@ async def test_a_send_goes_out_from_its_connection_and_one_that_refuses_its_key_
     def said(text: str, sender: str | None) -> ChannelNotification:
         return ChannelNotification(message=text, recipient="alice", sender_identity=sender)
 
-    with tai42_app.bound(SimpleNamespace(connectors=connections)):  # type: ignore[arg-type]
+    with tai42_app.bound(SimpleNamespace(connectors=connections)):
         outcome = await channel.notify(said("hello", LINE))
         with pytest.raises(ChannelDeliveryError, match=LINE_DEFAULT_CONNECTION_SETTING):
             await channel.notify(said("hello", None))
@@ -330,7 +330,7 @@ async def test_a_held_recipient_s_address_is_read_and_answered_once_it_is_releas
         loaded, _ = await _loaded(LINE_CHANNEL_MODULE)
     held = f"{HELD_RECIPIENT_PREFIX}alice"
 
-    with tai42_app.bound(SimpleNamespace(connectors=Connections())):  # type: ignore[arg-type]
+    with tai42_app.bound(SimpleNamespace(connectors=Connections())):
         read = asyncio.create_task(loaded.LineChannel().resolve_address(held, LINE))
 
         async def read_begun() -> bool:

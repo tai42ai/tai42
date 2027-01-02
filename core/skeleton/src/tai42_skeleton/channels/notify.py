@@ -28,7 +28,6 @@ from typing import Any
 
 from tai42_contract.access_control import acting_principal
 from tai42_contract.channels import (
-    NOTIFICATION_ADDRESS_MAX_CHARS,
     Channel,
     ChannelAddress,
     ChannelInputError,
@@ -38,6 +37,7 @@ from tai42_contract.channels import (
     OptionSection,
     SendOutcome,
 )
+from tai42_contract.channels.addresses import address_within_cap
 from tai42_contract.interactions.models import (
     MEDIA_ROUTE_PREFIX,
     FormData,
@@ -394,8 +394,8 @@ async def notify_user(
     # so cap it before the clamp — symmetric with the message cap, so the two routing
     # values a caller supplies are both bounded. The clamp's own-identity fill is
     # platform data, not caller input, so it needs no cap.
-    if audience is not None and len(audience) > NOTIFICATION_ADDRESS_MAX_CHARS:
-        raise ValueError(f"audience must be at most {NOTIFICATION_ADDRESS_MAX_CHARS} characters, got {len(audience)}")
+    if audience is not None:
+        address_within_cap(audience, "audience")
     if channel is None and notification.schema is not None:
         # A form notification NEEDS a channel: the sink has no delivery vehicle to render
         # the form and no submission door for the answers, so a feed entry carrying a

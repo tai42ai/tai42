@@ -16,7 +16,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, override
 
 from pydantic.fields import FieldInfo
 from pydantic_settings import PydanticBaseSettingsSource
@@ -90,6 +90,7 @@ class _DefaultNamespaceSource(PydanticBaseSettingsSource):
         self._recorded.append(frozenset(resolved))
         return resolved
 
+    @override
     def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
         # Per-field form of the same lookup; ``__call__`` is the authority the
         # framework invokes for this source.
@@ -152,6 +153,7 @@ class _RecordingSource(PydanticBaseSettingsSource):
         self._recorded.append(frozenset(result))
         return result
 
+    @override
     def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
         return self._inner.get_field_value(field, field_name)
 
@@ -187,6 +189,7 @@ class _DefaultNamespaceLogSource(PydanticBaseSettingsSource):
         self._recorded = recorded
         self._default_start = default_start
 
+    @override
     def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
         return None, field_name, False
 
@@ -225,7 +228,7 @@ class DefaultNamespaceMixin:
         The specific sources are the next class's in the MRO (the settings base's,
         whose dotenv slot holds the kit's cached dotenv source).
         """
-        base = super().settings_customise_sources(  # pyright: ignore[reportAttributeAccessIssue] -- resolved on the settings base later in the MRO
+        base = super().settings_customise_sources(  # pyright: ignore[reportAttributeAccessIssue] - the settings base comes later in the MRO
             settings_cls,
             init_settings,
             env_settings,

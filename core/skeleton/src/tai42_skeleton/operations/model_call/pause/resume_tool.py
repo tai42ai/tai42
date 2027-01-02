@@ -17,7 +17,7 @@ from tai42_skeleton.operations.model_call.pause.resume import raise_failed_end, 
 RESUME_TOOL_META = {TOOL_META_HIDDEN: True, TOOL_META_PAUSES: True, TOOL_META_RUN_KIND: MODEL_CALL_RUN_KIND}
 
 
-async def model_call_resume(interaction_id: str, ask_result: Any, answered_by: str) -> Any:
+async def model_call_resume(interaction_id: str, ask_result: Any, answered_by: str) -> Any:  # noqa: ARG001 - the platform passes ``answered_by`` by name to every resume tool
     """Resume a paused model call with the answer to one of its questions.
 
     Args:

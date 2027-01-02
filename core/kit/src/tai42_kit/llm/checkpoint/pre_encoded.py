@@ -35,6 +35,6 @@ class PreEncodedCheckpoint(dict[str, Any]):
         self.encoded = encoded
         self.references = references
 
-    def copy(self) -> PreEncodedCheckpoint:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def copy(self) -> PreEncodedCheckpoint:
         """A shallow copy that keeps the encoding."""
         return PreEncodedCheckpoint(self, self.encoded, references=self.references)

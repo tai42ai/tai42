@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
 import { MediaCard, type MediaCardItem, type SendReply } from '@/media-card';
 import { mountPageRoot } from '@/page-root.test-support';
@@ -350,7 +350,7 @@ describe('MediaCard', () => {
   });
 
   it('renders duplicate reply labels as distinct chips without a key collision', () => {
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       renderCard(card({ options: [reply('Pick'), reply('Pick')] }));
 
@@ -408,13 +408,12 @@ describe('MediaCard', () => {
     const footer = screen.getByText('Powered by TAI');
     expect(footer).toHaveClass('tcw-media-footer');
     // The header image renders before the prose in document order.
-    const imgIndex = Array.from(container.querySelectorAll('*')).indexOf(
-      container.querySelector('.tcw-media-image') as Element,
-    );
-    const proseIndex = Array.from(container.querySelectorAll('*')).indexOf(
-      container.querySelector('.tcw-prose') as Element,
-    );
-    expect(imgIndex).toBeLessThan(proseIndex);
+    const drawn = Array.from(container.querySelectorAll('*'));
+    const headerImage = container.querySelector('.tcw-media-image');
+    const prose = container.querySelector('.tcw-prose');
+    assert.exists(headerImage);
+    assert.exists(prose);
+    expect(drawn.indexOf(headerImage)).toBeLessThan(drawn.indexOf(prose));
   });
 
   // -- location ----------------------------------------------------------------

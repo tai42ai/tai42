@@ -17,9 +17,9 @@ from tai42_e2e.connections import vendor_app_path
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.manifests import DECLARED_CONNECTOR, DOCUMENT_ORIGIN, KEYED_CONNECTOR, PAIR_CONNECTOR
+from tai42_e2e.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import out_of_reach
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
 pytestmark = pytest.mark.needs(
     "kind:connectors",

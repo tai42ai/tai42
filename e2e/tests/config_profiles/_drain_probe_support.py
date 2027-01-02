@@ -7,7 +7,7 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.probe_records import decoded_records, record_values
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import submit
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 
 async def start_drain_probe(stack: TaiStack, api: ApiClient, tool_name: str, key: str, *, seconds: float) -> int:

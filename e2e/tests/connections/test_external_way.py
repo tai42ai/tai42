@@ -35,7 +35,6 @@ from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import call_as, refusal_text
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.connection_steps import (
     AFTER_CONNECT_REFUSAL,
     AFTER_CONNECT_REFUSED_ACCOUNT,
@@ -63,6 +62,7 @@ from tai42_e2e_kinds.names import (
     EXTERNAL_WAY,
     EXTERNAL_WAY_SETTING,
 )
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:connectors",

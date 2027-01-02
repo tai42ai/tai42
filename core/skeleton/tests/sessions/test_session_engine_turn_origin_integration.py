@@ -68,7 +68,7 @@ async def test_an_engine_turn_taken_up_after_a_lost_holder_names_its_origin_kind
             taken_up.set_exception(refused)
         return "mid_turn"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     assert await hold_and_serve(session_id) is not None
     turn = await asyncio.wait_for(taken_up, timeout=WAIT_TIMEOUT_S)
     await turn.end(at_end)

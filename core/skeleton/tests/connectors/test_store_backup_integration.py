@@ -16,6 +16,7 @@ import base64
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from psycopg.errors import CheckViolation
@@ -77,15 +78,14 @@ async def test_connection_records_round_trip_verbatim(fix: TokenStoreRun) -> Non
 async def test_a_held_slot_is_isolated_to_one_reported_error(fix: TokenStoreRun) -> None:
     s = fix.store
     good, clash = fix.connection(b"good", visibility="shared"), fix.connection(b"clash", visibility="shared")
+    payload: list[dict[str, Any]] = []
     for connection in (good, clash):
         await s.put(connection, create_only=True)
-        exported = [e for e in await export_connector_connections() if e["connector_id"] == fix.token]
+        payload += [e for e in await export_connector_connections() if e["connector_id"] == fix.token]
         await fix.drop_connections()
-        if connection is good:
-            payload = exported
     # The real partial unique index trips inside the second row's savepoint, so it is reported and
     # skipped while the first commits.
-    report = await import_connector_connections([*payload, *exported])
+    report = await import_connector_connections(payload)
     assert (report.created, report.skipped) == (1, 1)
     assert report.errors == [
         f"connection '{clash.facts.connection_id}': connector '{fix.token}' already holds a shared connection"
@@ -159,7 +159,7 @@ async def test_a_client_restore_that_fails_midway_leaves_no_row(fix: TokenStoreR
         updated_at=now,
     )
     second = replace(row, client_row_id=fix.cid(), client_id="b")
-    third = replace(row, client_row_id=fix.cid(), client_id="c", source="neither")  # pyright: ignore[reportArgumentType]
+    third = replace(row, client_row_id=fix.cid(), client_id="c", source="neither")
 
     with pytest.raises(CheckViolation):
         await store.restore([row, second, third], overwrite=False)

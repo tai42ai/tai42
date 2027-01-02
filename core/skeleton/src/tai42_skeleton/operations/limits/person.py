@@ -33,6 +33,13 @@ class Person:
     principal_ids: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class KeyedPerson(Person):
+    """A :class:`Person` that is somebody's: its override key is there."""
+
+    key: str
+
+
 class PersonNotFoundError(NotFoundError):
     """An id that is no member's and no person's principal."""
 
@@ -41,9 +48,9 @@ class PersonNotFoundError(NotFoundError):
         super().__init__(f"person {person} does not exist")
 
 
-def _person_of_member(member: MemberEntry | None) -> Person | None:
+def _person_of_member(member: MemberEntry | None) -> KeyedPerson | None:
     """The person a member is, or ``None`` for no member."""
-    return None if member is None else Person(key=member.id, principal_ids=tuple(member.principal_ids))
+    return None if member is None else KeyedPerson(key=member.id, principal_ids=tuple(member.principal_ids))
 
 
 async def _is_human_principal(principal_id: str) -> bool | None:
@@ -63,10 +70,10 @@ async def person_of_principal(principal_id: str) -> Person:
     human = await _is_human_principal(principal_id)
     if human is None:
         raise PersonNotFoundError(principal_id)
-    return Person(key=principal_id, principal_ids=(principal_id,)) if human else unclaimed
+    return KeyedPerson(key=principal_id, principal_ids=(principal_id,)) if human else unclaimed
 
 
-async def person_named(person: str) -> Person:
+async def person_named(person: str) -> KeyedPerson:
     """The person an administrator's ``<person>`` names: a member id, or any principal id of a person.
 
     A principal id resolves through :func:`person_of_principal`; any other id must be a member's.
@@ -80,9 +87,16 @@ async def person_named(person: str) -> Person:
         if member is None:
             raise
         return member
-    if resolved.key is None:
+    if not isinstance(resolved, KeyedPerson):
         raise PersonNotFoundError(person)
     return resolved
 
 
-__all__ = ["NO_PRINCIPAL_ACTS", "Person", "PersonNotFoundError", "person_named", "person_of_principal"]
+__all__ = [
+    "NO_PRINCIPAL_ACTS",
+    "KeyedPerson",
+    "Person",
+    "PersonNotFoundError",
+    "person_named",
+    "person_of_principal",
+]

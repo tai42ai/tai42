@@ -38,9 +38,9 @@ every `>= 1` release.
 
 ## Inputs (settings)
 
-| Input | Default | Meaning |
-| --- | --- | --- |
-| `scope` | `@tai42` | The npm scope whose dependencies are gated. |
+| Input      | Default                      | Meaning                                                         |
+| ---------- | ---------------------------- | --------------------------------------------------------------- |
+| `scope`    | `@tai42`                     | The npm scope whose dependencies are gated.                     |
 | `registry` | `https://registry.npmjs.org` | The registry base URL queried for the latest published version. |
 
 Both are plain settings with neutral defaults, so a fork points the check at its
@@ -52,8 +52,8 @@ own scope and registry without editing the script.
 - uses: actions/checkout@v7
 - uses: ./.github/actions/first-party-npm-majors
   with:
-    scope: "@your-scope"          # optional, defaults to @tai42
-    registry: "https://registry.npmjs.org"  # optional
+    scope: '@your-scope' # optional, defaults to @tai42
+    registry: 'https://registry.npmjs.org' # optional
 ```
 
 The composite action sets up Node 22 and runs the check against the checkout.

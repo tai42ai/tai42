@@ -98,7 +98,7 @@ def backend_tool(module: str, *, hidden: bool = False) -> Callable[[_Tool], _Too
 NOT_READY: Final = "Task {task_id} is not ready (status: {status})"
 
 
-class UnsupportedBackendTool(NotImplementedError):  # noqa: N818 - named as its base is: a tool not implemented
+class UnsupportedBackendTool(NotImplementedError):  # noqa: N818 - the published name, which the tools' descriptions and the docs teach
     """Raised by a ``backend_*`` tool, or one form of it, the backend cannot serve."""
 
     def __init__(self, label: str, tool: str) -> None:

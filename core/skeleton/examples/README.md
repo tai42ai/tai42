@@ -7,7 +7,7 @@ Runnable/reference examples for tai42-skeleton.
 - [`toolbox/`](toolbox/) — batteries: wires composition tool extensions (`chain`,
   `batch`) and generic tools from the [`tai42-toolbox`](../../../plugins/toolbox) contrib
   package, all from the manifest. Needs the `toolbox` extra (`uv sync --extra
-  toolbox` in `core/skeleton`).
+toolbox` in `core/skeleton`).
 - [`manifest.yml`](manifest.yml) — a fully-commented reference **manifest** showing
   the commonly used fields: tools, agents, external MCP servers, and plugin module hooks.
 
@@ -101,7 +101,7 @@ control off anyone who reaches the port can call them. To turn the management
 tools off, add this to the manifest:
 
 ```yaml
-api_tools: {enabled: false}
+api_tools: { enabled: false }
 ```
 
 From here, add a second tool: write its function in `myapp/tools.py`, with the same

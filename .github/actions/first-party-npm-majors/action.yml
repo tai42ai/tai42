@@ -8,10 +8,10 @@ description: >-
 inputs:
   scope:
     description: The npm scope whose dependencies are gated (e.g. @tai42).
-    default: "@tai42"
+    default: '@tai42'
   registry:
     description: The npm registry base URL queried for the latest published version.
-    default: "https://registry.npmjs.org"
+    default: 'https://registry.npmjs.org'
 
 runs:
   using: composite
@@ -19,7 +19,7 @@ runs:
     - name: Set up Node 22
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
-        node-version: "22"
+        node-version: '22'
     - name: Gate first-party scoped npm majors
       shell: bash
       run: node "$GITHUB_ACTION_PATH/check.mjs" --scope "${{ inputs.scope }}" --registry "${{ inputs.registry }}"

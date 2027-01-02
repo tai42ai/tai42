@@ -78,7 +78,18 @@ _NOT_CONFIGURED_CODE = "marketplace-not-configured"
 _NOT_CONFIGURED_NOUN = "marketplace install store"
 
 
-class MarketplaceInstall(BaseModel):
+class _MarketplaceChange(BaseModel):
+    """What an install and an update are asked alike; each says what its fields do."""
+
+    ref: str
+    version: str | None = None
+    env: dict[str, str] | None = None
+    secret_keys: list[str] | None = None
+    route_mounts: dict[str, str] | None = None
+    accept_public_routes: bool = False
+
+
+class MarketplaceInstall(_MarketplaceChange):
     """Install a marketplace plugin by ``ref``.
 
     ``version`` pins a version; ``env`` carries env values for any plugin: the settings it
@@ -90,13 +101,6 @@ class MarketplaceInstall(BaseModel):
     authentication (required when any public route is declared).
     """
 
-    ref: str
-    version: str | None = None
-    env: dict[str, str] | None = None
-    secret_keys: list[str] | None = None
-    route_mounts: dict[str, str] | None = None
-    accept_public_routes: bool = False
-
 
 class MarketplaceUninstall(BaseModel):
     """Uninstall a marketplace-installed plugin by ref."""
@@ -104,7 +108,7 @@ class MarketplaceUninstall(BaseModel):
     ref: str
 
 
-class MarketplaceUpdate(BaseModel):
+class MarketplaceUpdate(_MarketplaceChange):
     """Update an installed plugin to a newer (or named) version.
 
     ``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`, for any plugin; a new version
@@ -113,13 +117,6 @@ class MarketplaceUpdate(BaseModel):
     keeps its stored base); ``accept_public_routes`` acknowledges public routes NOT already
     approved in the installed version.
     """
-
-    ref: str
-    version: str | None = None
-    env: dict[str, str] | None = None
-    secret_keys: list[str] | None = None
-    route_mounts: dict[str, str] | None = None
-    accept_public_routes: bool = False
 
 
 class MarketplaceInstallPreview(BaseModel):

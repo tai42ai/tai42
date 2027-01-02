@@ -38,7 +38,7 @@ class _Recorder:
 
     async def __call__(self, name: str) -> Sequence[str]:
         body = await tai42_app.presets.store.get_active_body(name)
-        live = instance.app.preset_manager.baked_kwargs(name)
+        live = instance.app.preset_manager.get_spec(name).fixed_kwargs
         self.calls.append((name, body.fixed_kwargs.get("units"), live.get("units")))
         return self.lines
 
@@ -146,7 +146,7 @@ def test_a_raising_cascade_is_an_owed_completion_and_the_version_stands(versioni
             assert raised.value.extra == {"completion_owed": True}
             assert raised.value.__cause__ is refusal
             assert (await store.get_preset("p")).active_version == 2
-            assert instance.app.preset_manager.baked_kwargs("p") == {"units": "v2"}
+            assert instance.app.preset_manager.get_spec("p").fixed_kwargs == {"units": "v2"}
             assert second.calls == []
 
             down[0] = False

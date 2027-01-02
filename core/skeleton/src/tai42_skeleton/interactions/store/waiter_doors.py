@@ -6,7 +6,7 @@ of its run's park index and of its subjects', as a question's id is, so whoever 
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 from redis.asyncio import Redis
@@ -49,21 +49,9 @@ class _StoreWaiterDoors(_StoreWritesBase):
 
     async def extend_waiter_door(self, r: Redis, chain_key: str, ttl_seconds: int) -> None:
         """Lengthen the life of the door under ``chain_key`` to ``ttl_seconds``, never shorter; a no-op for none."""
-        key = self.waiter_door_key(chain_key)
-        async with r.pipeline() as pipe:
-            while True:
-                try:
-                    await pipe.watch(key)
-                    door = await self._stored_door(pipe, chain_key)
-                    if door is None:
-                        await pipe.reset()
-                        return
-                    pipe.multi()
-                    self._queue_waiter_door_life(pipe, chain_key, door, ttl_seconds)
-                    await pipe.execute()
-                except WatchError:
-                    continue
-                return
+        await self._change_waiter_door(
+            r, chain_key, lambda pipe, door: self._queue_waiter_door_life(pipe, chain_key, door, ttl_seconds)
+        )
 
     async def read_waiter_door(self, r: Redis, chain_key: str) -> RunDoor | None:
         """The door of the run that waits under ``chain_key``, ``None`` where none is held."""
@@ -71,6 +59,18 @@ class _StoreWaiterDoors(_StoreWritesBase):
 
     async def drop_waiter_door(self, r: Redis, chain_key: str) -> None:
         """Drop the door under ``chain_key`` and its place in every index; a no-op for none."""
+
+        def drop(pipe: Any, door: RunDoor) -> None:
+            self._queue_waiter_door_drop(pipe, chain_key, door)
+            self._queue_run_leave(pipe, door.run_delivery_id, chain_key)
+
+        await self._change_waiter_door(r, chain_key, drop)
+
+    async def _change_waiter_door(self, r: Redis, chain_key: str, queue: Callable[[Any, RunDoor], None]) -> None:
+        """Run what ``queue`` enqueues for the door under ``chain_key`` in one MULTI; a no-op where none is held.
+
+        The MULTI is under a WATCH of the record, so a door changed meanwhile is read again.
+        """
         key = self.waiter_door_key(chain_key)
         async with r.pipeline() as pipe:
             while True:
@@ -81,8 +81,7 @@ class _StoreWaiterDoors(_StoreWritesBase):
                         await pipe.reset()
                         return
                     pipe.multi()
-                    self._queue_waiter_door_drop(pipe, chain_key, door)
-                    self._queue_run_leave(pipe, door.run_delivery_id, chain_key)
+                    queue(pipe, door)
                     await pipe.execute()
                 except WatchError:
                     continue

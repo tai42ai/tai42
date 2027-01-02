@@ -13,7 +13,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal, LiteralString
 
+from psycopg import sql
+
 from tai42_skeleton.db.transactions import skeleton_transaction
+from tai42_skeleton.sessions.lease_terms import LAPSED, LEASE_AHEAD
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.sessions.store import lock_record_on, sessions_read
 from tai42_skeleton.sessions.writes import SessionWrite
@@ -37,18 +40,17 @@ CommandKind = Literal[
     "withdraw",
 ]
 
-_TAKE_HOLD_SQL: Final = (
-    "UPDATE sessions SET holder = %(token)s, lease_until = now() + make_interval(secs => %(lease)s) "
-    "WHERE id = %(id)s AND (holder IS NULL OR lease_until < now()) "
-    "AND (forked_from IS NULL OR state <> 'opening')"
-)
+_TAKE_HOLD_SQL: Final = sql.SQL(
+    "UPDATE sessions SET holder = %(token)s, lease_until = {lease_ahead} "
+    "WHERE id = %(id)s AND {lapsed} AND (forked_from IS NULL OR state <> 'opening')"
+).format(lease_ahead=LEASE_AHEAD, lapsed=LAPSED)
 
 # A fork's source holder takes the session it opens with no ``opening`` condition, in a write fenced by its
 # lease on the source: the one lease it can meet there is a lost source holder's, which lapses with it.
-_TAKE_FORKED_HOLD_SQL: Final = (
-    "UPDATE sessions SET holder = %(token)s, lease_until = now() + make_interval(secs => %(lease)s) "
-    "WHERE id = %(id)s AND (holder IS NULL OR holder = %(token)s OR lease_until < now())"
-)
+_TAKE_FORKED_HOLD_SQL: Final = sql.SQL(
+    "UPDATE sessions SET holder = %(token)s, lease_until = {lease_ahead} "
+    "WHERE id = %(id)s AND (holder = %(token)s OR {lapsed})"
+).format(lease_ahead=LEASE_AHEAD, lapsed=LAPSED)
 
 _RELEASE_SQL: Final = (
     "UPDATE sessions SET holder = NULL, lease_until = NULL WHERE id = %(id)s AND holder = %(token)s "

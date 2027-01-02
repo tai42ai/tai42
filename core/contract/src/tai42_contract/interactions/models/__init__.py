@@ -29,6 +29,7 @@ from tai42_contract.interactions.models.form_dates import (
     check_form_date_rules,
     closed_period,
     days_from_today,
+    is_iso_date,
 )
 from tai42_contract.interactions.models.form_reactions import (
     FieldChangedEvent,
@@ -38,6 +39,7 @@ from tai42_contract.interactions.models.form_reactions import (
     FormReactions,
     PageAdvancedEvent,
     SubmittedEvent,
+    reaction_triggers,
 )
 from tai42_contract.interactions.models.form_shape_errors import (
     SHAPE_KEYWORDS,
@@ -92,6 +94,7 @@ from tai42_contract.interactions.models.media import (
     StoredMedia,
     check_media_list,
     media_as_sent,
+    media_list_as_sent,
     served_media_id,
     validate_action_url,
 )
@@ -220,9 +223,12 @@ __all__ = [
     "days_from_today",
     "declared_choices",
     "has_choice_control",
+    "is_iso_date",
     "media_as_sent",
+    "media_list_as_sent",
     "missing_choice_list",
     "named_choices",
+    "reaction_triggers",
     "served_media_id",
     "shape_reply",
     "takes_choice_list",

@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, LiteralString
 
 import pytest
 from tai42_contract.sessions import SessionInput
@@ -52,8 +52,8 @@ async def _session(*, ended: bool = False, state: str = "idle") -> str:
     return session_id
 
 
-async def _value(sql: str, *params: Any) -> Any:
-    return await fetch_store_value(sql, params)  # type: ignore[arg-type]
+async def _value(sql: LiteralString, *params: Any) -> Any:
+    return await fetch_store_value(sql, params)
 
 
 async def test_a_live_session_expires_now_for_the_cause_with_its_expire_command() -> None:

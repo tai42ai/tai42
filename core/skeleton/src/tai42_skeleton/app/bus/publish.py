@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_text
 from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.app.bus.models import (
@@ -460,7 +461,7 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
     async def _indexed_workers(self, r: Any) -> list[WorkerRow]:
         index = self._settings.presence_index
         members = await r.smembers(index)
-        names = sorted(m.decode() if isinstance(m, bytes) else m for m in members)
+        names = sorted(redis_text(m) for m in members)
         if not names:
             return []
         # One round-trip for every index member: each member's presence-key GET and PTTL

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 
-async def threads_with_live_parks(provider: str, conn_string: str | None, thread_ids: Sequence[str]) -> set[str]:
+async def threads_with_live_parks(provider: str, conn_string: str | None, thread_ids: Sequence[str]) -> set[str]:  # noqa: ARG001 - every live-thread filter is asked by store and thread; a park is found by its thread alone
     """The subset of ``thread_ids`` that still back at least one live async park.
 
     Reads the interactions store's thread reverse index UNION the thread subject index — the

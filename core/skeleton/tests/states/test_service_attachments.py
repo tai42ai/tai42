@@ -22,7 +22,7 @@ from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
 from ..tools._binding_save_fixtures import TEMPLATE, Stored, binding, guarded_service, template
 from . import fake_service_store
-from .fake_service_store import _STATE, FakeStatesStore, _template_doc
+from .fake_service_store import _STATE, _template_doc, fake_store_of
 
 pytestmark = pytest.mark.usefixtures("check_resources_held")
 
@@ -49,14 +49,14 @@ async def test_attach_refuses_a_duplicate(svc: StatesService) -> None:
 async def test_attach_refuses_a_path_segment_that_is_no_object_key(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     await svc.put_template(_template_doc("m"), replace=False)
-    before = await svc.effective_schema_for("alerts")
+    before = (await svc.served_declaration("alerts"))["effective_schema"]
     with pytest.raises(AttachConflictError) as excinfo:
         await svc.attach("alerts", "m", AttachBody(path=["sub", ""]))
     assert str(excinfo.value) == (
         "attach path segment '' must be a non-empty object key (an attach never sits on a list index)"
     )
     assert await svc.list_attachments("alerts") == []
-    assert await svc.effective_schema_for("alerts") == before
+    assert (await svc.served_declaration("alerts"))["effective_schema"] == before
 
 
 async def test_attach_missing_template_raises(svc: StatesService) -> None:
@@ -139,11 +139,6 @@ async def test_put_template_rejects_unfetchable_by_id_check(svc: StatesService) 
     assert str(excinfo.value) == "stored id 'missing-resource' at declarations.check is not a stored template"
 
 
-async def test_effective_schema_for_undeclared_raises(svc: StatesService) -> None:
-    with pytest.raises(StateNotFoundError, match="no state declared"):
-        await svc.effective_schema_for("absent")
-
-
 def test_register_consumer_lister_refuses_duplicate_kind(svc: StatesService) -> None:
     async def lister(_states: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
         return {}
@@ -162,7 +157,7 @@ async def test_update_attach_declarations_paths(svc: StatesService) -> None:
     await svc.put_template(decl_template, replace=False)
     await svc.attach("alerts", "m", AttachBody(path=["sub"], declarations={"n": 1}))
     await svc.update_attachment_declarations("alerts", "m", {"n": 2})
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     assert store.attachments[("alerts", "m")]["declarations"] == {"n": 2}
     with pytest.raises(StateNotFoundError, match="not attached"):
         await svc.update_attachment_declarations("alerts", "absent", {})
@@ -183,12 +178,12 @@ async def test_declare_with_no_own_property_then_attach_at_root_and_detach(svc: 
     """A state whose whole shape is a template attached at its root: declared on a bare object
     root, shaped by the root attach, and open again once the template is detached."""
     await svc.put_declaration(_OPEN_STATE)
-    assert await svc.effective_schema_for("alerts") == {"type": "object"}
+    assert (await svc.served_declaration("alerts"))["effective_schema"] == {"type": "object"}
     await svc.put_template(_template_doc("m"), replace=False)
     await svc.attach("alerts", "m", AttachBody(path=[]))
-    assert (await svc.effective_schema_for("alerts"))["properties"] == {"y": {"type": "integer"}}
+    assert (await svc.served_declaration("alerts"))["effective_schema"]["properties"] == {"y": {"type": "integer"}}
     await svc.detach("alerts", "m")
-    assert await svc.effective_schema_for("alerts") == {"type": "object"}
+    assert (await svc.served_declaration("alerts"))["effective_schema"] == {"type": "object"}
 
 
 async def test_a_root_programs_attach_on_a_state_with_no_own_property_keeps_the_custom_slot_refusal(
@@ -207,7 +202,7 @@ async def test_a_root_programs_attach_on_a_state_with_no_own_property_keeps_the_
         assert await service.list_attachments("alerts") == []
         stored.bindings = [(preset_holder("echo-run"), binding())]
         await service.attach("alerts", TEMPLATE, AttachBody(path=[]))
-        assert sorted((await service.effective_schema_for("alerts"))["properties"]) == ["rows"]
+        assert sorted((await service.served_declaration("alerts"))["effective_schema"]["properties"]) == ["rows"]
 
 
 # A fragment carrying ``$id`` at its root: valid alone, refused once placed below a state's root.
@@ -230,12 +225,12 @@ def _store_an_id_rooted_fragment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_attach_refuses_a_composition_the_declare_rules_refuse(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    before = await svc.effective_schema_for("alerts")
+    before = (await svc.served_declaration("alerts"))["effective_schema"]
     await svc.put_template(_template_doc("m", schema=_ID_FRAGMENT), replace=False)
     with pytest.raises(SchemaValidationError, match="below the root is not allowed: the schema is one resource"):
         await svc.attach("alerts", "m", AttachBody(path=["box"]))
     assert await svc.list_attachments("alerts") == []
-    assert await svc.effective_schema_for("alerts") == before
+    assert (await svc.served_declaration("alerts"))["effective_schema"] == before
 
 
 async def test_update_attachment_declarations_refuses_a_composition_the_declare_rules_refuse(
@@ -243,10 +238,10 @@ async def test_update_attachment_declarations_refuses_a_composition_the_declare_
 ) -> None:
     await _attach_by_id_fragment(svc, monkeypatch)
     _store_an_id_rooted_fragment(monkeypatch)
-    before = await svc.effective_schema_for("alerts")
+    before = (await svc.served_declaration("alerts"))["effective_schema"]
     with pytest.raises(SchemaValidationError, match="below the root is not allowed: the schema is one resource"):
         await svc.update_attachment_declarations("alerts", "byid", {})
-    assert await svc.effective_schema_for("alerts") == before
+    assert (await svc.served_declaration("alerts"))["effective_schema"] == before
 
 
 async def test_detach_refuses_a_composition_the_declare_rules_refuse(
@@ -256,11 +251,11 @@ async def test_detach_refuses_a_composition_the_declare_rules_refuse(
     await svc.put_template(_template_doc("other"), replace=False)
     await svc.attach("alerts", "other", AttachBody(path=["sub"]))
     _store_an_id_rooted_fragment(monkeypatch)
-    before = await svc.effective_schema_for("alerts")
+    before = (await svc.served_declaration("alerts"))["effective_schema"]
     with pytest.raises(SchemaValidationError, match="below the root is not allowed: the schema is one resource"):
         await svc.detach("alerts", "other")
     assert sorted(a["template"] for a in await svc.list_attachments("alerts")) == ["byid", "other"]
-    assert await svc.effective_schema_for("alerts") == before
+    assert (await svc.served_declaration("alerts"))["effective_schema"] == before
 
 
 async def test_redeclare_refuses_a_composition_the_declare_rules_refuse(
@@ -268,7 +263,7 @@ async def test_redeclare_refuses_a_composition_the_declare_rules_refuse(
 ) -> None:
     await _attach_by_id_fragment(svc, monkeypatch)
     _store_an_id_rooted_fragment(monkeypatch)
-    before = await svc.effective_schema_for("alerts")
+    before = (await svc.served_declaration("alerts"))["effective_schema"]
     widened = StateDeclaration(
         name="alerts",
         schema={"type": "object", "properties": {"n": {"type": "integer"}, "m": {"type": "string"}}},
@@ -277,7 +272,7 @@ async def test_redeclare_refuses_a_composition_the_declare_rules_refuse(
     )
     with pytest.raises(SchemaValidationError, match="below the root is not allowed: the schema is one resource"):
         await svc.put_declaration(widened)
-    assert await svc.effective_schema_for("alerts") == before
+    assert (await svc.served_declaration("alerts"))["effective_schema"] == before
 
 
 async def test_put_declaration_refuses_a_dangling_ref_inside_a_pointer_target(svc: StatesService) -> None:
@@ -333,7 +328,7 @@ def _limited(default: int) -> StateTemplateDocument:
 
 
 async def _maximum(svc: StatesService) -> int:
-    effective = await svc.effective_schema_for("alerts")
+    effective = (await svc.served_declaration("alerts"))["effective_schema"]
     return effective["properties"]["sub"]["properties"]["count"]["maximum"]
 
 
@@ -343,7 +338,7 @@ async def test_an_attachment_keeps_the_parameters_its_author_gave_and_a_new_defa
     await svc.put_declaration(_STATE)
     await svc.put_template(_limited(5), replace=False)
     await svc.attach("alerts", "limited", AttachBody(path=["sub"]))
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     assert store.attachments[("alerts", "limited")]["parameters"] == {}
     assert await _maximum(svc) == 5
 
@@ -359,7 +354,7 @@ async def test_a_parameter_the_author_gave_stands_over_a_new_default(svc: States
     await svc.put_template(_limited(5), replace=False)
     await svc.attach("alerts", "limited", AttachBody(path=["sub"], parameters={"limit": 7}))
     await svc.put_template(_limited(9), replace=True)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     assert store.attachments[("alerts", "limited")]["parameters"] == {"limit": 7}
     assert await _maximum(svc) == 7
 

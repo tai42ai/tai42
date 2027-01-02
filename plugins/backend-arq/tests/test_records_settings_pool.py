@@ -91,7 +91,7 @@ def test_next_run_after_interval_and_crontab() -> None:
     assert ts > now.timestamp()
 
     with pytest.raises(ValueError, match="cron str or interval number"):
-        records.next_run_after(object())  # type: ignore[arg-type]
+        records.next_run_after(object())  # pyright: ignore[reportArgumentType] - neither a cron string nor a number
 
 
 # -- settings ----------------------------------------------------------------------

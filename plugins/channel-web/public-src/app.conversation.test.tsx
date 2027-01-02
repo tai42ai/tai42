@@ -26,7 +26,7 @@ vi.mock('@/api', async (importOriginal) => ({
   ...api,
 }));
 
-const stream = vi.hoisted(() => ({ state: null as unknown }));
+const stream = vi.hoisted((): { state: unknown } => ({ state: null }));
 
 vi.mock('@/use-chat-stream', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/use-chat-stream')>()),
@@ -193,7 +193,9 @@ describe('new conversation', () => {
 
     await user.click(screen.getByRole('button', { name: 'Start new' }));
 
-    await waitFor(() => expect(api.rotateSession).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(api.rotateSession).toHaveBeenCalledTimes(1);
+    });
     // The fresh session is minted for THIS page's web route — a session serves one.
     // No `?tai_entry=` on this page URL, so the rotate carries no entry code.
     expect(api.rotateSession).toHaveBeenCalledWith('site-alpha', null);
@@ -203,7 +205,7 @@ describe('new conversation', () => {
 
   it('keeps the focus on "Start new" while the session rotates and after a refusal', async () => {
     const user = userEvent.setup();
-    let refuse = (_error: Error): void => {};
+    let refuse = (_error: Error): void => undefined;
     api.rotateSession.mockReturnValue(
       new Promise<void>((_resolve, reject) => {
         refuse = reject;
@@ -238,7 +240,9 @@ describe('new conversation', () => {
       await user.click(screen.getByRole('button', { name: 'New conversation' }));
       await user.click(screen.getByRole('button', { name: 'Start new' }));
 
-      await waitFor(() => expect(api.rotateSession).toHaveBeenCalledTimes(1));
+      await waitFor(() => {
+        expect(api.rotateSession).toHaveBeenCalledTimes(1);
+      });
       // A gated route admits the fresh session only with the code from the URL.
       expect(api.rotateSession).toHaveBeenCalledWith('site-alpha', 'code-xyz');
       // Unlike `pair`, the entry code is NOT stripped — a reload must re-present it.
@@ -250,7 +254,7 @@ describe('new conversation', () => {
 
   it('keeps a send from the old conversation out of the fresh one', async () => {
     const user = userEvent.setup();
-    let accept = (_sent: SentMessage): void => {};
+    let accept = (_sent: SentMessage): void => undefined;
     api.sendMessage.mockReturnValue(
       new Promise<SentMessage>((resolve) => {
         accept = resolve;
@@ -273,7 +277,7 @@ describe('new conversation', () => {
 
   it('keeps a refusal from the old conversation from killing the fresh one', async () => {
     const user = userEvent.setup();
-    let refuse = (_err: unknown): void => {};
+    let refuse = (_err: unknown): void => undefined;
     api.sendMessage.mockReturnValue(
       new Promise<string>((_resolve, reject) => {
         refuse = reject;
@@ -299,7 +303,7 @@ describe('new conversation', () => {
 
   it('keeps an answer from the old conversation from killing the fresh one', async () => {
     const user = userEvent.setup();
-    let refuse = (_err: unknown): void => {};
+    let refuse = (_err: unknown): void => undefined;
     api.answerQuestion.mockReturnValue(
       new Promise<void>((_resolve, reject) => {
         refuse = reject;
@@ -376,6 +380,8 @@ describe('the confirm dialog', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     expect(api.rotateSession).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
   });
 });

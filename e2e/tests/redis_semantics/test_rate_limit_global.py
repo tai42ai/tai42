@@ -9,7 +9,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import align_to_window
+from tai42_e2e_waiting import align_to_window
 
 pytestmark = pytest.mark.needs("kind:rate_limit", "topology:replicas", "setting:rate-limit-webhook-burst=10")
 

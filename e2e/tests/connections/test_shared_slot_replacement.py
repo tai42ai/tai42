@@ -43,10 +43,10 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.manifests import CHANNEL_CONNECTOR, CONSENT_CONNECTOR, PAIR_CONNECTOR, TWO_WAY_CONNECTOR
 from tai42_e2e.oauth_idp import OAuthIdp
+from tai42_e2e.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e.principals import display_name_of
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import call_as, refusal_text
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
 from ._custom_support import Person, administrator, resolved, resolver_refusal
 

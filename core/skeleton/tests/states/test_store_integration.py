@@ -26,8 +26,8 @@ from tai42_skeleton.states.store.writes import DerivedOps
 
 from .._env_gated_tiers import require_real_pg
 from .._platform_chains import apply_platform_chains
-from .guarded_writes import guarded
-from .owned_rows import STATE_OWNERSHIP, TEMPLATE_OWNERSHIP
+from .guarded_writes import guarded, redeclare
+from .owned_rows import TEMPLATE_OWNERSHIP
 
 pytestmark = pytest.mark.integration
 
@@ -90,9 +90,7 @@ async def test_apply_read_writes_and_trace(real_store: tuple[PostgresStatesStore
             }
         },
     }
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     await store.upsert_template(
         state + "_m",
         {"kind": "state-template", "name": state + "_m", "schema": {"type": "object"}, "trace": {"enabled": True}},
@@ -177,9 +175,7 @@ async def test_traced_keyed_write_from_metaless_origin_stamps_null_meta(
     )
     # the composed schema carries the real injected trace schema on the array's items
     assert "_trace" in effective["properties"]["a"]["properties"]["items"]["items"]["properties"]
-    await store.upsert_declaration(
-        state, "", {}, ["thread"], "thread", None, effective_schema=effective, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, {}, effective_schema=effective)
     await store.upsert_template(
         state + "_m",
         {**template_body, "name": state + "_m"},
@@ -231,9 +227,7 @@ async def test_composing_shape_refused(real_store: tuple[PostgresStatesStore, st
 
     store, state = real_store
     schema = {"type": "object", "properties": {"a": {"type": "object", "properties": {"items": {"type": "array"}}}}}
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     await store.upsert_template(
         state + "_m",
         {
@@ -276,9 +270,7 @@ async def test_fold_switch_lands_old_key_on_survivor_and_search(
 ) -> None:
     store, state = real_store
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     s1 = StateSubject(target_kind="agent", target_name="a", kind="thread", key="old")
     s2 = StateSubject(target_kind="agent", target_name="a", kind="thread", key="new")
     # the survivor holds its OWN record before the fold — ``switch`` keeps it and drops s1
@@ -308,9 +300,7 @@ async def test_fold_switch_lands_old_key_on_survivor_and_search(
 async def test_fold_merge_moves_absent_members(real_store: tuple[PostgresStatesStore, str]) -> None:
     store, state = real_store
     schema = {"type": "object", "properties": {"x": {"type": "string"}, "y": {"type": "string"}}}
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     s1 = StateSubject(target_kind="agent", target_name="a", kind="thread", key="old")
     s2 = StateSubject(target_kind="agent", target_name="a", kind="thread", key="new")
     await store.replace(
@@ -341,9 +331,7 @@ async def test_fold_switch_into_empty_survivor_leaves_no_record(
 ) -> None:
     store, state = real_store
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     s1 = StateSubject(target_kind="agent", target_name="a", kind="thread", key="old")
     s2 = StateSubject(target_kind="agent", target_name="a", kind="thread", key="new")
     await store.replace(
@@ -363,9 +351,7 @@ async def test_list_and_search_page_over_full_subject_identity(
 ) -> None:
     store, state = real_store
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     # two DIFFERENT targets share ONE subject key — the boundary a (kind, key)-only keyset
     # dropped. With page size 1 every row must be walked exactly once.
     sa = StateSubject(target_kind="agent", target_name="a", kind="thread", key="same")
@@ -411,9 +397,7 @@ async def test_threaded_conn_makes_the_record_write_and_the_attach_atomic(
     # record write would commit independently and survive the rollback.
     store, state = real_store
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     await store.upsert_template(
         state + "_m",
         {"kind": "state-template", "name": state + "_m", "schema": {"type": "object"}},
@@ -506,9 +490,7 @@ async def test_a_read_on_the_threaded_conn_sees_an_in_flight_write(
     # an attach reconciler reading through the handle sees its own in-flight merges.
     store, state = real_store
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
     await store.apply_ops(
         state,
@@ -560,9 +542,7 @@ async def test_a_keyed_op_on_the_threaded_conn_closes_a_composing_record(
             }
         },
     }
-    await store.upsert_declaration(
-        state, "", frag, ["thread"], "thread", None, effective_schema=frag, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, frag)
     await store.upsert_template(
         template,
         {
@@ -623,9 +603,7 @@ async def test_a_template_replace_and_its_declaration_bumps_land_together(
     store, state = real_store
     template = state + "_m"
     schema = {"type": "object", "properties": {"a": {"type": "object"}}}
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     await store.upsert_template(
         template,
         {"kind": "state-template", "name": template, "schema": {}},
@@ -668,9 +646,7 @@ async def test_a_deleted_and_recreated_row_never_repeats_its_version(
     store, state = real_store
     template = state + "_m"
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     await store.upsert_template(
         template,
         {"kind": "state-template", "name": template, "schema": {}},
@@ -684,9 +660,7 @@ async def test_a_deleted_and_recreated_row_never_repeats_its_version(
     assert template_first is not None
     assert await store.delete_declaration(state)
     await store.remove_templates([template])
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     await store.upsert_template(
         template,
         {"kind": "state-template", "name": template, "schema": {}},
@@ -708,12 +682,8 @@ async def test_every_named_declarations_version_reads_in_one_statement(
     store, state = real_store
     other = state + "_other"
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
-    await store.upsert_declaration(
-        other, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
+    await redeclare(store, other, schema)
     try:
         versions = await store.declaration_versions([state, other, state + "_absent"])
         assert versions == {
@@ -730,9 +700,7 @@ async def test_a_projected_write_lands_only_on_an_unmoved_base(real_store: tuple
 
     store, state = real_store
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
     version = await store.declaration_version(state)
     assert version is not None
@@ -764,9 +732,7 @@ def _thread(key: str) -> StateSubject:
 
 async def _declare(store: PostgresStatesStore, state: str) -> int:
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    await store.upsert_declaration(
-        state, "", schema, ["thread"], "thread", None, effective_schema=schema, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, state, schema)
     version = await store.declaration_version(state)
     assert version is not None
     return version

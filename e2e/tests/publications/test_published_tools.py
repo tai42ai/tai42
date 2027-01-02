@@ -31,7 +31,7 @@ from tai42_e2e.runs_index import listed
 from tai42_e2e.session_setup import account, person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import act_on_team_thing
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:publishing",

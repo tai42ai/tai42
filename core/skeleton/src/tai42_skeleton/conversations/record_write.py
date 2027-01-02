@@ -329,44 +329,29 @@ class RecordWriteMixin(RecordStoreBase):
         """
         if record.delivery_status is not DeliveryStatus.SILENT:
             raise ValueError(f"complete_silent writes a silent record, got {record.delivery_status.value!r}")
-        retention = (
-            await named_route_settings(self.manager, record.route_name, self.settings)
-        ).answer_retention_ttl_seconds
-        # One fresh ``now`` feeds both the index member's expiry score and the ``updated_at``
-        # field, so the member's score tracks the row's own TTL clock — the sibling terminal
-        # writes' idiom.
-        now = time.time()
-        keys = self._record_keys(record.message_id, DeliveryStatus.SILENT, record)
-        async with client_ctx(RedisClient, self.settings.redis) as r:
-            landing = decode_landing(
-                await eval_script(
-                    r,
-                    _COMPLETE_SILENT_LUA,
-                    len(keys),
-                    *keys,
-                    self._content_blob(record),
-                    now,
-                    retention * 1000,
-                    record.message_id,
-                    self._index_score(DeliveryStatus.SILENT, now, retention),
-                    record.thread_id,
-                )
-            )
-        await self._announce_landed(record.message_id, landing)
-        return landing.code
+        return await self._end_at_intake(record, DeliveryStatus.SILENT, _COMPLETE_SILENT_LUA)
 
     async def _overlap_terminal(self, record: ConversationRecord, target: DeliveryStatus, script: str) -> int:
         """Move an intake record from ``accepted`` straight to a terminal overlap ``target``, applying the TTL.
 
         The channel-door outcome for a ``merged``/``superseded`` message; ``record`` carries the
-        terminal state and its ``successor_id``. Returns 1 transitioned, 0 no longer at intake, -1
+        terminal state and names its successor turn in ``successor_id``. Nothing is ever sent, and the
+        retention TTL is applied in the same step. Returns 1 transitioned, 0 no longer at intake, -1
         gone. Guarded on the current status, so an overlap decision and a re-drive cannot both write
-        an outcome. The ``complete_silent`` shape.
+        an outcome.
         """
         if record.delivery_status is not target:
             raise ValueError(
                 f"{target.value} write expects a {target.value} record, got {record.delivery_status.value!r}"
             )
+        return await self._end_at_intake(record, target, script)
+
+    async def _end_at_intake(self, record: ConversationRecord, target: DeliveryStatus, script: str) -> int:
+        """Run ``script``, the move of an intake record straight to the terminal ``target``, and announce its landing.
+
+        The retention TTL of the record's route is applied in the same step. Returns the script's code: 1
+        transitioned, 0 no longer at intake, -1 gone.
+        """
         retention = (
             await named_route_settings(self.manager, record.route_name, self.settings)
         ).answer_retention_ttl_seconds
@@ -395,18 +380,14 @@ class RecordWriteMixin(RecordStoreBase):
     async def merge_record(self, record: ConversationRecord) -> int:
         """Move an intake record from ``accepted`` to terminal ``merged`` — a channel-door message carried onward.
 
-        A message whose text rode a later turn: nothing is ever sent and the retention TTL is applied
-        in the same step. ``record`` names its successor turn in ``successor_id``. Returns 1
-        transitioned, 0 no longer at intake, -1 gone.
+        Its text rode a later turn. The answer is :meth:`_overlap_terminal`'s.
         """
         return await self._overlap_terminal(record, DeliveryStatus.MERGED, _MERGE_RECORD_LUA)
 
     async def supersede_record(self, record: ConversationRecord) -> int:
         """Move an intake record from ``accepted`` to terminal ``superseded`` — a channel-door message dropped.
 
-        A message dropped in favour of a later turn: nothing is ever sent and the retention TTL is
-        applied in the same step. ``record`` names its successor turn in ``successor_id``. Returns 1
-        transitioned, 0 no longer at intake, -1 gone.
+        A later turn took its place. The answer is :meth:`_overlap_terminal`'s.
         """
         return await self._overlap_terminal(record, DeliveryStatus.SUPERSEDED, _SUPERSEDE_RECORD_LUA)
 

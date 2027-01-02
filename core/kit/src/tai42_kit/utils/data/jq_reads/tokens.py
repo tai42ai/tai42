@@ -143,12 +143,11 @@ def _scan(text: str, i: int, *, in_interpolation: bool) -> tuple[list[Token], in
     gap = ""
     while i < n:
         m = match(text, i)
-        if m is None:
+        if m is None or (kind := m.lastgroup) is None:
             tok, i = _string_token(text, i, gap)
             append(tok)
             gap = ""
             continue
-        kind = m.lastgroup
         i = m.end()
         if kind == "blank":
             gap += m.group()
@@ -162,7 +161,7 @@ def _scan(text: str, i: int, *, in_interpolation: bool) -> tuple[list[Token], in
             if in_interpolation:
                 raise UnboundedProgramError("a comment inside a string interpolation")
             continue
-        tok = _matched_token(m, gap)
+        tok = _matched_token(m, kind, gap)
         gap = ""
         if in_interpolation and kind == "op":
             depth += _NESTING.get(tok.text, 0)
@@ -176,16 +175,15 @@ def _scan(text: str, i: int, *, in_interpolation: bool) -> tuple[list[Token], in
     return tokens, n
 
 
-def _matched_token(m: re.Match[str], gap: str) -> Token:
-    """The token of a ``_TOKEN_RE`` match that is neither a blank nor a comment, ``gap`` before it."""
-    kind = m.lastgroup
+def _matched_token(m: re.Match[str], kind: str, gap: str) -> Token:
+    """The token of a ``_TOKEN_RE`` match of form ``kind``, neither a blank nor a comment, ``gap`` before it."""
     if kind == "word":
         word = m.group()
         return Token("kw" if word in _KEYWORDS else "ident", word, gap=gap)
     if kind == "str":
         literal = m.group()
         return Token("str", literal, (literal[1:-1],), gap=gap)
-    return Token(kind, m.group(kind), gap=gap)  # type: ignore[arg-type]
+    return Token(kind, m.group(kind), gap=gap)
 
 
 _SIGILS: Final = {"field": ".", "var": "$", "fmt": "@"}

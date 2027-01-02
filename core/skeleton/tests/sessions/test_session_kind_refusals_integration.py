@@ -151,7 +151,7 @@ async def test_a_kind_s_ask_the_log_refuses_is_refused_to_it_and_its_turn_goes_o
             refusals.append(str(refusal))
         yield MessageFinalEvent(frame_id="fe2", data=FinalMessage(text="done"))
 
-    world.kind.turn = asking  # type: ignore[method-assign]
+    world.kind.turn = asking
     session_id = await world.opened()
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
@@ -217,7 +217,7 @@ async def test_a_kind_s_event_the_log_refuses_ends_its_turn_with_the_refusal(
     async def emitting(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
         yield event
 
-    world.kind.turn = emitting  # type: ignore[method-assign]
+    world.kind.turn = emitting
     session_id = await world.opened()
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
@@ -271,7 +271,7 @@ async def test_a_kind_s_failure_whose_code_the_queue_refuses_is_refused_to_it_an
         await rt.fail("cut\x00off", "broken")
         yield ErrorEvent(data=_BAD_CODE)  # pragma: no cover - makes this a generator
 
-    world.kind.turn = failing  # type: ignore[method-assign]
+    world.kind.turn = failing
     session_id = await world.opened()
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")

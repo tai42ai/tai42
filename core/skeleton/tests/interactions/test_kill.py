@@ -11,6 +11,7 @@ expiry reaper's ``on_expiry="kill"`` branch all reach it.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -36,6 +37,7 @@ from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
+from tai42_skeleton.interactions.helper import cancel_parks_for_thread
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.states.context import current_state_context
@@ -170,7 +172,7 @@ async def _add_park(
         idle_ttl=86400,
         continuation_fingerprint="fp-1",
         thread_id=thread_id,
-        to=to,  # type: ignore[arg-type]
+        to=to,
         delivery=delivery,
         run_delivery_id=run_delivery_id,
     )
@@ -205,7 +207,7 @@ def _recording_handler(record: list[tuple[str, str]]):
 def _register(handler: Any, tool: str = "resume_tool") -> None:
     """Register a neutral driver binding the ``tool`` continuation that tells ``handler`` of each step it ends."""
     _drivers[tool] = neutral_driver(tool, namespace=f"neutral:{tool.replace('_', '-')}:park", on_end=handler)
-    _owned[tool] = getattr(handler, "owned", None)
+    _owned[tool] = handler.owned if isinstance(handler, _OwningHandler) else None
 
 
 #: The keys each neutral driver of the running test holds, by continuation tool; ``None``: every key of its parks.
@@ -428,7 +430,7 @@ async def test_subject_erase_of_an_answered_park_whose_state_aged_out_counts_it_
     candidates = SubjectCandidates(target_kind="agent", target_name="scope-k", by_kind={"person": "pK"})
     await _answered_park_with_expired_state(wired, iid="agedk", run_delivery_id="rd-agedk", candidates=candidates)
 
-    reached = await kill_module.kill_parks_for_subject("person", "pK", reason="person_erased")
+    reached = await cancel_parks_for_thread("elsewhere", also_subjects=[("person", "pK")], reason="person_erased")
 
     # The aged-out running entry is torn down and REPORTED reached, not silently omitted as "gone".
     assert reached == ["agedk"]
@@ -681,7 +683,7 @@ async def test_a_kill_whose_driver_is_not_ready_moves_nothing_and_closes_at_the_
     wired, monkeypatch, kill_handlers, events
 ):
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
-    _register(_owning_handler(set(), [], not_ready={"nr2"}))
+    _register(_OwningHandler(set(), [], not_ready={"nr2"}))
     await _add_park(wired, iid="nr2", delivery=_ADDRESS, run_delivery_id="rd-nr2")
     await kill_park(wired.fake, wired.store, "nr2", "kg", reason="cancelled")
     deadline = (await wired.store.read_kill_due(wired.fake, "nr2")).deadline_ms
@@ -805,7 +807,7 @@ async def test_a_kill_dead_letter_raising_after_its_record_was_cleared_adds_no_i
 ):
     use_one_minute_horizon(monkeypatch, wired)
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
-    _register(_owning_handler(set(), [], not_ready={"cl"}))
+    _register(_OwningHandler(set(), [], not_ready={"cl"}))
 
     async def _cleared_meanwhile() -> None:
         await wired.store.clear_kill_due(wired.fake, "cl")
@@ -824,7 +826,7 @@ async def test_a_kill_dead_letter_raising_after_its_record_was_cleared_adds_no_i
 
 async def test_a_second_revoke_of_a_park_whose_kill_is_owed_writes_nothing(wired, monkeypatch, kill_handlers):
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
-    _register(_owning_handler(set(), [], not_ready={"rv"}))
+    _register(_OwningHandler(set(), [], not_ready={"rv"}))
     from tai42_contract.interactions import InteractionResponse
 
     await _add_park(wired, iid="rv", delivery=_ADDRESS, run_delivery_id="rd-rv")
@@ -854,7 +856,7 @@ async def test_two_answered_parks_of_one_run_close_at_the_bound_with_the_index_e
     wired, monkeypatch, kill_handlers, events
 ):
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
-    _register(_owning_handler(set(), [], not_ready={"a1", "a2"}))
+    _register(_OwningHandler(set(), [], not_ready={"a1", "a2"}))
     await _answered_park_with_expired_state(wired, iid="a1", run_delivery_id="rd-aa")
     await _answered_park_with_expired_state(wired, iid="a2", run_delivery_id="rd-aa")
     await kill_park(wired.fake, wired.store, "a1", "kg", reason="cancelled")
@@ -880,7 +882,7 @@ async def test_an_attempt_failing_before_any_handler_on_every_pass_closes_at_the
 
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     seen: list[str] = []
-    _register(_owning_handler({"fb", _K1}, seen))
+    _register(_OwningHandler({"fb", _K1}, seen))
 
     async def _finish(turn_id: str) -> int:
         raise ConnectionError("states store down")
@@ -1206,7 +1208,7 @@ async def test_erase_by_subject_key_reaches_a_park_on_another_thread(wired, monk
         candidates=candidates,
     )
 
-    reached = await kill_module.kill_parks_for_subject("person", "pE", reason="person_erased")
+    reached = await cancel_parks_for_thread("elsewhere", also_subjects=[("person", "pE")], reason="person_erased")
 
     assert reached == ["erased"]
     assert record == [("erased", "person_erased")]
@@ -1283,8 +1285,6 @@ async def test_the_cancel_door_delivers_an_addressed_runs_terminal_as_the_parks_
 
 
 async def test_a_thread_delete_delivers_an_addressed_runs_terminal_as_the_parks_run(wired, monkeypatch, kill_handlers):
-    from tai42_skeleton.interactions.helper import cancel_parks_for_thread
-
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     _register(_recording_handler([]))
     await _add_park(wired, iid="td", delivery=_ADDRESS, run_delivery_id="rd-td", park_context=_CAPTURED)
@@ -1298,8 +1298,6 @@ async def test_a_thread_delete_delivers_an_addressed_runs_terminal_as_the_parks_
 async def test_cancel_parks_for_thread_kills_via_both_indices(wired, monkeypatch, kill_handlers):
     # The thread/route-delete seam reaches a thread-bound park (thread reverse index) AND a
     # conversation park (subject index for kind="thread"), routing each through the kill seam.
-    from tai42_skeleton.interactions.helper import cancel_parks_for_thread
-
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     record: list[tuple[str, str]] = []
     _register(_recording_handler(record))
@@ -1336,8 +1334,6 @@ async def test_a_thread_forget_withdraws_a_park_answered_by_a_quoting_reply_befo
     # thread is forgotten before the continuation drives: the park is withdrawn, so no continuation
     # ever runs with a quote of the forgotten thread.
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN, InteractionResponse
-
-    from tai42_skeleton.interactions.helper import cancel_parks_for_thread
 
     ran: list[str] = []
 
@@ -1386,8 +1382,6 @@ async def test_a_thread_forget_withdraws_a_park_answered_by_a_quoting_reply_befo
 
 
 async def test_cancel_parks_for_thread_also_reaches_the_extra_subjects(wired, monkeypatch, kill_handlers):
-    from tai42_skeleton.interactions.helper import cancel_parks_for_thread
-
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     _register(_recording_handler([]))
     # One park reachable only through the person subject, one only through the aggregated thread.
@@ -1406,8 +1400,6 @@ async def test_cancel_parks_for_thread_also_reaches_the_extra_subjects(wired, mo
 
 
 async def test_cancel_parks_for_thread_leaves_the_parks_its_filter_does_not_name(wired, monkeypatch, kill_handlers):
-    from tai42_skeleton.interactions.helper import cancel_parks_for_thread
-
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     _register(_recording_handler([]))
     thread = "bridge:chat:f"
@@ -1758,8 +1750,6 @@ async def test_visit_cancel_passes_the_withdrawn_terminal(wired, monkeypatch):
 async def test_cancel_parks_for_thread_passes_the_withdrawn_terminal(wired, monkeypatch, kill_handlers):
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
 
-    from tai42_skeleton.interactions.helper import cancel_parks_for_thread
-
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     _register(_recording_handler([]))
     await _add_park(wired, iid="tw", delivery=_ADDRESS, run_delivery_id="rd-tw", thread_id="bridge:chat:w")
@@ -1811,18 +1801,19 @@ _K1 = "tai42:chained-park:k1"
 _K2 = "tai42:chained-park:k2"
 
 
-def _owning_handler(owned: set[str], seen: list[str], *, not_ready: set[str] | None = None):
-    """A neutral driver that owns the keys in ``owned`` and cannot finish yet on those in ``not_ready``."""
-    pending = not_ready if not_ready is not None else set()
+@dataclass(frozen=True)
+class _OwningHandler:
+    """A neutral driver's end that owns the keys in ``owned`` and cannot finish yet on those in ``not_ready``."""
 
-    async def _handler(key: str, reason: str) -> bool:
-        seen.append(key)
-        if key in pending:
+    owned: set[str]
+    seen: list[str]
+    not_ready: set[str] = field(default_factory=set)
+
+    async def __call__(self, key: str, reason: str) -> bool:
+        self.seen.append(key)
+        if key in self.not_ready:
             raise ParkKillNotReadyError(key, "a drive holds it")
-        return key in owned
-
-    _handler.owned = owned  # type: ignore[attr-defined]
-    return _handler
+        return key in self.owned
 
 
 async def _removed_events(wired) -> dict[str, dict[str, Any]]:
@@ -2027,8 +2018,8 @@ async def test_a_kill_of_a_nested_park_takes_the_runs_own_ask_down_and_resumes_n
     stub = _StubChannel(ledger)
     tools = _ledger_tools(monkeypatch, ledger, _channels(stub=stub))
     seen: list[str] = []
-    _register(_owning_handler({"p1", _K1}, seen), tool="agent_resume")
-    _register(_owning_handler({"A"}, seen), tool="child_resume")
+    _register(_OwningHandler({"p1", _K1}, seen), tool="agent_resume")
+    _register(_OwningHandler({"A"}, seen), tool="child_resume")
     # p1 is the run's own ask; A is the ask of the run nested under the call p1's run waits on (K1).
     p1 = await _add_park(
         wired,
@@ -2111,7 +2102,7 @@ async def test_a_member_not_ready_does_not_fail_the_door(wired, monkeypatch, kil
     stub = _StubChannel(ledger)
     tools = _ledger_tools(monkeypatch, ledger, _channels(stub=stub))
     not_ready = {"A"}
-    _register(_owning_handler({"p1", "A", _K1}, [], not_ready=not_ready))
+    _register(_OwningHandler({"p1", "A", _K1}, [], not_ready=not_ready))
     p1 = await _add_park(wired, iid="p1", delivery=_ADDRESS, run_delivery_id="rd-m", channel="stub", recipient="r1")
     await _add_park(wired, iid="A", delivery=_ADDRESS, run_delivery_id="rd-m", chain_keys=[_K1])
 
@@ -2143,7 +2134,7 @@ async def test_a_chained_call_nobody_owns_keeps_the_parks_record_until_it_is_own
 
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     seen: list[str] = []
-    _register(_owning_handler({"A"}, seen))
+    _register(_OwningHandler({"A"}, seen))
     await _add_park(wired, iid="A", delivery=_ADDRESS, run_delivery_id="rd-c", chain_keys=[_K1])
 
     with caplog.at_level(logging.WARNING):
@@ -2157,7 +2148,7 @@ async def test_a_chained_call_nobody_owns_keeps_the_parks_record_until_it_is_own
 
     # The caller's driver records its wait on the call: now it owns the key.
     owner_seen: list[str] = []
-    _register(_owning_handler({_K1}, owner_seen), tool="caller_resume")
+    _register(_OwningHandler({_K1}, owner_seen), tool="caller_resume")
     await kill_handlers["caller_resume"].park(_K1)
     assert await _redeliver(wired, "A") == 1
 
@@ -2213,7 +2204,7 @@ async def test_a_kill_of_a_park_adopted_by_the_run_that_minted_the_routing_compl
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     iid = await _park_own_ask_under_its_own_routing(wired)
     seen: list[str] = []
-    _register(_owning_handler({iid}, seen))
+    _register(_OwningHandler({iid}, seen))
     await kill_handlers["resume_tool"].park(iid)
 
     if door == "cancel":
@@ -2244,7 +2235,7 @@ async def test_a_park_whose_driver_has_not_persisted_keeps_its_record(wired, mon
 
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     owned: set[str] = set()
-    _register(_owning_handler(owned, []))
+    _register(_OwningHandler(owned, []))
     await _add_park(wired, iid="A", delivery=_ADDRESS, run_delivery_id="rd-np")
 
     with caplog.at_level(logging.WARNING):
@@ -2272,7 +2263,7 @@ async def test_the_visit_cancel_runs_start_when_a_member_is_not_ready(wired, mon
     monkeypatch.setattr(visit_module, "interactions_settings", lambda: wired.settings)
     monkeypatch.setattr(visit_module, "interactions_store_configured", lambda: True)
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
-    _register(_owning_handler({"p1", "A"}, [], not_ready={"A"}))
+    _register(_OwningHandler({"p1", "A"}, [], not_ready={"A"}))
     candidates = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pV"})
     await _add_park(wired, iid="p1", delivery=_ADDRESS, run_delivery_id="rd-v", candidates=candidates, to="caller")
     await _add_park(wired, iid="A", delivery=_ADDRESS, run_delivery_id="rd-v", candidates=candidates, to="caller")
@@ -2304,7 +2295,7 @@ async def test_the_cancel_door_answers_200_then_404_when_a_member_is_not_ready(w
     monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(wired.fake))
     monkeypatch.setattr(ops, "interactions_settings", lambda: wired.settings)
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
-    _register(_owning_handler({"p1", "A"}, [], not_ready={"A"}))
+    _register(_OwningHandler({"p1", "A"}, [], not_ready={"A"}))
     await _add_park(wired, iid="p1", delivery=_ADDRESS, run_delivery_id="rd-cd2")
     await _add_park(wired, iid="A", delivery=_ADDRESS, run_delivery_id="rd-cd2")
 
@@ -2320,7 +2311,7 @@ async def test_kill_walk_skips_a_run_member_that_reads_gone(wired, monkeypatch, 
 
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     seen: list[str] = []
-    _register(_owning_handler({"a1", "b1"}, seen))
+    _register(_OwningHandler({"a1", "b1"}, seen))
     await _add_park(wired, iid="a1", delivery=_ADDRESS, run_delivery_id="rd-gn")
     await _add_park(wired, iid="b1", delivery=_ADDRESS, run_delivery_id="rd-gn")
     # b1's state aged out and no ticket stands: its run-index member names nothing live.
@@ -2375,7 +2366,7 @@ async def test_expiry_kill_takes_down_the_whole_run_with_the_failed_terminal(wir
 
     tools = _wire_tools(monkeypatch, {})
     seen: list[str] = []
-    _register(_owning_handler({"a1", "b1"}, seen))
+    _register(_OwningHandler({"a1", "b1"}, seen))
     candidates = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pX2"})
     await _add_park(wired, iid="a1", delivery=None, run_delivery_id="rd-ex", candidates=candidates)
     await _add_park(wired, iid="b1", delivery=None, run_delivery_id="rd-ex", candidates=candidates)
@@ -2408,7 +2399,7 @@ async def test_a_run_waiting_on_two_steps_is_ended_once_and_a_redelivery_leaves_
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     seen: list[str] = []
     not_ready = {"b1"}
-    _register(_owning_handler({"a1", "b1", _K1}, seen, not_ready=not_ready))
+    _register(_OwningHandler({"a1", "b1", _K1}, seen, not_ready=not_ready))
     # Two asks of the run nested under the same call: the run waiting on the call waits on both.
     await _add_park(wired, iid="a1", delivery=_ADDRESS, run_delivery_id="rd-lk", chain_keys=[_K1])
     await _add_park(wired, iid="b1", delivery=_ADDRESS, run_delivery_id="rd-lk", chain_keys=[_K1])
@@ -2432,7 +2423,7 @@ async def test_a_grandchild_is_reached_through_the_run_index_and_its_lineage_key
 
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     seen: list[str] = []
-    _register(_owning_handler({"p1", "A", _K1, _K2}, seen))
+    _register(_OwningHandler({"p1", "A", _K1, _K2}, seen))
     await _add_park(wired, iid="p1", delivery=_ADDRESS, run_delivery_id="rd-g2")
     # A is nested under K1 -> K2: the intermediate run owns no platform park of its own.
     await _add_park(wired, iid="A", delivery=_ADDRESS, run_delivery_id="rd-g2", chain_keys=[_K1, _K2])

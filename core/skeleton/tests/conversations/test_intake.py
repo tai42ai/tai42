@@ -518,7 +518,7 @@ async def test_accept_refuses_an_invalid_form_before_any_state(conversations_env
             "PID1",
             medium_message_id=None,
             reply_to_medium_message_id=None,
-            form=["nope"],  # type: ignore[arg-type]
+            form=["nope"],  # pyright: ignore[reportArgumentType] - the list a caller sent is what the intake refuses as a form
         )
     await _settle()
 

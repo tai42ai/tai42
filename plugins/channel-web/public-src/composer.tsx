@@ -12,8 +12,8 @@
  * countdown it is presentational, and what is SPOKEN changes only at coarse
  * thresholds so a keystroke cannot announce a keystroke.
  */
-import { ArrowUpIcon, Button, FolderIcon, Textarea } from '@tai42/studio-sdk';
-import type { ChangeEvent, ClipboardEvent, KeyboardEvent, ReactElement, Ref } from 'react';
+import { ArrowUpIcon, Button, FolderIcon, isInputMethodKey, Textarea } from '@tai42/studio-sdk';
+import type { ChangeEvent, ClipboardEvent, KeyboardEvent, ReactElement, RefObject } from 'react';
 import { useLayoutEffect, useRef } from 'react';
 
 import { MAX_MESSAGE_CHARS } from '@/api';
@@ -48,7 +48,7 @@ export interface ComposerProps {
   /** No message can be sent (an ended session) — the field says why and refuses. */
   readonly disabled: boolean;
   readonly placeholder: string;
-  readonly inputRef: Ref<HTMLTextAreaElement>;
+  readonly inputRef: RefObject<HTMLTextAreaElement | null>;
   /** The compose tray's pending attachments, rendered above the input. */
   readonly attachments: readonly AttachItem[];
   /** Add files picked, pasted or dropped for the next message to the tray. */
@@ -89,7 +89,6 @@ export function Composer({
   maxAttachments,
   onAttachBlocked,
 }: ComposerProps): ReactElement {
-  const localRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   // At the cap the control stays focusable (so its reason can be read) but refuses to
   // open the picker; the copy names the one thing that changes the outcome.
@@ -121,21 +120,20 @@ export function Composer({
   // (no measurable geometry), so the field is left at its CSS size rather than collapsed
   // to 0. The height set is the border box, and scrollHeight leaves the border out.
   useLayoutEffect(() => {
-    const el = localRef.current;
+    const el = inputRef.current;
     if (el === null) return;
     el.style.height = 'auto';
     const border = el.offsetHeight - el.clientHeight;
     if (el.scrollHeight > 0)
-      el.style.height = `${Math.min(el.scrollHeight + border, MAX_HEIGHT_PX)}px`;
-  }, [value, placeholder]);
+      el.style.height = `${String(Math.min(el.scrollHeight + border, MAX_HEIGHT_PX))}px`;
+  }, [inputRef, value, placeholder]);
 
   // Enter while an IME is composing CONFIRMS a candidate — it is not the end of the
   // message — so the key must reach the IME untouched: no send, and no
-  // `preventDefault`, which would destroy the composition. `isComposing` says so
-  // everywhere but Safari, which reports the composing key as the legacy 229 code.
+  // `preventDefault`, which would destroy the composition.
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.key !== 'Enter' || event.shiftKey) return;
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isInputMethodKey(event.nativeEvent)) return;
     event.preventDefault();
     if (canSend) onSend();
   };
@@ -175,15 +173,13 @@ export function Composer({
         <FolderIcon aria-hidden="true" />
       </button>
       <Textarea
-        ref={(el: HTMLTextAreaElement | null) => {
-          localRef.current = el;
-          if (typeof inputRef === 'function') inputRef(el);
-          else if (inputRef !== null) inputRef.current = el;
-        }}
+        ref={inputRef}
         className="tcw-composer-input"
         value={value}
         rows={1}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => {
+          onChange(event.target.value);
+        }}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         placeholder={placeholder}
@@ -209,7 +205,7 @@ export function Composer({
           className={remaining === 0 ? 'tcw-count tcw-count--full' : 'tcw-count'}
           aria-hidden="true"
         >
-          {remaining === 1 ? '1 character left' : `${remaining} characters left`}
+          {remaining === 1 ? '1 character left' : `${String(remaining)} characters left`}
         </p>
       ) : null}
       <p className="tai-visually-hidden" role="status">

@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 import pytest
 from tai42_contract.channels import AnswerForwardError, Correlation, InboundAnswerOutcome
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
 from tai42_channel_whatsapp.correlation import PendingQuestion
 from tai42_channel_whatsapp.inbound.answers import _render_answer_for_bridge
 

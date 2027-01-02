@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from tai42_contract.access_control import UNIVERSAL_SCOPE
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.channels import ChannelTemplate, OptionSection, ReplyOption
-from tai42_contract.conversations import ChannelConversationRoute, Person, PersonAddress
+from tai42_contract.conversations import ChannelConversationRoute, ConversationMode, Person, PersonAddress
 from tai42_contract.interactions import LocationElement, MediaItem, MediaKind
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_kit.clients.testing import client_ctx_yielding
@@ -39,7 +39,9 @@ _ROUTE_THREAD = "bridge:chat:+15550002222"
 _PERSON_THREAD = "bridge:@person:p1"
 
 
-def _channel_route(route_name: str = "chat", initial_mode: str = "agent", our_identity: str = "+15550001111"):
+def _channel_route(
+    route_name: str = "chat", initial_mode: ConversationMode = "agent", our_identity: str = "+15550001111"
+):
     return ChannelConversationRoute(
         owner="svc",
         route_name=route_name,
@@ -48,7 +50,7 @@ def _channel_route(route_name: str = "chat", initial_mode: str = "agent", our_id
         target_name="relay",
         runs_as="svc",
         our_identity=our_identity,
-        initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
+        initial_mode=initial_mode,
         runs_as_fingerprint="fp-1",
     )
 

@@ -214,14 +214,14 @@ class _FakeProcess:
 def supervisor(monkeypatch: pytest.MonkeyPatch) -> ExitReportingMultiprocess:
     _FakeProcess.started = []
     monkeypatch.setattr(worker_supervisor, "Process", _FakeProcess)
-    sup = object.__new__(ExitReportingMultiprocess)
-    sup.config = SimpleNamespace(timeout_worker_healthcheck=5)  # type: ignore[assignment]
-    sup.sockets = ["sock"]  # type: ignore[list-item]
+    sup: Any = object.__new__(ExitReportingMultiprocess)
+    sup.config = SimpleNamespace(timeout_worker_healthcheck=5)
+    sup.sockets = ["sock"]
     sup.processes = []
     sup.should_exit = threading.Event()
 
     def is_dumping_core(pid: int | None) -> bool:
-        return any(p.pid == pid and cast("_FakeProcess", p).dumping for p in sup.processes)
+        return any(p.pid == pid and p.dumping for p in sup.processes)
 
     monkeypatch.setattr(worker_supervisor, "is_dumping_core", is_dumping_core)
     return sup
@@ -248,9 +248,9 @@ def records() -> Any:
         log.setLevel(saved_level)
 
 
-def test_healthy_workers_are_kept(supervisor: ExitReportingMultiprocess, records: list) -> None:
+def test_healthy_workers_are_kept(supervisor: Any, records: list) -> None:
     workers = [_FakeProcess(), _FakeProcess()]
-    supervisor.processes = list(workers)  # type: ignore[arg-type]
+    supervisor.processes = list(workers)
 
     supervisor.keep_subprocess_alive()
 
@@ -265,11 +265,11 @@ def test_healthy_workers_are_kept(supervisor: ExitReportingMultiprocess, records
     [(-11, "killed by signal SIGSEGV (-11)"), (-9, "killed by signal SIGKILL (-9)"), (0, "exit code 0")],
 )
 def test_exited_worker_is_reported_with_its_own_status(
-    supervisor: ExitReportingMultiprocess, records: list, own_exitcode: int, status: str
+    supervisor: Any, records: list, own_exitcode: int, status: str
 ) -> None:
     dead = _FakeProcess(running=False, own_exitcode=own_exitcode)
     healthy = _FakeProcess()
-    supervisor.processes = [dead, healthy]  # type: ignore[list-item]
+    supervisor.processes = [dead, healthy]
 
     supervisor.keep_subprocess_alive()
 
@@ -283,9 +283,9 @@ def test_exited_worker_is_reported_with_its_own_status(
     assert record.getMessage() == f"Child process [{dead.pid}] died (exited by itself): {status}"
 
 
-def test_unanswered_worker_is_killed_and_reported(supervisor: ExitReportingMultiprocess, records: list) -> None:
+def test_unanswered_worker_is_killed_and_reported(supervisor: Any, records: list) -> None:
     hung = _FakeProcess(answers=False)
-    supervisor.processes = [hung]  # type: ignore[list-item]
+    supervisor.processes = [hung]
 
     supervisor.keep_subprocess_alive()
 
@@ -301,10 +301,10 @@ def test_unanswered_worker_is_killed_and_reported(supervisor: ExitReportingMulti
     )
 
 
-def test_startup_failure_stops_the_parent(supervisor: ExitReportingMultiprocess, records: list) -> None:
+def test_startup_failure_stops_the_parent(supervisor: Any, records: list) -> None:
     failed = _FakeProcess(running=False, own_exitcode=STARTUP_FAILURE)
     second = _FakeProcess(running=False, own_exitcode=-11)
-    supervisor.processes = [failed, second]  # type: ignore[list-item]
+    supervisor.processes = [failed, second]
 
     supervisor.keep_subprocess_alive()
 
@@ -318,10 +318,10 @@ def test_startup_failure_stops_the_parent(supervisor: ExitReportingMultiprocess,
     assert supervisor.startup_failed
 
 
-def test_no_replacement_while_exiting(supervisor: ExitReportingMultiprocess, records: list) -> None:
+def test_no_replacement_while_exiting(supervisor: Any, records: list) -> None:
     supervisor.should_exit.set()
     dead = _FakeProcess(running=False, own_exitcode=-11)
-    supervisor.processes = [dead]  # type: ignore[list-item]
+    supervisor.processes = [dead]
 
     supervisor.keep_subprocess_alive()
 
@@ -330,14 +330,14 @@ def test_no_replacement_while_exiting(supervisor: ExitReportingMultiprocess, rec
     assert records == []
 
 
-def test_exit_set_during_the_join_skips_the_replacement(supervisor: ExitReportingMultiprocess, records: list) -> None:
+def test_exit_set_during_the_join_skips_the_replacement(supervisor: Any, records: list) -> None:
     dead = _FakeProcess(running=False, own_exitcode=-11)
-    supervisor.processes = [dead]  # type: ignore[list-item]
+    supervisor.processes = [dead]
 
     def join() -> None:
         supervisor.should_exit.set()
 
-    dead.join = join  # type: ignore[method-assign]
+    dead.join = join
 
     supervisor.keep_subprocess_alive()
 
@@ -346,13 +346,11 @@ def test_exit_set_during_the_join_skips_the_replacement(supervisor: ExitReportin
     assert records == []
 
 
-def test_worker_that_ended_during_the_ping_exited_by_itself(
-    supervisor: ExitReportingMultiprocess, records: list
-) -> None:
+def test_worker_that_ended_during_the_ping_exited_by_itself(supervisor: Any, records: list) -> None:
     # Still reported running when the ping failed, but already ending with its own signal:
     # the supervisor's kill is not what ended it.
     crashing = _FakeProcess(answers=False, exiting=True, own_exitcode=-11)
-    supervisor.processes = [crashing]  # type: ignore[list-item]
+    supervisor.processes = [crashing]
 
     supervisor.keep_subprocess_alive()
 
@@ -362,12 +360,10 @@ def test_worker_that_ended_during_the_ping_exited_by_itself(
     )
 
 
-def test_worker_dumping_core_is_killed_and_reported_as_a_crash(
-    supervisor: ExitReportingMultiprocess, records: list
-) -> None:
+def test_worker_dumping_core_is_killed_and_reported_as_a_crash(supervisor: Any, records: list) -> None:
     dumping = _FakeProcess(dumping=True, own_exitcode=-11)
     healthy = _FakeProcess()
-    supervisor.processes = [dumping, healthy]  # type: ignore[list-item]
+    supervisor.processes = [dumping, healthy]
 
     supervisor.keep_subprocess_alive()
 
@@ -383,13 +379,11 @@ def test_worker_dumping_core_is_killed_and_reported_as_a_crash(
     )
 
 
-def test_dump_that_finished_before_the_kill_exited_by_itself(
-    supervisor: ExitReportingMultiprocess, records: list
-) -> None:
+def test_dump_that_finished_before_the_kill_exited_by_itself(supervisor: Any, records: list) -> None:
     # Dumping core when the ping failed, but the dump ended and the worker died of its own
     # signal before the supervisor's kill landed.
     dumping = _FakeProcess(dumping=True, exiting=True, own_exitcode=-11)
-    supervisor.processes = [dumping]  # type: ignore[list-item]
+    supervisor.processes = [dumping]
 
     supervisor.keep_subprocess_alive()
 

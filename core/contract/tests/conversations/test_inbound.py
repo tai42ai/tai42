@@ -130,7 +130,7 @@ def test_conversation_event_refuses_unknown_keys():
     from tai42_contract.conversations import ConversationEvent
 
     with pytest.raises(ValidationError):
-        ConversationEvent(event_id="evt-1", kind="k", extra="nope")  # type: ignore[call-arg]
+        ConversationEvent.model_validate({"event_id": "evt-1", "kind": "k", "extra": "nope"})
 
 
 def test_conversation_event_payload_bounds_reject_too_deep():
@@ -214,10 +214,12 @@ def test_conversation_event_submission_has_no_callback_field():
 
     assert "callback_url" not in ConversationEventSubmission.model_fields
     with pytest.raises(ValidationError):
-        ConversationEventSubmission(
-            address="user-1",
-            event=ConversationEvent(event_id="evt-1", kind="k"),
-            callback_url="https://evil.example",  # type: ignore[call-arg]
+        ConversationEventSubmission.model_validate(
+            {
+                "address": "user-1",
+                "event": ConversationEvent(event_id="evt-1", kind="k"),
+                "callback_url": "https://evil.example",
+            }
         )
 
 

@@ -7,8 +7,6 @@ from typing import Any
 import pytest
 from tai42_kit.settings import reset_all_settings
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
-
 from .conftest import CONNECTION_ID, WABA_ID, make_connection, signed_request
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")

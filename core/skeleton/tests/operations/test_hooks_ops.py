@@ -30,6 +30,7 @@ from tai42_skeleton.access_control.policy import policy_is_empty
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution
 from tai42_skeleton.authz.execution import RunsAsWriteError
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.hooks.managers import redis_hooks_manager
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
@@ -86,7 +87,10 @@ def _gate_on(
     owner = (
         None if caller_id is None else authority.owner_of(policies.get(caller_id, AccessPolicy(scopes=[])).policy_data)
     )
-    guarded = lambda: bound() or (caller_identity(caller_id, owner=owner) if caller_id is not None else None)  # noqa: E731
+
+    def guarded() -> CallerIdentity | None:
+        return bound() or (caller_identity(caller_id, owner=owner) if caller_id is not None else None)
+
     monkeypatch.setattr(authority, "get_execution_identity", guarded)
     monkeypatch.setattr("tai42_skeleton.authz.execution_identity.get_execution_identity", guarded)
 
@@ -245,7 +249,7 @@ async def test_register_rejects_invalid_flat_params(hooks_manager: InMemoryHooks
             target_kind="tool",
             target_name="noop",
             runs_as=None,
-            condition=5,  # type: ignore[arg-type]
+            condition=5,  # pyright: ignore[reportArgumentType] - the number a tool call can send is what the register refuses
         )
     assert "input_value" not in excinfo.value.message
     assert "errors.pydantic.dev" not in excinfo.value.message

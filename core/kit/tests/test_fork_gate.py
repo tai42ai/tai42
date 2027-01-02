@@ -16,7 +16,6 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
 
@@ -1130,29 +1129,8 @@ def test_a_fork_from_a_finished_rebuilds_context_waits_for_a_later_rebuild(
 _request_scope: contextvars.ContextVar[str | None] = contextvars.ContextVar("request_scope", default=None)
 
 
-async def test_a_step_of_the_rebuild_run_in_a_fresh_context_forks_without_waiting(
-    gate: ForkGate, caplog: pytest.LogCaptureFixture
-):
-    gate.guard_forks(timeout=_SLOW_BUDGET)
-    _request_scope.set("the driving request")
-
-    async def step() -> None:
-        assert _request_scope.get() is None
-        _assert_forks_without_waiting(gate, caplog)
-
-    with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
-        async with gate.exclusive_async(timeout=WAIT_TIMEOUT_S):
-            await asyncio.create_task(step(), context=gate.fresh_context())
-
-
-def test_a_fresh_context_off_any_rebuild_forks_like_any_other(gate: ForkGate, joined: list[threading.Thread]):
-    gate.guard_forks(timeout=WAIT_TIMEOUT_S)
-    fresh = gate.fresh_context()
-    _assert_a_fork_in_waits_for_a_held_rebuild(gate, joined, fresh)
-
-
-def test_a_bare_fresh_context_under_a_held_rebuild_is_not_that_rebuild(gate: ForkGate):
-    """Only :meth:`ForkGate.fresh_context` carries the rebuild across an emptied context."""
+def test_a_bare_context_under_a_held_rebuild_is_not_that_rebuild(gate: ForkGate):
+    """Only :meth:`ForkGate.rebuild_context` carries the rebuild across an emptied context."""
     gate.guard_forks(timeout=_TINY)
 
     with gate.exclusive(timeout=WAIT_TIMEOUT_S):
@@ -1198,27 +1176,18 @@ def test_a_job_span_nests_in_a_worker_thread_that_carries_the_jobs_context(
     assert gate.live_spans == 0
 
 
-def test_a_job_span_nests_in_a_fresh_context_taken_inside_the_job(gate: ForkGate, joined: list[threading.Thread]):
-    """A step a job runs in a :meth:`ForkGate.fresh_context` on a thread that copies no
-    context still runs inside the job's span: its own span enters at once behind a pending
-    rebuild and registers nothing."""
-
+def _context_of_a_closed_job_span(gate: ForkGate) -> contextvars.Context:
+    """A context copied inside a job span that has closed since, as work the job left running carries."""
     with gate.job_span(timeout=WAIT_TIMEOUT_S):
-        rebuilt = _pend_rebuild(gate, joined)
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            assert executor.submit(gate.fresh_context().run, _time_a_nested_job_span, gate).result() < WAIT_TIMEOUT_S
-        assert not rebuilt.is_set()
-    assert rebuilt.wait(WAIT_TIMEOUT_S)
-    assert gate.live_spans == 0
+        return contextvars.copy_context()
 
 
-def test_a_fresh_context_taken_inside_a_closed_job_span_waits_like_any_other(
+def test_a_job_span_in_the_context_of_a_closed_one_waits_like_any_other(
     gate: ForkGate, joined: list[threading.Thread], caplog: pytest.LogCaptureFixture
 ):
-    """The job-span mark a fresh context carries counts only while its span is open: once the
-    span closed, a span entered in that context waits on a held rebuild like any other."""
-    with gate.job_span(timeout=WAIT_TIMEOUT_S):
-        fresh = gate.fresh_context()
+    """A job span's mark counts only while that span is open: once it closed, a span entered
+    in a context that carries the mark waits on a held rebuild like any other."""
+    inherited = _context_of_a_closed_job_span(gate)
     release = _hold_rebuild(gate, joined)
 
     def step() -> None:
@@ -1226,9 +1195,32 @@ def test_a_fresh_context_taken_inside_a_closed_job_span_waits_like_any_other(
             pass
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
-        fresh.run(step)
+        inherited.run(step)
     release.set()
     assert "could not enter" in caplog.text
+
+
+def test_a_coroutine_job_span_in_the_context_of_a_closed_one_waits_like_any_other(
+    gate: ForkGate, joined: list[threading.Thread], caplog: pytest.LogCaptureFixture
+):
+    inherited = _context_of_a_closed_job_span(gate)
+    release = _hold_rebuild(gate, joined)
+
+    async def step() -> None:
+        async with gate.job_span_async(timeout=_TINY):
+            pass
+
+    with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
+        inherited.run(asyncio.run, step())
+    release.set()
+    assert "could not enter" in caplog.text
+
+
+def test_a_fork_in_the_context_of_a_closed_job_span_waits_like_any_other(
+    gate: ForkGate, joined: list[threading.Thread]
+):
+    gate.guard_forks(timeout=WAIT_TIMEOUT_S)
+    _assert_a_fork_in_waits_for_a_held_rebuild(gate, joined, _context_of_a_closed_job_span(gate))
 
 
 def test_a_fork_from_a_worker_thread_of_an_in_process_job_quiesces_cleanly(

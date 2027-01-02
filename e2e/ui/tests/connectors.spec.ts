@@ -12,8 +12,11 @@
  * administrator's shared connection gives way to another's, whose owner is told why, and one who
  * may not share with everyone reads the reason. A member who only reads is offered no act.
  */
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import assert from 'node:assert/strict';
+
+import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import {
   accountCell,
   API_KEY,
@@ -92,9 +95,11 @@ test.describe('', { tag: declared }, () => {
         offered.includes(action.key) && action.scope === 'member_row' && !action.destructive,
     );
     expect(changes).toHaveLength(1);
+    const [change] = changes;
+    assert(change);
     const given = await request.post('/api/auth/member-actions/invoke', {
       headers: apiHeaders(),
-      data: { action_key: changes[0].key, target_handle: handle, input: { role } },
+      data: { action_key: change.key, target_handle: handle, input: { role } },
     });
     expect(given.status(), await given.text()).toBe(200);
   }
@@ -361,6 +366,7 @@ test.describe('', { tag: declared }, () => {
       const yours = card(page, 'Your connection');
       await expect(fact(yours, 'Way')).toHaveText('API key');
       const [before] = await ownConnections(request, API_KEY);
+      assert(before, 'the account is connected');
       await yours.getByRole('button', { name: 'Reconnect' }).click();
       const again = page.getByRole('dialog', { name: `Reconnect ${TWO_WAYS.service}` });
       await expect(again.getByText('Connected', { exact: true })).toBeVisible();
@@ -412,7 +418,9 @@ test.describe('', { tag: declared }, () => {
       await connecting.getByRole('button', { name: 'Cancel' }).click();
 
       // A credential the service refuses at a tool's call is counted in the list, which leads to it.
-      const [{ connection_id: refused }] = await ownConnections(request, API_KEY);
+      const [held] = await ownConnections(request, API_KEY);
+      assert(held, 'the account is connected');
+      const refused = held.connection_id;
       const cause = `the service refused ${account}`;
       expect(
         await runToolAsync(request, 'e2e_external_credential_refused', {

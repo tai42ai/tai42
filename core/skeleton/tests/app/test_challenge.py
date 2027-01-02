@@ -14,7 +14,7 @@ from collections.abc import Iterator
 
 import pytest
 from starlette.testclient import TestClient
-from starlette.types import Message, Scope
+from starlette.types import ASGIApp, Message, Scope
 
 from tai42_skeleton.access_control import adapter as adapter_module
 from tai42_skeleton.access_control.challenge import McpChallengeMiddleware
@@ -186,11 +186,11 @@ def test_the_pointer_carries_the_prefix_of_an_embedded_deployment(monkeypatch: p
 
 def _without_challenge(monkeypatch: pytest.MonkeyPatch) -> None:
     class _PassThrough:
-        def __init__(self, app_: object) -> None:
+        def __init__(self, app_: ASGIApp) -> None:
             self.app = app_
 
         async def __call__(self, scope, receive, send) -> None:
-            await self.app(scope, receive, send)  # type: ignore[operator]
+            await self.app(scope, receive, send)
 
     monkeypatch.setattr(adapter_module, "McpChallengeMiddleware", _PassThrough)
     fresh_serving_core(monkeypatch)

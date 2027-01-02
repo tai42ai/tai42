@@ -58,12 +58,12 @@ from tai42_e2e.state_records import (
     thread_record_path,
     wait_record,
 )
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.recording_channel_names import (
     OUTWAITS_FIRST_NOTICE_MARK,
     RECORDING_CHANNEL,
     REFUSES_NOTICES_MARK,
 )
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:channels:recording",
@@ -248,16 +248,6 @@ async def test_an_update_held_for_the_reply_s_outcome_applies_once_with_its_stat
 
     assert await turn_reply(api, session_id, count=1) == "echo: none|a"
     assert await turn_reply(api, session_id, count=2) == "echo: answered:delivered|b"
-
-
-async def _writes_reaching(api: ApiClient, path: str, count: int) -> list[dict[str, Any]]:
-    """The write-ledger rows of the record at ``path`` once ``count`` are there."""
-
-    async def written() -> list[dict[str, Any]] | None:
-        writes = await record_writes(api, path)
-        return writes if len(writes) >= count else None
-
-    return await wait_for_async(written, deadline=SESSION_DEADLINE, message=f"{path} never reached {count} writes")
 
 
 async def test_the_thread_s_lines_reach_the_address_s_next_turn_oldest_first_and_once_and_none_another_door_s(

@@ -71,20 +71,27 @@ test.describe('', { tag: [...declared, FETCH_STREAMS_TAG] }, () => {
       await expect(popover).toBeHidden();
       await studioContext.close();
 
-      await expect(message.getByRole('img', { name: `Reaction ${EMOJI}`, exact: true })).toBeVisible();
+      await expect(
+        message.getByRole('img', { name: `Reaction ${EMOJI}`, exact: true }),
+      ).toBeVisible();
 
       await answer.getByRole('button', { name: 'React', exact: true }).click();
       await answer
         .getByRole('group', { name: 'React to this message', exact: true })
         .getByRole('button', { name: EMOJI, exact: true })
         .click();
-      const own = answer.getByRole('button', { name: `Remove your reaction ${EMOJI}`, exact: true });
+      const own = answer.getByRole('button', {
+        name: `Remove your reaction ${EMOJI}`,
+        exact: true,
+      });
       await expect(own).toBeVisible();
       await own.click();
       await expect(own).toBeHidden();
       await expect(answer.getByRole('button', { name: 'React', exact: true })).toBeVisible();
     } finally {
-      const deleted = await request.delete(`/api/conversations/${route}`, { headers: apiHeaders() });
+      const deleted = await request.delete(`/api/conversations/${route}`, {
+        headers: apiHeaders(),
+      });
       expect(deleted.status(), await deleted.text()).toBe(200);
       await revokeKey(request, runsAs);
     }

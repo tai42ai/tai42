@@ -19,7 +19,7 @@ from tai42_e2e.session_log import event, events_named
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 from ._claude_support import (
     ASKS_TO_GO_ON,
@@ -39,7 +39,12 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [
+    pytest.mark.backendless,
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"),
+    SCRIPTED_LEG,
+]
 
 #: What Claude Code names as the beginning of a turn a background task's end begins.
 _TASK_ENDED = "task-notification"
@@ -158,7 +163,7 @@ async def test_an_engine_s_turn_running_at_a_take_over_goes_on_under_the_next_ho
     raised = await event(api, session_id, "ask")
     own = raised["turn"]
     assert own == number + 1
-    api = await answered_by_the_next_holder(takeover_stack, api, raised["data"]["ask_id"], GO_ON)
+    api = await answered_by_the_next_holder(takeover_stack, api, session_id, raised["data"]["ask_id"], GO_ON)
 
     ended = await turn_ended(api, session_id, own, deadline=TAKE_OVER_DEADLINE)
     assert ended["data"]["stopped"] is False

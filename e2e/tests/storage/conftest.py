@@ -28,10 +28,10 @@ from tai42_e2e.variants import (
     open_s3_client,
     s3_coordinates,
 )
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 # Resolved via the tests/storage path insertion (pytest prepend import mode).
-from ._fake_github import FakeGithub  # pyright: ignore[reportMissingImports]
+from ._fake_github import FakeGithub
 
 
 def _ensure_s3_bucket() -> None:

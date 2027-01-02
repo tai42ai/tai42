@@ -18,7 +18,7 @@ import contextvars
 import logging
 import threading
 import weakref
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware, MiddlewareContext
@@ -134,6 +134,7 @@ class SessionTrackingMiddleware(Middleware):
         """Bind the ``registry`` calling sessions are tracked into."""
         self._registry = registry
 
+    @override
     async def on_message(
         self,
         context: MiddlewareContext[Any],
@@ -177,6 +178,7 @@ class ReloadRejectionMiddleware(Middleware):
         """Bind the reload ``gate`` consulted on each tool call."""
         self._gate = gate
 
+    @override
     async def on_call_tool(
         self,
         context: MiddlewareContext[Any],

@@ -2,9 +2,8 @@
 
 The platform shows the indicator by itself while a run owes its reply; a run that calls nothing changes nothing.
 
-Authorization fence: a plain builtin takes the capability path — no per-call scope check — so its
-reach is bounded by manifest exposure (a deployment opts the module in through a ``tools[].module``
-row), and it names no conversation: it acts only on the indicator of the run it is called in.
+Whoever the manifest exposes it to may call it, with no scope checked per call: it names no conversation,
+and acts only on the indicator of the run it is called in.
 """
 
 from __future__ import annotations

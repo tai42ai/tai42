@@ -249,7 +249,7 @@ class _AlertedTotals:
                 return None
             self._memory = dict(totals)
             return previous, growth
-        with _family_lock(directory):
+        with _FamilyLock(directory):
             previous = _read_alerted(directory)
             growth = _growth(previous, totals)
             if growth is None:
@@ -264,7 +264,7 @@ class _AlertedTotals:
             if self._memory == written:
                 self._memory = dict(previous)
             return
-        with _family_lock(directory):
+        with _FamilyLock(directory):
             if _read_alerted(directory) == written:
                 _write_alerted(directory, previous)
 
@@ -274,7 +274,7 @@ def _growth(previous: dict[str, int], totals: dict[str, int]) -> dict[str, int] 
     return growth if any(growth.values()) else None
 
 
-class _family_lock:  # noqa: N801 - a lock context, named for the dir it guards
+class _FamilyLock:
     def __init__(self, directory: str) -> None:
         self._path = directory
 

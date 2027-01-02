@@ -29,9 +29,9 @@ from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import opened, person, switch_image, template
 from tai42_e2e.session_store import written_commands
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_switches import HELD_TRANSFER_FILE
 from tai42_e2e_kinds.names import FAKE_KIND, ONCE_REMOVING_KIND, REMOVING_KIND
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 

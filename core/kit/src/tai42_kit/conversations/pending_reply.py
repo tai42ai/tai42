@@ -144,11 +144,6 @@ class RedisCorrelationStore:
     def _redis_key(self, key: str) -> str:
         return f"{self._key_prefix}{key}"
 
-    async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
-        """Hold ``key`` for ``entry`` for ``ttl_seconds`` unless it is held already; True when it is now held."""
-        async with self._connect() as redis:
-            return await reserve_correlation_record(redis, self._redis_key(key), entry, ttl_seconds=ttl_seconds)
-
     async def get_correlation(self, key: str) -> Correlation | None:
         """The record held under ``key``, or ``None``; reading it neither claims nor refreshes it."""
         async with self._connect() as redis:

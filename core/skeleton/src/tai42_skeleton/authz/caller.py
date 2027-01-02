@@ -25,7 +25,7 @@ async def authorize_caller_tool_call(
     takes no per-call decision. With access control off no decision is made and nothing is resolved.
 
     Raises ``PermissionDeniedError`` on a deny and the retriable ``OperationSurfaceUnsettledError``
-    while the operation surface rebuilds.
+    while the operation surface is empty.
     """
     settings = access_control_settings()
     if not settings.enable:

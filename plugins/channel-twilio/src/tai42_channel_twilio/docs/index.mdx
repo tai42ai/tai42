@@ -20,15 +20,15 @@ The `CHANNEL_TWILIO_` env group describes the deployment, never a number: a numb
 account SID and auth token are its connection's. `CHANNEL_TWILIO_REDIS_URL` (and the
 inherited connection-tuning fields) point at the plugin's own store.
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `CHANNEL_TWILIO_DEFAULT_CONNECTION` | unset | Connection id, as `tai connections list` prints it, of the number that sends what goes out on no conversation route. Such a send is refused when unset. |
-| `CHANNEL_TWILIO_ALLOWED_RECIPIENTS` | empty | Whitelist of `To` numbers a caller-requested recipient must be on. Comma-separated or JSON list. |
-| `CHANNEL_TWILIO_DEFAULT_RECIPIENT` | unset | `To` number used when the caller requests none; not allowlist-checked. |
-| `CHANNEL_TWILIO_API_BASE_URL` | `https://api.twilio.com/2010-04-01` | Twilio REST API origin (carries the API version prefix). Overridable so a test stub can stand in; production leaves the default. |
-| `CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS` | `30` | Longest one call to Twilio may take, in seconds. |
-| `CHANNEL_TWILIO_DEDUPE_TTL` | `172800` | Seconds a handled `MessageSid` stays remembered (replay guard). |
-| `CHANNEL_TWILIO_REDIS_URL` | unset | Connection for the correlation store. |
+| Variable                              | Default                             | Effect                                                                                                                                                  |
+| ------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHANNEL_TWILIO_DEFAULT_CONNECTION`   | unset                               | Connection id, as `tai connections list` prints it, of the number that sends what goes out on no conversation route. Such a send is refused when unset. |
+| `CHANNEL_TWILIO_ALLOWED_RECIPIENTS`   | empty                               | Whitelist of `To` numbers a caller-requested recipient must be on. Comma-separated or JSON list.                                                        |
+| `CHANNEL_TWILIO_DEFAULT_RECIPIENT`    | unset                               | `To` number used when the caller requests none; not allowlist-checked.                                                                                  |
+| `CHANNEL_TWILIO_API_BASE_URL`         | `https://api.twilio.com/2010-04-01` | Twilio REST API origin (carries the API version prefix). Overridable so a test stub can stand in; production leaves the default.                        |
+| `CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS` | `30`                                | Longest one call to Twilio may take, in seconds.                                                                                                        |
+| `CHANNEL_TWILIO_DEDUPE_TTL`           | `172800`                            | Seconds a handled `MessageSid` stays remembered (replay guard).                                                                                         |
+| `CHANNEL_TWILIO_REDIS_URL`            | unset                               | Connection for the correlation store.                                                                                                                   |
 
 `TAI_PUBLIC_BASE_URL` is required for every send: each message names its delivery-status
 address under it, and without it the send is refused before anything goes out.
@@ -162,15 +162,15 @@ dropped whole, and the participant's message still bridges. Every drop is logged
 
 When an item cannot be received, the participant is notified once and the message
 is acknowledged, never silently dropped: a gone media, an unfetchable byte source,
-or no configured store reads as *could not receive*; a file over the cap of its kind as
-*too large*; a disallowed content type as *unsupported*. The caps and types are
+or no configured store reads as _could not receive_; a file over the cap of its kind as
+_too large_; a disallowed content type as _unsupported_. The caps and types are
 [the connection's own](#a-numbers-own-media-limits), else the installation's. A caption on a rejected
 first item is still bridged as its own text turn. A transient fault (a `5xx` or
 timeout from Twilio or its CDN, a torn read) instead returns a non-2xx webhook so
 Twilio redelivers; the `MessageSid` claim keeps the redelivery from
 double-processing. A message with no body and no media (a location shared over
 WhatsApp arrives so) is not bridged and is never taken as an answer: the user gets
-one *unsupported* notice, the rejection event names its kind (`location` when it
+one _unsupported_ notice, the rejection event names its kind (`location` when it
 carries `Latitude`, else `empty`), and the message is acknowledged. A question
 pending for the user stays open, so their next message still answers it.
 

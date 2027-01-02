@@ -10,14 +10,26 @@ reload soft-restart re-reads env then resets here).
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
+
+
+class SettingsAccessor[V](Protocol):
+    """A cached zero-argument settings accessor."""
+
+    def __call__(self) -> V:
+        """Return the cached value, built on the first call."""
+        ...
+
+    def cache_clear(self) -> None:
+        """Drop the cached value."""
+        ...
 
 
 @runtime_checkable
 class SettingsCacheRegistry(Protocol):
     """The settings-cache reset seam."""
 
-    def settings_cache[F: Callable[..., Any]](self, fn: F) -> F:
+    def settings_cache[V](self, fn: Callable[[], V]) -> SettingsAccessor[V]:
         """Cache a zero-arg settings accessor and register it for global reset."""
         ...
 
@@ -30,4 +42,4 @@ class SettingsCacheRegistry(Protocol):
         ...
 
 
-__all__ = ["SettingsCacheRegistry"]
+__all__ = ["SettingsAccessor", "SettingsCacheRegistry"]

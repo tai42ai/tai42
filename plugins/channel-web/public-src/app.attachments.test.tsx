@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatApiError } from '@/api';
 import { accepted, agentSentForm, app, CLIENT_MESSAGE_ID, streamState } from '@/app.test-support';
@@ -19,7 +19,7 @@ vi.mock('@/api', async (importOriginal) => ({
   ...api,
 }));
 
-const stream = vi.hoisted(() => ({ state: null as unknown }));
+const stream = vi.hoisted((): { state: unknown } => ({ state: null }));
 
 vi.mock('@/use-chat-stream', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/use-chat-stream')>()),
@@ -46,7 +46,8 @@ function image(name = 'photo.png'): File {
 
 /** Hand files to the composer's hidden file input, exactly as the picker does. */
 function pick(files: File[]): void {
-  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+  const input = document.querySelector('input[type="file"]');
+  assert.exists(input);
   fireEvent.change(input, { target: { files } });
 }
 
@@ -67,14 +68,14 @@ describe('sending with an attachment', () => {
     render(app());
 
     pick([image()]);
-    await waitFor(() =>
-      expect(screen.getByTestId('attach-item')).toHaveAttribute('data-status', 'ready'),
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('attach-item')).toHaveAttribute('data-status', 'ready');
+    });
     // The tray thumbnail is the client data URL — the served url 404s pre-bind. That
     // data: URL lands from an async FileReader read that can resolve after the item
     // reaches "ready", so the thumbnail is polled for inside waitFor until it appears.
     await waitFor(() => {
-      const thumb = document.querySelector('.tcw-attach-thumb') as HTMLImageElement | null;
+      const thumb = document.querySelector<HTMLImageElement>('.tcw-attach-thumb');
       expect(thumb?.src).toMatch(/^data:/);
     });
 
@@ -89,10 +90,13 @@ describe('sending with an attachment', () => {
       [MEDIA_ID],
     );
     // The optimistic bubble carries the client preview image.
-    const bubbleImage = document.querySelector('.tcw-media-image') as HTMLImageElement;
+    const bubbleImage = document.querySelector<HTMLImageElement>('.tcw-media-image');
+    assert.exists(bubbleImage);
     expect(bubbleImage.src).toMatch(/^data:/);
     // The sent item left the tray.
-    await waitFor(() => expect(screen.queryByTestId('attach-item')).not.toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.queryByTestId('attach-item')).not.toBeInTheDocument();
+    });
   });
 
   it('sends only the ready id and keeps a failed item in the tray with its retry', async () => {
@@ -105,8 +109,12 @@ describe('sending with an attachment', () => {
     pick([image('ok.png'), new File(['x'], 'bad.pdf', { type: 'application/pdf' })]);
     const items = await screen.findAllByTestId('attach-item');
     expect(items).toHaveLength(2);
-    await waitFor(() => expect(items[0]).toHaveAttribute('data-status', 'ready'));
-    await waitFor(() => expect(items[1]).toHaveAttribute('data-status', 'failed'));
+    await waitFor(() => {
+      expect(items[0]).toHaveAttribute('data-status', 'ready');
+    });
+    await waitFor(() => {
+      expect(items[1]).toHaveAttribute('data-status', 'failed');
+    });
 
     await user.type(screen.getByLabelText('Message'), 'here you go');
     await user.click(screen.getByRole('button', { name: 'Send message' }));
@@ -140,9 +148,9 @@ describe('sending with an attachment', () => {
     render(app());
 
     pick([image()]);
-    await waitFor(() =>
-      expect(screen.getByTestId('attach-item')).toHaveAttribute('data-status', 'ready'),
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('attach-item')).toHaveAttribute('data-status', 'ready');
+    });
     await user.click(screen.getByRole('button', { name: 'Send message' }));
 
     // The reason shows on the bubble. A Retry would re-send the same dead id and be
@@ -157,9 +165,9 @@ describe('sending with an attachment', () => {
     render(app());
 
     pick([image('queued.png')]);
-    await waitFor(() =>
-      expect(screen.getByTestId('attach-item')).toHaveAttribute('data-status', 'pending'),
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('attach-item')).toHaveAttribute('data-status', 'pending');
+    });
     expect(api.uploadAttachment).not.toHaveBeenCalled();
 
     await user.type(screen.getByLabelText('Message'), 'text now');

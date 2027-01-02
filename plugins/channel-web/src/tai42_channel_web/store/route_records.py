@@ -9,8 +9,9 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 from tai42_kit.clients.impl.redis import scan_iter
+from tai42_kit.clients.redis_text import redis_text
 
-from tai42_channel_web.store.connection import _as_str, _redis
+from tai42_channel_web.store.connection import _redis
 
 
 @dataclass(frozen=True)
@@ -63,7 +64,7 @@ class RouteRecords[RecordT: BaseModel]:
         listed: dict[str, RecordT] = {}
         async with _redis() as redis:
             async for key in scan_iter(redis, f"{self.prefix}*"):
-                key_str = _as_str(key)
+                key_str = redis_text(key)
                 raw = await redis.get(key_str)
                 if raw is None:
                     continue

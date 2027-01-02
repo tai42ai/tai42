@@ -24,8 +24,8 @@ from tai42_e2e.manifests import CHANNEL_CONNECTOR, TOOL_CONNECTOR, WIDGETS_CONNE
 from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import answer_of, call_as, refusal_text
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.fingerprint import fingerprint
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:connectors",

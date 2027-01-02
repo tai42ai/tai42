@@ -301,12 +301,7 @@ export function useOutbox(params: {
 
   // Housekeeping: drop retired items from state so the outbox stays bounded over
   // a long session. The render reads `pending`, so this decides nothing on screen.
-  useEffect(() => {
-    setOutbox((prev) => {
-      const next = prev.filter((item) => isPending(item, itemIds, echoedKeys));
-      return next.length === prev.length ? prev : next;
-    });
-  }, [itemIds, echoedKeys, outbox]);
+  if (pending.length !== outbox.length) setOutbox(pending);
 
   const { send, onRetry } = useOutboxActions({
     identity,

@@ -3,7 +3,7 @@ and RediSearch, which no fake provides."""
 
 from __future__ import annotations
 
-from ..env_gated_tiers import require_real_redis  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_redis
 
 
 def real_redis_url() -> str:

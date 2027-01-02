@@ -53,7 +53,7 @@ uv add --editable ../tai42/plugins/channel-web
 The runtime discovers the channel through the manifest's `channel_modules` key:
 
 ```yaml
-channel_modules: ["tai42_channel_web.register"]
+channel_modules: ['tai42_channel_web.register']
 ```
 
 At app load the runtime imports `register.py`, which fires the registrations as its
@@ -142,7 +142,7 @@ the answer. The widget has no reply action, so a visitor message never quotes an
 
 A link parameter is **transport, nothing more**. The platform carries, nests, caps,
 and never logs it, but attaches **no** trust: no signature, no expiry, no
-interpretation. A param is text anyone can put in a URL. A tool that must *trust* a
+interpretation. A param is text anyone can put in a URL. A tool that must _trust_ a
 value issues its **own** secret token, delivers it in the link, and checks it in its
 **own** store — where expiry, single-use, and revocation live — from the tool the
 route dispatches (gated in `start_expr` before the tool runs, or inside the tool
@@ -236,19 +236,19 @@ route's `reply_texts` sets a code's text per language; a code it leaves unset dr
 text. The channel declares its own codes in `reply_texts.py`, and
 `tai conversations reply-codes --door channel:web` lists every code a web chat can draw.
 
-| Moment | Reply |
-| --- | --- |
-| A request of the page is refused | `session_ended` (401), `wrong_site` (403), `not_listening` (404), `busy` (429, 503), `not_switched_on` (501), `too_long` (413), `not_sent` (400, 422), `failed` (any other status), `attachment_gone` and `entry_refused`; `{subject}` is `subject_message`, `subject_answer`, `subject_form` or `subject_request` |
-| A request reaches no server | `network_error` |
-| An answer is refused | `answer_rejected`, or `answer_rejected_final` once no retry is left; `{reason}` is the one the door gives |
-| A question has ended | `question_unavailable`, `question_already_answered`, `question_closed`, `question_expired` |
-| A form could not update itself | `form_update_failed` |
-| A field's value does not fit | the `field_*` reply of the fault; the field's own `required` or `invalid` wording comes first |
-| A form or question that cannot be drawn | `form_malformed` |
-| A file is refused, fails or waits | the `upload_*` replies and `attachments_limit` |
-| The conversation or a part of it cannot be shown | `unreachable`, `partly_unavailable`, `message_unavailable` |
-| The message field is full | `message_too_long` |
-| The chat link opens a refusal page | the `page_*_heading` and `page_*_text` pair of the refusal |
+| Moment                                           | Reply                                                                                                                                                                                                                                                                                                              |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A request of the page is refused                 | `session_ended` (401), `wrong_site` (403), `not_listening` (404), `busy` (429, 503), `not_switched_on` (501), `too_long` (413), `not_sent` (400, 422), `failed` (any other status), `attachment_gone` and `entry_refused`; `{subject}` is `subject_message`, `subject_answer`, `subject_form` or `subject_request` |
+| A request reaches no server                      | `network_error`                                                                                                                                                                                                                                                                                                    |
+| An answer is refused                             | `answer_rejected`, or `answer_rejected_final` once no retry is left; `{reason}` is the one the door gives                                                                                                                                                                                                          |
+| A question has ended                             | `question_unavailable`, `question_already_answered`, `question_closed`, `question_expired`                                                                                                                                                                                                                         |
+| A form could not update itself                   | `form_update_failed`                                                                                                                                                                                                                                                                                               |
+| A field's value does not fit                     | the `field_*` reply of the fault; the field's own `required` or `invalid` wording comes first                                                                                                                                                                                                                      |
+| A form or question that cannot be drawn          | `form_malformed`                                                                                                                                                                                                                                                                                                   |
+| A file is refused, fails or waits                | the `upload_*` replies and `attachments_limit`                                                                                                                                                                                                                                                                     |
+| The conversation or a part of it cannot be shown | `unreachable`, `partly_unavailable`, `message_unavailable`                                                                                                                                                                                                                                                         |
+| The message field is full                        | `message_too_long`                                                                                                                                                                                                                                                                                                 |
+| The chat link opens a refusal page               | the `page_*_heading` and `page_*_text` pair of the refusal                                                                                                                                                                                                                                                         |
 
 The chat page door resolves the replies once per load and hands them to the widget as the `#root`
 element's `data-words`, so an open page draws a changed text after a reload. A visitor with a
@@ -293,28 +293,28 @@ Settings are read from the `CHANNEL_WEB_` environment group (see `WebSettings` /
 `WebRedisSettings`). They are the installation's values; a chat may set
 [its own](#a-chats-own-settings) of some. There are no credentials:
 
-| Env var | Required | Meaning |
-|---|---|---|
-| `CHANNEL_WEB_REDIS_URL` | yes | The plugin-owned Redis store: the chats, and each route's [entry gate](#entry-gate), entry codes and own settings. Clearing it opens every gated page. Falls back to `TAI_DEFAULT_REDIS_URL` |
-| `CHANNEL_WEB_REDIS_MAX_CONNECTIONS` … | no | The rest of the kit `RedisConnectionSettings` fields, same names under this prefix |
-| `CHANNEL_WEB_PAGE_TITLE` | no (`Chat`) | The chat page's `<title>` |
-| `CHANNEL_WEB_STORE_OFF_TITLE` | no (`Chat is unavailable`) | The heading of the page the chat page door serves while no store is configured |
-| `CHANNEL_WEB_STORE_OFF_TEXT` | no (`This chat is not switched on. Please contact the site owner.`) | The sentence of that page |
-| `CHANNEL_WEB_SESSION_TTL_SECONDS` | no (2592000) | Lifetime of the session cookie, set when the page loads, and of its server-side registration, renewed by every door that resolves it. |
-| `CHANNEL_WEB_SESSION_PENDING_TTL_SECONDS` | no (600) | Lifetime a *freshly minted* registration gets until its cookie first comes back; then it is promoted to the full TTL |
-| `CHANNEL_WEB_SESSION_COOKIE_SECURE` | no (true) | `Secure` on that cookie, and with it the cookie's name and `Path` (see [Sessions](#sessions)); set false ONLY for a plain-http dev/e2e origin |
-| `CHANNEL_WEB_MAX_BODY_BYTES` | no (65536) | Bounded-read cap on the JSON POST doors; over-cap is a `413` |
-| `CHANNEL_WEB_MAX_ATTACHMENTS_PER_MESSAGE` | no (10) | Most attachments one visitor message may carry; over is a `422`. The size limits are the `MEDIA_INGEST_*` settings, or the [chat's own](#a-chats-own-settings) |
-| `CHANNEL_WEB_MAX_STREAMS_PER_VISITOR` | no (4) | Concurrent SSE streams one visitor may hold; over is a `503` |
-| `CHANNEL_WEB_MAX_STREAMS_TOTAL` | no (500) | Concurrent SSE streams this process may hold, across all visitors |
-| `CHANNEL_WEB_MAX_ANSWER_RETRIES` | no (5) | How many times a visitor may re-answer one question after an answer that was refused or failed |
-| `CHANNEL_WEB_TRANSCRIPT_MAX_ENTRIES` | no (1000) | Exact XADD `MAXLEN` cap on a conversation's replay stream |
-| `CHANNEL_WEB_TRANSCRIPT_TTL_SECONDS` | no (2592000) | Idle-transcript TTL, refreshed on every append |
-| `CHANNEL_WEB_BACKLOG_BATCH_ENTRIES` | no (200) | Transcript entries read per page when a stream replays its backlog |
-| `CHANNEL_WEB_KEEPALIVE_SECONDS` | no (15) | SSE keepalive cadence and the live-tail block window. The page counts a stream silent for three of these as lost and reconnects. |
-| `CHANNEL_WEB_BLOCKING_GRACE_SECONDS` | no (5.0) | Grace added to the tail's outer `wait_for`; a stalled Redis XREAD then raises loudly |
-| `CHANNEL_WEB_ENTRY_ATTEMPTS_PER_WINDOW` | no (10) | [Entry gate](#entry-gate): wrong entry codes one client bucket may present per throttle window; at the cap every code is refused until the window passes |
-| `CHANNEL_WEB_ENTRY_THROTTLE_WINDOW_SECONDS` | no (300) | [Entry gate](#entry-gate): the throttle window, seconds |
+| Env var                                     | Required                                                            | Meaning                                                                                                                                                                                      |
+| ------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHANNEL_WEB_REDIS_URL`                     | yes                                                                 | The plugin-owned Redis store: the chats, and each route's [entry gate](#entry-gate), entry codes and own settings. Clearing it opens every gated page. Falls back to `TAI_DEFAULT_REDIS_URL` |
+| `CHANNEL_WEB_REDIS_MAX_CONNECTIONS` …       | no                                                                  | The rest of the kit `RedisConnectionSettings` fields, same names under this prefix                                                                                                           |
+| `CHANNEL_WEB_PAGE_TITLE`                    | no (`Chat`)                                                         | The chat page's `<title>`                                                                                                                                                                    |
+| `CHANNEL_WEB_STORE_OFF_TITLE`               | no (`Chat is unavailable`)                                          | The heading of the page the chat page door serves while no store is configured                                                                                                               |
+| `CHANNEL_WEB_STORE_OFF_TEXT`                | no (`This chat is not switched on. Please contact the site owner.`) | The sentence of that page                                                                                                                                                                    |
+| `CHANNEL_WEB_SESSION_TTL_SECONDS`           | no (2592000)                                                        | Lifetime of the session cookie, set when the page loads, and of its server-side registration, renewed by every door that resolves it.                                                        |
+| `CHANNEL_WEB_SESSION_PENDING_TTL_SECONDS`   | no (600)                                                            | Lifetime a _freshly minted_ registration gets until its cookie first comes back; then it is promoted to the full TTL                                                                         |
+| `CHANNEL_WEB_SESSION_COOKIE_SECURE`         | no (true)                                                           | `Secure` on that cookie, and with it the cookie's name and `Path` (see [Sessions](#sessions)); set false ONLY for a plain-http dev/e2e origin                                                |
+| `CHANNEL_WEB_MAX_BODY_BYTES`                | no (65536)                                                          | Bounded-read cap on the JSON POST doors; over-cap is a `413`                                                                                                                                 |
+| `CHANNEL_WEB_MAX_ATTACHMENTS_PER_MESSAGE`   | no (10)                                                             | Most attachments one visitor message may carry; over is a `422`. The size limits are the `MEDIA_INGEST_*` settings, or the [chat's own](#a-chats-own-settings)                               |
+| `CHANNEL_WEB_MAX_STREAMS_PER_VISITOR`       | no (4)                                                              | Concurrent SSE streams one visitor may hold; over is a `503`                                                                                                                                 |
+| `CHANNEL_WEB_MAX_STREAMS_TOTAL`             | no (500)                                                            | Concurrent SSE streams this process may hold, across all visitors                                                                                                                            |
+| `CHANNEL_WEB_MAX_ANSWER_RETRIES`            | no (5)                                                              | How many times a visitor may re-answer one question after an answer that was refused or failed                                                                                               |
+| `CHANNEL_WEB_TRANSCRIPT_MAX_ENTRIES`        | no (1000)                                                           | Exact XADD `MAXLEN` cap on a conversation's replay stream                                                                                                                                    |
+| `CHANNEL_WEB_TRANSCRIPT_TTL_SECONDS`        | no (2592000)                                                        | Idle-transcript TTL, refreshed on every append                                                                                                                                               |
+| `CHANNEL_WEB_BACKLOG_BATCH_ENTRIES`         | no (200)                                                            | Transcript entries read per page when a stream replays its backlog                                                                                                                           |
+| `CHANNEL_WEB_KEEPALIVE_SECONDS`             | no (15)                                                             | SSE keepalive cadence and the live-tail block window. The page counts a stream silent for three of these as lost and reconnects.                                                             |
+| `CHANNEL_WEB_BLOCKING_GRACE_SECONDS`        | no (5.0)                                                            | Grace added to the tail's outer `wait_for`; a stalled Redis XREAD then raises loudly                                                                                                         |
+| `CHANNEL_WEB_ENTRY_ATTEMPTS_PER_WINDOW`     | no (10)                                                             | [Entry gate](#entry-gate): wrong entry codes one client bucket may present per throttle window; at the cap every code is refused until the window passes                                     |
+| `CHANNEL_WEB_ENTRY_THROTTLE_WINDOW_SECONDS` | no (300)                                                            | [Entry gate](#entry-gate): the throttle window, seconds                                                                                                                                      |
 
 Flood control on these public routes is the app-level rate limiter's; the plugin
 declares the budgets on its routes. The chat doors (page, assets, stream, session
@@ -372,7 +372,7 @@ to. One browser holding sessions for two routes therefore holds two separate
 conversations: a mint, a page load or a new conversation in one chat writes that chat's
 cookie alone.
 
-A *freshly minted* registration only lives `SESSION_PENDING_TTL_SECONDS`; the first
+A _freshly minted_ registration only lives `SESSION_PENDING_TTL_SECONDS`; the first
 time its cookie comes back it is promoted to the chat's full `session_ttl_seconds`. A
 cookie-less GET loop therefore leaves minute-lived keys behind, not one full-length
 registration per request. Minting is guarded once more: the page mints only for a
@@ -420,6 +420,7 @@ reads the body.
   query string never leaks through the `Referer` header. Those pages link, run and
   style nothing, under their own
   `default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`.
+
 - `GET /api/channels/web/assets/{file}` — one file of that bundle. Only names listed
   in the build manifest's integrity map are served (exact-name lookup, explicit
   content-type map, `immutable` caching); anything else is a `404`.
@@ -439,20 +440,21 @@ reads the body.
   `client_message_id` is the page's **retry key**: an opaque
   `^[A-Za-z0-9_-]{8,64}$` string the browser keeps for one composed message. A POST
   that succeeded server-side but whose response never arrived is re-sent with the
-  same key; the door derives the bridge's `provider_message_id` from that key *and*
+  same key; the door derives the bridge's `provider_message_id` from that key _and_
   the conversation it goes into (`identity` + the caller's own visitor id), and the
   bridge — idempotent on `(channel, provider_message_id)` — returns the first
   attempt's `message_id` rather than starting a second turn. Omit it and every POST
   mints a fresh id, so every POST is its own turn. Scoping to the whole conversation
-  is what stops one visitor from reaching into another's dedup space *and* one web
+  is what stops one visitor from reaching into another's dedup space _and_ one web
   route's turn from answering a message sent to a different one (the bridge dedups
   identity-blind); neither half is the caller's to choose. The key is echoed back on
   the visitor's own transcript frame as `client_message_id`, so a page that lost a
   response can retire the optimistic bubble it drew when the replay arrives; the
   field is absent from every frame whose sender sent no key. That frame also carries
   `medium_message_id`, the id a reaction put on the visitor's message names it by.
+
 - `POST /api/channels/web/messages/{message_id}/reaction` — body `{identity, emoji,
-  removed}` → `{reacted: true, visitor_id}`, `visitor_id` the conversation the reaction
+removed}` → `{reacted: true, visitor_id}`, `visitor_id` the conversation the reaction
   entered; the visitor puts an emoji on a message of their own conversation, or takes it
   off. `message_id` is the `id` of the agent's entry on the
   stream. The door mints an `event_id` for each POST and hands the reaction to
@@ -694,21 +696,21 @@ frames, in order; one whose message it does not hold draws nothing.
 
 ## Limits
 
-| Limit | Consequence |
-|---|---|
-| No default recipient | A web ask must name its target; a recipientless `deliver`/`notify` raises `ChannelDeliveryError` |
-| Media cards + option lists | A `notify` carries text + media items, each optionally captioned — an image inline (an absolute https source, or a picture this deployment serves), an outbound link — and a tappable option list (at most 10 options), as one `chat.media` card; a link item is a safe card link element, not folded body text; a template notification is refused loudly (a template is a vendor construct this channel does not send) |
-| Bounded replay | The transcript keeps the chat's `transcript_max_entries` newest entries; older ones are trimmed (the bridge holds the durable record) |
-| Single claim attempt | An answer whose claim failed restores the pending question so the visitor can retry; the door never blind-retries the claim |
-| Bounded re-answering | One question may be re-answered at most the chat's `max_answer_retries` times; after that the door refuses its answers before the claim, and the question stays until it ends or expires |
-| Cookie-bound conversation | A visitor who clears cookies (or opens another browser) starts a new conversation; there is no account to resume from — an invite link (`?tai_pair=`) re-pairs them in one load |
-| Invite links | The chat URL accepts `?tai_pair=<LINK-code>`; the page submits it once as the first message and strips it. A `tai_pair` value that is not a well-formed code is ignored |
-| Link parameters | The chat URL's query params are captured and delivered to a **tool** target under `params` (jq-reachable); over a bound (16 / key 64 / value 512 / 2KB) is a refused page. `tai_pair`/`tai_entry` are reserved. The platform attaches no trust — a tool checks its own token in its own store |
-| Entry gate | A route can require a live `?tai_entry=` code to serve its page; refusal is uniform (no oracle) and guess-throttled. The gate admits a code-**bearer**, not a person; revocation cuts new entries only |
-| One route per session | A session serves the web route it was minted on; a visitor who opens a second route's chat page holds a second, separate conversation |
-| No plugin-side flood control | Abuse control on these public routes is the platform limiter's and the operator's ingress; the plugin caps only concurrent SSE streams |
-| Store required | Every door but the assets door refuses `501` without `CHANNEL_WEB_REDIS_URL` — a session cannot be registered, so nothing downstream can work |
-| Per-process stream cap | `MAX_STREAMS_TOTAL` is counted per worker, so a multi-worker deployment admits that many streams per worker |
+| Limit                        | Consequence                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| No default recipient         | A web ask must name its target; a recipientless `deliver`/`notify` raises `ChannelDeliveryError`                                                                                                                                                                                                                                                                                                                         |
+| Media cards + option lists   | A `notify` carries text + media items, each optionally captioned — an image inline (an absolute https source, or a picture this deployment serves), an outbound link — and a tappable option list (at most 10 options), as one `chat.media` card; a link item is a safe card link element, not folded body text; a template notification is refused loudly (a template is a vendor construct this channel does not send) |
+| Bounded replay               | The transcript keeps the chat's `transcript_max_entries` newest entries; older ones are trimmed (the bridge holds the durable record)                                                                                                                                                                                                                                                                                    |
+| Single claim attempt         | An answer whose claim failed restores the pending question so the visitor can retry; the door never blind-retries the claim                                                                                                                                                                                                                                                                                              |
+| Bounded re-answering         | One question may be re-answered at most the chat's `max_answer_retries` times; after that the door refuses its answers before the claim, and the question stays until it ends or expires                                                                                                                                                                                                                                 |
+| Cookie-bound conversation    | A visitor who clears cookies (or opens another browser) starts a new conversation; there is no account to resume from — an invite link (`?tai_pair=`) re-pairs them in one load                                                                                                                                                                                                                                          |
+| Invite links                 | The chat URL accepts `?tai_pair=<LINK-code>`; the page submits it once as the first message and strips it. A `tai_pair` value that is not a well-formed code is ignored                                                                                                                                                                                                                                                  |
+| Link parameters              | The chat URL's query params are captured and delivered to a **tool** target under `params` (jq-reachable); over a bound (16 / key 64 / value 512 / 2KB) is a refused page. `tai_pair`/`tai_entry` are reserved. The platform attaches no trust — a tool checks its own token in its own store                                                                                                                            |
+| Entry gate                   | A route can require a live `?tai_entry=` code to serve its page; refusal is uniform (no oracle) and guess-throttled. The gate admits a code-**bearer**, not a person; revocation cuts new entries only                                                                                                                                                                                                                   |
+| One route per session        | A session serves the web route it was minted on; a visitor who opens a second route's chat page holds a second, separate conversation                                                                                                                                                                                                                                                                                    |
+| No plugin-side flood control | Abuse control on these public routes is the platform limiter's and the operator's ingress; the plugin caps only concurrent SSE streams                                                                                                                                                                                                                                                                                   |
+| Store required               | Every door but the assets door refuses `501` without `CHANNEL_WEB_REDIS_URL` — a session cannot be registered, so nothing downstream can work                                                                                                                                                                                                                                                                            |
+| Per-process stream cap       | `MAX_STREAMS_TOTAL` is counted per worker, so a multi-worker deployment admits that many streams per worker                                                                                                                                                                                                                                                                                                              |
 
 ## Development
 

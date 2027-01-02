@@ -19,6 +19,7 @@ from tai42_contract.connectors.errors import ConnectorError
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
+from tai42_skeleton.backup.registry import BackupMode
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError
 from tai42_skeleton.connectors.oauth.registration import RegisteredClient
@@ -258,13 +259,13 @@ async def test_backup_round_trip_carries_rows_verbatim(connector: str) -> None:
 
 
 @pytest.mark.parametrize("mode", ["skip", "overwrite"])
-async def test_an_imported_manual_row_over_a_connectors_different_manual_row(connector: str, mode: str) -> None:
+async def test_an_imported_manual_row_over_a_connectors_different_manual_row(connector: str, mode: BackupMode) -> None:
     store = ConnectorClientStore()
     imported_manual = await store.put_manual(connector, ISSUER, "imported-app", "imported", "client_secret_post")
     exported = [entry for entry in await export_connector_oauth_clients() if entry["connector_id"] == connector]
     await store.put_manual(connector, OTHER, "current-app", "current", "client_secret_basic")
 
-    report = await import_connector_oauth_clients(exported, mode=mode)  # type: ignore[arg-type]
+    report = await import_connector_oauth_clients(exported, mode=mode)
     manual_ids = [row.client_id for row in await store.enumerate_rows() if row.connector_id == connector]
     if mode == "skip":
         assert report.details["skipped_existing"] == 1

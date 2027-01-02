@@ -65,7 +65,7 @@ def _beat_path(liveness_path: Path) -> Path:
 
 def _tick_in_child() -> None:
     """One tick of the reporting scheduler, with RedBeat's own tick returning a 3s sleep."""
-    RedBeatScheduler.tick = lambda self, *args, **kwargs: 3.0  # type: ignore[method-assign]
+    pytest.MonkeyPatch().setattr(RedBeatScheduler, "tick", lambda *_args, **_kwargs: 3.0)
     scheduler: Any = object.__new__(beat_scheduler.ProgressReportingScheduler)
     scheduler.app = celery_app
     scheduler.tick()
@@ -135,7 +135,7 @@ def _wait_for_a_held_lock_in_child() -> None:
     """Start a beat that waits for the lock another beat holds, until it is ended."""
     client = fakeredis.FakeRedis()
     client.set("redbeat::lock", "another beat")
-    beat_scheduler.get_redis = lambda app: client  # type: ignore[assignment]
+    pytest.MonkeyPatch().setattr(beat_scheduler, "get_redis", lambda _app: client)
     beat_init.send(sender=_LockWaitingBeat())
 
 
@@ -292,7 +292,7 @@ def test_a_beat_forked_after_the_scheduler_module_is_re_imported_reports_through
     assert symbol_by_name(celery_app.conf.beat_scheduler) is not beat_scheduler.ProgressReportingScheduler
 
     def _first_tick_in_child() -> None:
-        RedBeatScheduler.tick = lambda self, *args, **kwargs: 3.0  # type: ignore[method-assign]
+        pytest.MonkeyPatch().setattr(RedBeatScheduler, "tick", lambda *_args, **_kwargs: 3.0)
         # The scheduler the worker's beat step hands the beat service: the app's ``beat_scheduler``.
         Service(app=celery_app, scheduler_cls=celery_app.conf.beat_scheduler).get_scheduler(lazy=True).tick()
 

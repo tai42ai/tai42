@@ -17,8 +17,6 @@ set is refused.
   program body of a validated template (needs the kit's ``jq`` extra).
 - :func:`~tai42_kit.states.templates.parameters.substitute_parameters` replaces
   ``{"$parameter": "<name>"}`` markers in a fragment with supplied values.
-- :func:`~tai42_kit.states.templates.regimes.regime_for` names the writer regime governing a
-  record path.
 - :func:`~tai42_kit.states.templates.attach_rules.validate_attach_path` checks an attach's path
   and :func:`~tai42_kit.states.templates.attach_rules.validate_attach_values` its parameter
   values and declarations against the template,
@@ -49,7 +47,7 @@ from tai42_kit.states.templates.programs import (
     RECONCILE_JQ_VARIABLES,
     compile_programs,
 )
-from tai42_kit.states.templates.regimes import REGIMES, regime_for
+from tai42_kit.states.templates.regimes import REGIMES
 from tai42_kit.states.templates.validate import (
     validate_template,
     validate_template_document,
@@ -66,7 +64,6 @@ __all__ = [
     "compile_programs",
     "compose_effective_schema",
     "effective_parameters",
-    "regime_for",
     "substitute_parameters",
     "validate_attach_path",
     "validate_attach_values",

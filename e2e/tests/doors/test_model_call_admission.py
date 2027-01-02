@@ -25,7 +25,7 @@ from tai42_e2e.runs_index import row_of
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.tool_runs import run_refused, run_result, submit
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._doors_support import SCHEDULE_INTERVAL_SECONDS, create_tool_route, record_key_expr, send_stub_inbound, slug
 from .conftest import RUN_TOOL_ROUTE

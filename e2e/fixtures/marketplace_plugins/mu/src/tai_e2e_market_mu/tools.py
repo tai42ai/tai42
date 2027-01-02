@@ -3,7 +3,8 @@
 Registers at import via ``@tai42_app.tools.tool`` so the skeleton installer's
 manifest patch + reload makes it live in the serving process. The reported
 ``dist_version`` reads the installed distribution's metadata, so a test proves
-exactly which wheel is live in the process that answered."""
+exactly which wheel is live in the process that answered.
+"""
 
 from __future__ import annotations
 

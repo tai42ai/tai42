@@ -15,12 +15,11 @@ from typing import Any
 
 import pytest
 from starlette.requests import Request
-from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome, ChannelSettlement
+from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome, ChannelSettlement, SettlementEnd
 from tai42_contract.conversations import INBOUND_FORM_MAX_BYTES
 from tai42_kit.interactions import CallbackUrlRefusedError
 from tai42_kit.settings import reset_all_settings
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.channel import WebChannel
 from tai42_channel_web.routes.answer_routes import AnswerClaimError
 from tai42_channel_web.routes.callback_pin import CallbackPrefixUnsetError
@@ -461,12 +460,12 @@ def _refused(reason: str) -> AnswerClaim:
     return AnswerClaim(AnswerClaimOutcome.REFUSED, reason=reason)
 
 
-def _settlement(record: QuestionRecord, end: str) -> ChannelSettlement:
+def _settlement(record: QuestionRecord, end: SettlementEnd) -> ChannelSettlement:
     return ChannelSettlement(
         interaction_id="int-1",
         recipient=f"{IDENTITY}:{VISITOR_ID}",
         timeout_at=record.timeout_at,
-        end=end,  # type: ignore[arg-type]
+        end=end,
     )
 
 

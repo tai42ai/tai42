@@ -9,8 +9,9 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any, Literal, override
 
+from psycopg import AsyncConnection
 from tai42_contract.ownership import OwnershipAct, PrincipalId, RecordOutOfReachError
 from tai42_contract.states import (
     ApplyResult,
@@ -38,7 +39,9 @@ from tai42_contract.states.ownership import STATE_KIND, StateOwnership
 from tai42_contract.template import TemplatedText
 from tai42_kit.states.template_jq import select_template_jq
 
+from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.subjects import _SubjectMixin
+from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.states.store.declarations import DeclarationScalars
 
 from .._fakes.memory_storage import InMemoryBytesStorage
@@ -50,10 +53,13 @@ DECL = StateDeclaration(
 )
 
 
-class _ScalarStore:
+class _ScalarStore(PostgresStatesStore):
     """The one store read the platform subject resolver makes: the declaration's scalars."""
 
-    async def declaration_scalars(self, name: str) -> DeclarationScalars | None:
+    @override
+    async def declaration_scalars(
+        self, name: str, *, conn: AsyncConnection[Any] | None = None
+    ) -> DeclarationScalars | None:
         if name != DECL.name:
             return None
         return DeclarationScalars(
@@ -95,7 +101,7 @@ class FakeStates(_SubjectMixin):
         self.attached_now: list[tuple[str, str, list[str]]] = []
         self.detached_now: list[tuple[str, str]] = []
         self.resolve_tjq_batches: list[list[tuple[str, str, str, list[str]]]] = []
-        self._store = _ScalarStore()  # type: ignore[assignment]
+        self._store = _ScalarStore()
 
     @staticmethod
     def _ensure_available() -> None:
@@ -162,7 +168,12 @@ class FakeStates(_SubjectMixin):
         return DECL if state == "status" else None
 
     async def read(
-        self, state: str, subject: StateSubject, *, principal: PrincipalId | None = None
+        self,
+        state: str,
+        subject: StateSubject,
+        *,
+        principal: PrincipalId | None = None,
+        conn: AsyncConnection[Any] | None = None,
     ) -> StateRecord | None:
         self.read_calls.append((state, subject))
         self.asked.append(("read", state, principal))
@@ -178,11 +189,13 @@ class FakeStates(_SubjectMixin):
         self.eval_calls.extend((state, subject, call.name, call.args) for call in calls)
         return [TemplateJqResult(name=call.name, value={"evaluated": call.name}) for call in calls]
 
-    async def apply_template_jq(self, state, subject, name, input_, *, op_id, origin) -> TemplateJqApplyResult:
+    async def apply_template_jq(
+        self, state, subject, name, input_, *, op_id, origin, conn=None
+    ) -> TemplateJqApplyResult:
         self.apply_tjq_calls.append((state, subject, name, input_, op_id, origin))
         return TemplateJqApplyResult(name=name, applied=True, data={}, seq=1.0, skipped=[])
 
-    async def apply(self, state, subject, ops, *, op_id, origin) -> ApplyResult:
+    async def apply(self, state, subject, ops, *, op_id, origin, conn=None) -> ApplyResult:
         self.apply_calls.append((state, subject, ops, op_id, origin))
         return ApplyResult(applied=True, data={}, seq=1.0, skipped=[])
 
@@ -221,6 +234,7 @@ class FakeStates(_SubjectMixin):
             if item.ops is not None:
                 results[i] = await self.apply(item.state, item.subject, item.ops, op_id=item.op_id, origin=item.origin)
                 continue
+            assert item.template_jq is not None
             outcome = await self.apply_template_jq(
                 item.state, item.subject, item.template_jq, item.input, op_id=item.op_id, origin=item.origin
             )
@@ -258,16 +272,16 @@ class FakeStates(_SubjectMixin):
     async def get_template(self, name: str) -> StateTemplateDocument | None:
         return self._templates.get(name)
 
-    def _rendered(self, name: str) -> SimpleNamespace:
+    def _rendered_named(self, name: str) -> SimpleNamespace:
         doc = self._templates.get(name)
         return SimpleNamespace(name=name, reads=doc.reads if doc is not None else "free")
 
     async def rendered_attachments(self, state: str) -> list[SimpleNamespace]:
         self.rendered_attachment_reads.append(state)
-        return [SimpleNamespace(template=self._rendered(t)) for t in self._attached.get(state, [])]
+        return [SimpleNamespace(template=self._rendered_named(t)) for t in self._attached.get(state, [])]
 
     async def get_rendered_template(self, name: str) -> SimpleNamespace | None:
-        return self._rendered(name) if name in self._templates else None
+        return self._rendered_named(name) if name in self._templates else None
 
 
 # The stored files the by-id slots of the binding tests name; the stored-id check asks their records.
@@ -279,7 +293,7 @@ def fake_storage(resource_manager: Any) -> SimpleNamespace:
     return SimpleNamespace(resource_manager=resource_manager, provider=BY_ID_PROVIDER)
 
 
-def fake_app(states: FakeStates, resources: dict[str, str] | None = None) -> Any:
+def fake_app(states: FakeStates | StatesService, resources: dict[str, str] | None = None) -> Any:
     storage = fake_storage(FakeTemplateRenderer(resources or {}))
     return SimpleNamespace(states=states, storage=storage, on_serving_loop=lambda: False)
 

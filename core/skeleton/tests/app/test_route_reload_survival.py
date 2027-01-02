@@ -13,6 +13,7 @@ importer + mount-binding + route-registry seams the reload path uses.
 
 from __future__ import annotations
 
+import importlib
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -144,7 +145,7 @@ def test_sibling_route_survives_a_leaf_reimport(plugin_dist: RouteRegistry) -> N
 
 
 def test_multi_router_distribution_reloads_each_module_under_its_own_binding(plugin_dist: RouteRegistry) -> None:
-    import _regprobe  # pyright: ignore[reportMissingImports]  (on sys.path via the plugin_dist fixture)
+    _regprobe = importlib.import_module("_regprobe")
 
     registry = plugin_dist
 
@@ -244,7 +245,7 @@ def test_update_that_deletes_the_sibling_reloads_cleanly(monkeypatch: pytest.Mon
     pkg = tmp_path / "epsilon_plugin"
     pkg.mkdir()
     (pkg / "__init__.py").write_text("")
-    (pkg / "register.py").write_text("import epsilon_plugin.inbound  # noqa: F401\n")
+    (pkg / "register.py").write_text("import epsilon_plugin.inbound\n")
     (pkg / "inbound.py").write_text(_EPS_INBOUND_SRC)
 
     leaf = "epsilon_plugin.register"
@@ -284,7 +285,7 @@ def test_update_that_deletes_the_sibling_reloads_cleanly(monkeypatch: pytest.Mon
 
 
 def test_dual_route_leaf_and_sibling_both_survive_a_rebuild(plugin_dist: RouteRegistry) -> None:
-    import _regprobe  # pyright: ignore[reportMissingImports]  (on sys.path via the plugin_dist fixture)
+    _regprobe = importlib.import_module("_regprobe")
 
     registry = plugin_dist
 
@@ -417,7 +418,7 @@ def test_accounts_shape_runs_each_mounted_route_module_once_per_pass(
     # entry and its route modules are router entries. Each mounted route module's body runs
     # exactly once per pass, under its own binding; a route module no entry mounts runs zero
     # times and its route is absent. A second pass re-runs the same.
-    import _regprobe  # pyright: ignore[reportMissingImports]  (on sys.path via the plugin_dist fixture)
+    _regprobe = importlib.import_module("_regprobe")
 
     registry = plugin_dist
     monkeypatch.setattr("tai42_skeleton.marketplace.compat.module_compat", lambda module, installed: _UNKNOWN_VERDICT)

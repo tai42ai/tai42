@@ -14,7 +14,7 @@ from typing import Any
 
 import aiohttp
 import pytest
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from aiodocker.exceptions import DockerError
 from tai42_contract.sandbox import (
     PreparedEnvironment,
     PreparedEnvironmentPackages,
@@ -389,13 +389,15 @@ async def test_an_engine_gone_while_the_build_streams_is_the_engine_unreachable(
     assert (await installed_filter(_ENGINE)).installed_reach is None
 
 
-async def test_an_engine_refusing_the_base_image_s_inspect_is_its_error(fake_docker: FakeDocker) -> None:
+async def test_an_engine_refusing_the_base_image_s_inspect_is_its_error(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
     sandbox = _provider(fake_docker)
 
     async def _refused(name: str) -> dict[str, Any]:
         raise DockerError(500, "image store unavailable")
 
-    fake_docker.images.inspect = _refused  # type: ignore[method-assign]
+    monkeypatch.setattr(fake_docker.images, "inspect", _refused)
     with pytest.raises(SandboxError, match=r"docker engine error \[500\]: image store unavailable"):
         await _prepare(sandbox, _definition(pip=("six",)))
     assert fake_docker.builds == []
@@ -452,13 +454,15 @@ async def test_the_removal_of_a_key_no_build_tagged_is_done_and_touches_nothing(
     assert "custom:1" in fake_docker.store_images
 
 
-async def test_the_removal_raises_an_engine_refusal_other_than_a_tag_gone(fake_docker: FakeDocker) -> None:
+async def test_the_removal_raises_an_engine_refusal_other_than_a_tag_gone(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
     sandbox = _provider(fake_docker)
 
     async def _in_use(name: str, **_: Any) -> list[dict[str, Any]]:
         raise DockerError(409, "image is being used by a stopped container")
 
-    fake_docker.images.delete = _in_use  # type: ignore[method-assign]
+    monkeypatch.setattr(fake_docker.images, "delete", _in_use)
     with pytest.raises(SandboxError, match=r"\[409\]: image is being used"):
         await sandbox._remove_environment(_KEY)
 

@@ -7,7 +7,8 @@ end, recorded, and then answered from the recording.
 """
 
 from collections.abc import AsyncIterator, Iterator
-from typing import TYPE_CHECKING, Any, ClassVar
+from functools import cached_property
+from typing import TYPE_CHECKING, Any, ClassVar, override
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.exceptions import ContextOverflowError
@@ -30,6 +31,37 @@ else:
     _ChatModel = object
 
 
+class _ChatCall:
+    """One call of a chat model, answered from its recording or, where it has none, from what is recorded of it."""
+
+    def __init__(self, call: ReplayCall) -> None:
+        self._call = call
+
+    @cached_property
+    def replayed(self) -> ChatGeneration | None:
+        """The recorded generation, marked so that monitoring tells it from a live one; a recorded overflow raises."""
+        if self._call.recorded is None:
+            return None
+        generation = _generation(self._call.recorded)
+        generation.message.response_metadata["model_replay"] = {"mode": "replay", "key": self._call.key}
+        return generation
+
+    def record(self, response: dict[str, Any]) -> ChatGeneration:
+        """Record the live ``response``; the generation to answer with."""
+        return _generation(self._call.record(response))
+
+    def record_overflow(self, overflow: ContextOverflowError) -> ChatGeneration:
+        """Record a refusal of the input as too long for the model, then raise it.
+
+        Callers recover from it by sending less, so a replay has to meet it again. Any other failure is not
+        an answer to the input and leaves no recording. An answer another process recorded first is returned.
+        """
+        recorded = self._call.record({"context_overflow": str(overflow)})
+        if "context_overflow" in recorded:
+            raise overflow
+        return _generation(recorded)
+
+
 class ReplayChatModelMixin(_ChatModel):
     """The generation hooks of a vendor chat model, answered from recordings."""
 
@@ -40,6 +72,7 @@ class ReplayChatModelMixin(_ChatModel):
     _stream_chat_model_events: ClassVar[None] = None
     _astream_chat_model_events: ClassVar[None] = None
 
+    @override
     def _generate(
         self,
         messages: list[BaseMessage],
@@ -48,16 +81,15 @@ class ReplayChatModelMixin(_ChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         call = self._open(messages, stop, kwargs)
-        if call.recorded is not None:
-            return _result(_replayed(call.recorded, call.key))
+        if call.replayed is not None:
+            return _result(call.replayed)
         try:
             live = super()._generate(messages, stop=stop, **kwargs)
         except ContextOverflowError as exc:
-            response = _record_overflow(call, exc)
-        else:
-            response = call.record(_response_of_result(live, model_label(self)))
-        return _result(_generation(response))
+            return _result(call.record_overflow(exc))
+        return _result(call.record(_response_of_result(live, model_label(self))))
 
+    @override
     async def _agenerate(
         self,
         messages: list[BaseMessage],
@@ -66,15 +98,13 @@ class ReplayChatModelMixin(_ChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         call = self._open(messages, stop, kwargs)
-        if call.recorded is not None:
-            return _result(_replayed(call.recorded, call.key))
+        if call.replayed is not None:
+            return _result(call.replayed)
         try:
             live = await super()._agenerate(messages, stop=stop, **kwargs)
         except ContextOverflowError as exc:
-            response = _record_overflow(call, exc)
-        else:
-            response = call.record(_response_of_result(live, model_label(self)))
-        return _result(_generation(response))
+            return _result(call.record_overflow(exc))
+        return _result(call.record(_response_of_result(live, model_label(self))))
 
     def _stream(
         self,
@@ -84,18 +114,17 @@ class ReplayChatModelMixin(_ChatModel):
         **kwargs: Any,
     ) -> Iterator[ChatGenerationChunk]:
         call = self._open(messages, stop, kwargs)
-        if call.recorded is not None:
-            chunk = _chunk(_replayed(call.recorded, call.key))
+        if call.replayed is not None:
+            chunk = _chunk(call.replayed)
         else:
             try:
                 live = merge_chat_generation_chunks(list(super()._stream(messages, stop=stop, **kwargs)))
             except ContextOverflowError as exc:
-                response = _record_overflow(call, exc)
+                chunk = _chunk(call.record_overflow(exc))
             else:
                 if live is None:
                     return
-                response = call.record(_response_of_stream(live))
-            chunk = _chunk(_generation(response))
+                chunk = _chunk(call.record(_response_of_stream(live)))
         if run_manager is not None:
             run_manager.on_llm_new_token(chunk.text, chunk=chunk)
         yield chunk
@@ -108,44 +137,31 @@ class ReplayChatModelMixin(_ChatModel):
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
         call = self._open(messages, stop, kwargs)
-        if call.recorded is not None:
-            chunk = _chunk(_replayed(call.recorded, call.key))
+        if call.replayed is not None:
+            chunk = _chunk(call.replayed)
         else:
             try:
                 live = merge_chat_generation_chunks(
                     [chunk async for chunk in super()._astream(messages, stop=stop, **kwargs)]
                 )
             except ContextOverflowError as exc:
-                response = _record_overflow(call, exc)
+                chunk = _chunk(call.record_overflow(exc))
             else:
                 if live is None:
                     return
-                response = call.record(_response_of_stream(live))
-            chunk = _chunk(_generation(response))
+                chunk = _chunk(call.record(_response_of_stream(live)))
         if run_manager is not None:
             await run_manager.on_llm_new_token(chunk.text, chunk=chunk)
         yield chunk
 
-    def _open(self, messages: list[BaseMessage], stop: list[str] | None, kwargs: dict[str, Any]) -> ReplayCall:
-        return self._replay.open(chat_projection(model_label(self), messages, stop, kwargs))
+    def _open(self, messages: list[BaseMessage], stop: list[str] | None, kwargs: dict[str, Any]) -> _ChatCall:
+        return _ChatCall(self._replay.open(chat_projection(model_label(self), messages, stop, kwargs)))
 
 
 def replay_chat_model_class[M: BaseChatModel](vendor: type[M]) -> type[M]:
     """The class to build ``vendor`` models from: ``vendor`` itself unless a replay mode is on."""
     replay = active_replay()
     return vendor if replay is None else with_hooks(vendor, ReplayChatModelMixin, _replay=replay)
-
-
-def _record_overflow(call: ReplayCall, overflow: ContextOverflowError) -> dict[str, Any]:
-    """Record a refusal of the input as too long for the model, then raise it.
-
-    Callers recover from it by sending less, so a replay has to meet it again. Any other failure is not
-    an answer to the input and leaves no recording. An answer another process recorded first is returned.
-    """
-    recorded = call.record({"context_overflow": str(overflow)})
-    if "context_overflow" in recorded:
-        raise overflow
-    return recorded
 
 
 def _response_of_result(result: ChatResult, model: str) -> dict[str, Any]:
@@ -176,13 +192,6 @@ def _generation(response: dict[str, Any]) -> ChatGeneration:
         raise ContextOverflowError(response["context_overflow"])
     message = AIMessage.model_validate(response["message"])
     return ChatGeneration(message=message, generation_info=response["generation_info"])
-
-
-def _replayed(response: dict[str, Any], key: str) -> ChatGeneration:
-    """The recorded generation, marked so that monitoring tells it from a live one."""
-    generation = _generation(response)
-    generation.message.response_metadata["model_replay"] = {"mode": "replay", "key": key}
-    return generation
 
 
 def _result(generation: ChatGeneration) -> ChatResult:

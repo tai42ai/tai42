@@ -119,7 +119,7 @@ async def list_state_pending_saves(
     errors=[NotSupportedError, ValidationRejectedError, NotFoundError, ConflictError],
     response_model=StatePendingSaveRetried,
 )
-async def retry_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - the door's path parameter
+async def retry_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - the path parameter's name in the route that retries a pending save
     """Requeue a failed pending save and apply its records now; answer its status after that.
 
     ``applied`` when the save landed whole and is gone; ``pending`` while its records wait behind an
@@ -144,7 +144,7 @@ async def retry_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - t
     errors=[NotSupportedError, ValidationRejectedError, NotFoundError, ConflictError],
     response_model=StatePendingSaveDiscarded,
 )
-async def discard_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - the door's path parameter
+async def discard_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - the path parameter's name in the route that discards a pending save
     """Drop a failed pending save, or one held for its turn's reply (awaiting or parked), for good.
 
     What it has not applied is dropped; records already applied stay.

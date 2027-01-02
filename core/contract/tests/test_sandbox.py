@@ -14,6 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from ._helpers import protocol_members
+from ._refusals import assert_cannot_be_built
 
 if TYPE_CHECKING:
     from tai42_contract.ownership import RecordFrame
@@ -697,8 +698,7 @@ def test_sandbox_abcs_are_abstract():
 
     for abc_cls in (Sandbox, SandboxSession, SessionSandbox, SandboxExecHandle):
         assert abc_cls.__abstractmethods__, f"{abc_cls.__name__} has no abstract methods"
-        with pytest.raises(TypeError):
-            abc_cls()  # pyright: ignore[reportAbstractUsage]
+        assert_cannot_be_built(abc_cls)
 
 
 def test_sandbox_abstract_methods_pinned_by_name():

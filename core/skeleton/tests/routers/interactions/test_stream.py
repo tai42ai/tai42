@@ -19,6 +19,7 @@ from tai42_skeleton.routers.interactions.stream import _CONNECT_FRAME, _stream_e
 
 from ..._http_responses import response_json
 from ..._interaction_doors import stream_module
+from .._sse_stream import stream_chunks
 from ._harness import (
     _EXPECTED_MEDIA_FRAME,
     _MEDIA_ITEMS,
@@ -67,12 +68,10 @@ async def test_stream_cursor_captured_before_response_delivers_later_add(wired):
     # published after the handler returns — but before the generator's first XREAD — has
     # an id past the cursor and is still delivered. This is the post-headers guarantee: a
     # client holding the response headers never misses a later add.
-    from starlette.responses import StreamingResponse
 
     resp = await router.stream(cast(Request, _AliveRequest(alive=1)))
-    assert isinstance(resp, StreamingResponse)
     await _seed(wired, iid="late1", gid="glate")  # published AFTER stream() returned
-    frames = [cast(str, frame) async for frame in resp.body_iterator]
+    frames = await stream_chunks(resp)
     assert _add_ids(frames) == ["late1"]
 
 
@@ -306,7 +305,6 @@ async def test_stream_resume_delivers_gap_answered_frame(wired):
     # client is disconnected, then the client reconnects sending that id as
     # Last-Event-ID. The resumed tail resumes AFTER the id and DELIVERS the gap
     # ``answered`` frame, so the card converges to answered instead of vanishing.
-    from starlette.responses import StreamingResponse
 
     await _seed(wired, iid="i1", gid="g1")  # the add event -> the client's last-seen id
     last_seen = await _events_cursor(wired)
@@ -317,8 +315,7 @@ async def test_stream_resume_delivers_gap_answered_frame(wired):
     await wired.store.record_answer(wired.fake, prior, "g1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
     # Reconnect carrying the last-seen id as Last-Event-ID.
     resp = await router.stream(cast(Request, _AliveRequest(alive=1, headers={"last-event-id": last_seen})))
-    assert isinstance(resp, StreamingResponse)
-    frames = [cast(str, f) async for f in resp.body_iterator]
+    frames = await stream_chunks(resp)
     answered = [f for f in frames if _is_event(f, "interaction.answered")]
     assert answered, frames
     assert json.loads(_frame_fields(answered[0])["data"])["interaction_id"] == "i1"
@@ -418,14 +415,12 @@ async def test_stream_resume_accepts_the_largest_stream_id(wired):
 async def test_stream_empty_last_event_id_is_a_fresh_connect_from_the_tail(wired):
     # An empty header is no resume: the stream opens at the tail end, so the event
     # already in the stream is not replayed and a later one is delivered.
-    from starlette.responses import StreamingResponse
 
     await _seed(wired, iid="old", gid="gold")
     resp = await router.stream(cast(Request, _AliveRequest(alive=1, headers={"last-event-id": ""})))
-    assert isinstance(resp, StreamingResponse)
     assert resp.status_code == 200
     await _seed(wired, iid="new", gid="gnew")
-    frames = [cast(str, f) async for f in resp.body_iterator]
+    frames = await stream_chunks(resp)
     assert _add_ids(frames) == ["new"]
 
 

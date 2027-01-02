@@ -32,7 +32,12 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [
+    pytest.mark.backendless,
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"),
+    SCRIPTED_LEG,
+]
 
 
 def _choice(labels: list[str]) -> dict[str, Any]:
@@ -170,7 +175,7 @@ async def test_an_ask_raised_before_a_take_over_is_matched_by_its_frame_and_rais
     _, asks, _, _, answer, told = _ASKS["question"]
     api, session_id, number, raised = await _asking(takeover_stack, llm_stub, uniq, asks)
     ask_id = raised["data"]["ask_id"]
-    api = await answered_by_the_next_holder(takeover_stack, api, ask_id, answer)
+    api = await answered_by_the_next_holder(takeover_stack, api, session_id, ask_id, answer)
 
     ended = await turn_ended(api, session_id, number, deadline=TAKE_OVER_DEADLINE)
     assert ended["data"]["stopped"] is False

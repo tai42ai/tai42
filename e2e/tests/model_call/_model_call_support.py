@@ -15,7 +15,7 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.runs_index import listed
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.sse import sse_frames
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_absent_async, wait_for_async
 
 MODEL_CALL_ROUTE = "/api/model-call"
 MODEL_CALL_TOOL = "model_call"
@@ -193,6 +193,16 @@ async def new_ended_row(api: ApiClient, seen: set[str], door: str) -> dict[str, 
         return rows[0] if rows else None
 
     return await wait_for_async(ended, deadline=SESSION_DEADLINE, message=f"no new model call ended on {door}")
+
+
+async def never_asked_again(llm_stub: LlmStub) -> None:
+    """Watch the model past the five seconds the run's tool sleeps, where a run left going would ask again."""
+
+    async def asked_again() -> bool:
+        return len(llm_stub.requests) > 1
+
+    await wait_absent_async(asked_again, window=6, message="the ended run asked the model again")
+    assert len(llm_stub.requests) == 1
 
 
 async def seen_runs(api: ApiClient) -> set[str]:

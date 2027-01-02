@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator, Callable
 
 import pytest
 
-from tai42_e2e.waiting import WaitTimeoutError, wait_for_each_async
+from tai42_e2e_waiting import WaitTimeoutError, wait_for_each_async
 
 
 class _Source:

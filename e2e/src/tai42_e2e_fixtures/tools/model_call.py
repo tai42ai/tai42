@@ -30,7 +30,7 @@ ModelCallHold = Literal["none", "before-write", "after-write"]
 
 @tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_RUN_KIND: "model-call"})
 async def e2e_model_call(
-    input: dict[str, Any],  # noqa: A002 the model call's face names its argument ``input``
+    input: dict[str, Any],  # noqa: A002 - the model call's face names its argument ``input``
     thread: str | None = None,
     key: str = "e2e-model-call",
     ending: ModelCallEnding = "answer",
@@ -60,7 +60,7 @@ async def e2e_model_call(
 
 
 async def _held(seconds: float) -> None:
-    await asyncio.sleep(min(seconds, _HOLD_SECONDS_MAX))  # noqa: TID251 — the held turn under test, bounded above
+    await asyncio.sleep(min(seconds, _HOLD_SECONDS_MAX))  # noqa: TID251 - the turn stays open for a later message to meet
 
 
 __all__ = ["ModelCallEnding", "ModelCallHold", "e2e_model_call"]

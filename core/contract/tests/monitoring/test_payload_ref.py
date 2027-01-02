@@ -13,6 +13,8 @@ from tai42_contract.monitoring import (
     RecordId,
 )
 
+from .._refusals import assert_frozen
+
 
 def test_payload_ref_round_trips_through_json():
     ref = PayloadRef(trace_id="a" * 32, span_id="b" * 16, field="output", pointer="/x/1")
@@ -42,15 +44,13 @@ def test_payload_ref_refuses_any_other_field(field: str):
 
 def test_payload_ref_is_frozen():
     ref = PayloadRef(span_id="s", field="input")
-    with pytest.raises(ValidationError):
-        ref.span_id = "t"  # type: ignore[misc]
+    assert_frozen(ref)
 
 
 def test_record_id_is_frozen_and_carries_both_ids():
     rid = RecordId(trace_id="a" * 32, span_id="b" * 16)
     assert (rid.trace_id, rid.span_id) == ("a" * 32, "b" * 16)
-    with pytest.raises(ValidationError):
-        rid.span_id = "c"  # type: ignore[misc]
+    assert_frozen(rid)
 
 
 def test_marker_keys_share_the_reserved_prefix():

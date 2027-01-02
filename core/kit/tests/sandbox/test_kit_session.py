@@ -49,7 +49,7 @@ from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.sandbox.tar_stream import tar_members
 from tai42_kit.time_testing import in_virtual_time, poll_until
 
-from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
+from ..stream_drain import drain
 from .fakes import FakeSandbox, VerbLackingSandbox, session_spec
 from .ledger_cases import a_creating_row
 from .session_ways import persistent_spec, put_asleep

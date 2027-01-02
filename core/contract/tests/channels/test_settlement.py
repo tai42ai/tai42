@@ -7,6 +7,8 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
+from .._refusals import assert_frozen
+
 _DEADLINE = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
 
 
@@ -24,7 +26,9 @@ def test_settlement_is_exported_from_the_channels_package():
 def test_settlement_carries_the_id_the_address_the_deadline_and_the_end(end: str):
     from tai42_contract.channels import ChannelSettlement
 
-    settlement = ChannelSettlement(interaction_id="int-1", recipient="alice", timeout_at=_DEADLINE, end=end)  # type: ignore[arg-type]
+    settlement = ChannelSettlement.model_validate(
+        {"interaction_id": "int-1", "recipient": "alice", "timeout_at": _DEADLINE, "end": end}
+    )
     assert settlement.interaction_id == "int-1"
     assert settlement.recipient == "alice"
     assert settlement.timeout_at == _DEADLINE
@@ -69,7 +73,7 @@ def test_settlement_names_its_deadline():
     from tai42_contract.channels import ChannelSettlement
 
     with pytest.raises(ValidationError, match="timeout_at"):
-        ChannelSettlement(interaction_id="int-1", recipient="alice", end="answered")  # type: ignore[call-arg]
+        ChannelSettlement.model_validate({"interaction_id": "int-1", "recipient": "alice", "end": "answered"})
 
 
 def test_settlement_refuses_a_naive_deadline():
@@ -93,22 +97,23 @@ def test_settlement_refuses_an_end_outside_the_two(end: object):
     from tai42_contract.channels import ChannelSettlement
 
     with pytest.raises(ValidationError, match="end"):
-        ChannelSettlement(interaction_id="int-1", recipient="alice", timeout_at=_DEADLINE, end=end)  # type: ignore[arg-type]
+        ChannelSettlement.model_validate(
+            {"interaction_id": "int-1", "recipient": "alice", "timeout_at": _DEADLINE, "end": end}
+        )
 
 
 def test_settlement_names_its_end():
     from tai42_contract.channels import ChannelSettlement
 
     with pytest.raises(ValidationError, match="end"):
-        ChannelSettlement(interaction_id="int-1", recipient="alice", timeout_at=_DEADLINE)  # type: ignore[call-arg]
+        ChannelSettlement.model_validate({"interaction_id": "int-1", "recipient": "alice", "timeout_at": _DEADLINE})
 
 
 def test_settlement_is_frozen():
     from tai42_contract.channels import ChannelSettlement
 
     settlement = ChannelSettlement(interaction_id="int-1", recipient="alice", timeout_at=_DEADLINE, end="answered")
-    with pytest.raises(ValidationError):
-        settlement.recipient = "bob"  # type: ignore[misc]
+    assert_frozen(settlement)
 
 
 @pytest.mark.parametrize(("value", "is_end"), [("answered", True), ("withdrawn", True), ("expired", False)])

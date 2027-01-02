@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
-from typing import Any, Literal
+from typing import Any, Literal, override
 
 from langchain.agents.middleware import ToolCallRequest
 from langchain_core.messages import ToolMessage
@@ -103,7 +103,7 @@ def check_unique_tool_names(names: Iterable[str]) -> None:
         seen.add(name)
 
 
-def on_error(exc: Exception, request: ToolCallRequest) -> str | None:
+def on_error(exc: Exception, request: ToolCallRequest) -> str | None:  # noqa: ARG001 - the error middleware hands the call beside its error; the text is the error's alone
     """The error tool message's text for a handle's ``ToolException``; ``None`` lets any other exception propagate."""
     if isinstance(exc, ToolException):
         return str(exc)
@@ -205,7 +205,8 @@ class _PlatformTool(OpenArgumentsTool):
 
     response_format: Literal["content", "content_and_artifact"] = "content_and_artifact"
 
-    async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:  # noqa: A002 the library's name
+    @override
+    async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
         """Run the handle on ``input``, the model's tool call or its arguments alone."""
         is_tool_call = isinstance(input, dict) and input.get("type") == "tool_call"
         token = _tool_call_id.set(input.get("id") if is_tool_call else None)

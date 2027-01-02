@@ -9,9 +9,9 @@ carries the step role ``internal``, the store's provider and the thread, never a
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator, Collection, Iterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Collection, Iterator, Mapping, Sequence
 from contextlib import aclosing, contextmanager
-from typing import Any, cast
+from typing import Any, cast, override
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
@@ -23,16 +23,18 @@ from langgraph.checkpoint.base import (
     DeltaChannelHistory,
 )
 from tai42_contract.app import tai42_app
-from tai42_contract.monitoring import STEP_ROLE_METADATA_KEY, MonitoringLevel, SpanKind, StepRole
+from tai42_contract.monitoring import STEP_ROLE_METADATA_KEY, SpanKind, StepRole
 
 from tai42_kit.llm.checkpoint.thread_config import config_thread_id
+from tai42_kit.llm.checkpoint.wrapping_saver import WrappingSaver
+from tai42_kit.monitoring.span_failure import failure_recorded_on
 
 _SPAN_PREFIX = "checkpoint:"
 _PROVIDER_KEY = "checkpoint.provider"
 _THREAD_KEY = "checkpoint.thread_id"
 
 
-class TimedSaver(BaseCheckpointSaver):
+class TimedSaver(WrappingSaver):
     """A saver whose asynchronous store waits are spans of the live trace; every saver the kit hands a graph is one.
 
     With no live trace a call is the inner saver's own and records nothing. A failed call ends its span at
@@ -42,22 +44,8 @@ class TimedSaver(BaseCheckpointSaver):
 
     def __init__(self, inner: BaseCheckpointSaver, *, provider: str) -> None:
         """Time ``inner``, a saver of the store ``provider`` names."""
-        self.inner = inner
+        super().__init__(inner)
         self.provider = provider
-
-    @property
-    def serde(self) -> Any:  # pyright: ignore[reportIncompatibleVariableOverride]
-        """The inner saver's serializer."""
-        return self.inner.serde
-
-    @property
-    def config_specs(self) -> list:
-        """The inner saver's configuration fields."""
-        return self.inner.config_specs
-
-    def get_next_version(self, current: Any, channel: None) -> Any:
-        """The inner saver's next channel version."""
-        return self.inner.get_next_version(current, channel)
 
     def with_allowlist(self, extra_allowlist: Collection[tuple[str, ...]]) -> TimedSaver:
         """This saver timing the inner saver's own derivation for ``extra_allowlist``."""
@@ -78,14 +66,13 @@ class TimedSaver(BaseCheckpointSaver):
         if writer.current_trace_id() is None:
             yield
             return
-        with writer.start_span(
-            name=_SPAN_PREFIX + operation, kind=SpanKind.CHAIN, metadata=self._metadata(thread_id)
-        ) as span:
-            try:
-                yield
-            except Exception as exc:
-                span.update(level=MonitoringLevel.ERROR, status_message=str(exc))
-                raise
+        with (
+            writer.start_span(
+                name=_SPAN_PREFIX + operation, kind=SpanKind.CHAIN, metadata=self._metadata(thread_id)
+            ) as span,
+            failure_recorded_on(span),
+        ):
+            yield
 
     # -- reads ---------------------------------------------------------------- #
     async def aget_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
@@ -93,14 +80,15 @@ class TimedSaver(BaseCheckpointSaver):
         with self._store_wait("get_tuple", config_thread_id(config)):
             return await self.inner.aget_tuple(config)
 
+    @override
     async def alist(
         self,
         config: RunnableConfig | None,
         *,
-        filter: dict[str, Any] | None = None,  # noqa: A002 -- the library's parameter name
+        filter: dict[str, Any] | None = None,
         before: RunnableConfig | None = None,
         limit: int | None = None,
-    ) -> AsyncIterator[CheckpointTuple]:
+    ) -> AsyncGenerator[CheckpointTuple]:
         """The inner saver's listing, its items unchanged; one span covers the whole iteration.
 
         The span is not made current: the caller's own code runs between the items.
@@ -118,12 +106,10 @@ class TimedSaver(BaseCheckpointSaver):
             name=_SPAN_PREFIX + "list", kind=SpanKind.CHAIN, metadata=self._metadata(config_thread_id(config))
         )
         try:
-            async with aclosing(inner) as items:
-                async for item in items:
-                    yield item
-        except Exception as exc:
-            span.update(level=MonitoringLevel.ERROR, status_message=str(exc))
-            raise
+            with failure_recorded_on(span):
+                async with aclosing(inner) as items:
+                    async for item in items:
+                        yield item
         finally:
             span.end()
 
@@ -179,11 +165,12 @@ class TimedSaver(BaseCheckpointSaver):
         """The inner saver's read."""
         return self.inner.get_tuple(config)
 
+    @override
     def list(
         self,
         config: RunnableConfig | None,
         *,
-        filter: dict[str, Any] | None = None,  # noqa: A002 -- the library's parameter name
+        filter: dict[str, Any] | None = None,
         before: RunnableConfig | None = None,
         limit: int | None = None,
     ) -> Iterator[CheckpointTuple]:

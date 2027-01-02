@@ -160,12 +160,8 @@ def test_an_item_has_no_field_for_what_the_server_injects():
     assert {name: field.annotation for name, field in item_model.model_fields.items()} == {"n": int, "label": str}
 
 
-def _unresolved_tool(n: int, factor: "_Nothing" = Depends(_two)) -> int:  # noqa: B008, F821  # pyright: ignore[reportUndefinedVariable]
-    return n
-
-
 def test_an_items_types_do_not_need_an_injected_hint_to_resolve():
-    item_model = _item_model(batch(_unresolved_tool, "unresolved_tool", "desc"))
+    item_model = _item_model(batch(_postponed_tool.count, "count", "desc"))
 
     assert {name: field.annotation for name, field in item_model.model_fields.items()} == {"n": int}
 
@@ -262,7 +258,7 @@ def test_failing_item_raises_loudly(bind_fake_app):
 def test_invalid_mode_raises(bind_fake_app):
     _bind_counting_app(bind_fake_app)
     with pytest.raises(RuntimeError, match="Unknown execution mode"):
-        asyncio.run(execute_batch("tool", [], execution_mode="invalid"))  # type: ignore[arg-type]
+        asyncio.run(execute_batch("tool", [], execution_mode="invalid"))  # pyright: ignore[reportArgumentType] - no mode of the two
 
 
 def _bind_parking_app(bind_fake_app, minted: list[SuspendedInteraction] | None = None) -> None:

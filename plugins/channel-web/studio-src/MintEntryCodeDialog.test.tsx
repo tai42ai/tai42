@@ -119,7 +119,9 @@ describe('MintEntryCodeDialog — mint + reveal', () => {
 
     const submit = screen.getByRole('button', { name: 'Mint code' });
     await user.click(submit);
-    await waitFor(() => expect(submit).toHaveTextContent('Minting…'));
+    await waitFor(() => {
+      expect(submit).toHaveTextContent('Minting…');
+    });
     expect(submit).toHaveFocus();
     expect(submit).not.toBeDisabled();
     expect(submit).toHaveAttribute('aria-disabled', 'true');

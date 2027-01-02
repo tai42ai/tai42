@@ -1,3 +1,5 @@
 import { test } from '@playwright/test';
 
-test('undeclared', () => {});
+import { passes } from './passes.js';
+
+test('undeclared', passes);

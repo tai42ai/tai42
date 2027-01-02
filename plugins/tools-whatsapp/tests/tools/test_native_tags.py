@@ -2,16 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
+import importlib
 
-# Importing the tool modules runs their registration through the null app bound in conftest, which
-# records the declared tags.
-from tai42_tools_whatsapp.tools import (  # noqa: F401
-    delete_whatsapp_template,
-    list_whatsapp_templates,
-    register_whatsapp_template,
-    subscribe_whatsapp_app,
-)
+import pytest
 
 _WHATSAPP_TOOLS = [
     "delete_whatsapp_template",
@@ -19,6 +12,11 @@ _WHATSAPP_TOOLS = [
     "register_whatsapp_template",
     "subscribe_whatsapp_app",
 ]
+
+# Importing the tool modules runs their registration through the null app bound in conftest, which
+# records the declared tags.
+for _name in _WHATSAPP_TOOLS:
+    importlib.import_module(f"tai42_tools_whatsapp.tools.{_name}")
 
 
 @pytest.mark.parametrize("name", _WHATSAPP_TOOLS)

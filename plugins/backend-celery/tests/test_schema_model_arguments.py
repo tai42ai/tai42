@@ -41,9 +41,12 @@ _INPUT = json_schema_to_pydantic_model(
 Target = _INPUT.model_fields["target"].annotation
 
 
-async def schema_tool(target: Target) -> str:  # type: ignore[valid-type]
+async def schema_tool(target: Any) -> str:
     """Name the target."""
     return target.label
+
+
+schema_tool.__annotations__["target"] = Target
 
 
 class _SentTask:

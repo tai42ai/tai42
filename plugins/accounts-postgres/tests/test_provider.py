@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 from types import SimpleNamespace
 
 import pytest
@@ -360,7 +361,7 @@ def test_login_methods_submit_path_follows_remapped_mount_base(monkeypatch):
 def test_password_route_declares_self_service():
     # The one self-service route under the admin-gated users surface declares the flag the
     # platform carves into the default editor/viewer reach — the platform names no route.
-    from tai42_accounts_postgres import routes_users  # noqa: F401 - import fires the registrations
+    importlib.import_module("tai42_accounts_postgres.routes_users")
 
     from .conftest import _FakeHttp
 
@@ -376,14 +377,16 @@ def no_database(monkeypatch):
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD")
 
 
-async def test_without_a_database_no_login_method_is_offered_and_the_listing_is_empty(no_database):
+@pytest.mark.usefixtures("no_database")
+async def test_without_a_database_no_login_method_is_offered_and_the_listing_is_empty():
     provider = _provider()
     assert provider.login_methods() == []
     listing = await provider.list_members()
     assert (listing.members, listing.invites) == ([], [])
 
 
-async def test_without_a_database_the_provider_claims_nobody_and_no_session(no_database):
+@pytest.mark.usefixtures("no_database")
+async def test_without_a_database_the_provider_claims_nobody_and_no_session():
     provider = _provider()
     token = new_session_token()
     assert await provider.member_of("usr-1") is None
@@ -393,7 +396,8 @@ async def test_without_a_database_the_provider_claims_nobody_and_no_session(no_d
     assert provider.readiness_targets() == ()
 
 
-async def test_without_a_database_attaching_a_login_is_refused(no_database):
+@pytest.mark.usefixtures("no_database")
+async def test_without_a_database_attaching_a_login_is_refused():
     with pytest.raises(LoginAttachError, match="accounts database is not configured"):
         await _provider().attach_login("usr-owner", credential=InviteCredential(email="owner@x.y"))
 

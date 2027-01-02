@@ -23,20 +23,20 @@ channel_modules:
 The `CHANNEL_WHATSAPP_` env group. `CHANNEL_WHATSAPP_REDIS_URL` (and the
 inherited connection-tuning fields) point the plugin-owned correlation store.
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `CHANNEL_WHATSAPP_APP_ID` | unset | The Meta app's id. The sign-up page opens Meta's dialog with it, and the sign-up's code is exchanged under it. Meta's word that a business removed the app is matched by it too, so set it even where numbers are only pasted. |
-| `CHANNEL_WHATSAPP_APP_SECRET` | unset | The Meta app's secret. Keys the `X-Hub-Signature-256` HMAC the inbound door checks over the raw body, and exchanges the sign-up's code. Secret. |
-| `CHANNEL_WHATSAPP_VERIFY_TOKEN` | unset | Shared secret Meta sends in its GET webhook verification handshake; each number's webhook subscription is made with it. Secret. |
-| `CHANNEL_WHATSAPP_SIGNUP_CONFIG_ID` | unset | The id of the Meta app's sign-up configuration the dialog is opened with. Needed only for the sign-up way. |
-| `CHANNEL_WHATSAPP_DEFAULT_CONNECTION` | unset | The connection that sends where no route names one: a `notify_user` that names a recipient, or a question asked outside any conversation. A connection id, as `tai connections list` prints it. Unset, such a send is refused. |
-| `CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY` | unset | The deployment's RSA-2048 private key (PEM) the Flow data endpoint decrypts with; required only for an **endpoint-driven** form (one that reacts, carries a shape the Flow cannot check itself, or draws a field per case). Secret. |
-| `CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE` | unset | Passphrase for an encrypted `CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY` PEM. Secret. |
-| `CHANNEL_WHATSAPP_API_BASE_URL` | `https://graph.facebook.com/v23.0` | Graph API origin with a pinned version. Overridable so a test stub can stand in; production leaves the default. |
-| `CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS` | empty | WhatsApp ids a template send may reach when the recipient is not a known contact of the sending number; comma-separated or a JSON list. Questions and replies are not fenced by it. |
-| `CHANNEL_WHATSAPP_HTTP_TIMEOUT_SECONDS` | `30` | Timeout for each call to the Graph API. |
-| `CHANNEL_WHATSAPP_DEDUPE_TTL` | `172800` | Seconds a handled `wamid` stays remembered (replay guard). |
-| `CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS` | `30` | Rolling "seen within N days" window for template-send recipient policy; `0` disables known-contact tracking (allowlist-only). A number may set its own ([below](#a-numbers-own-settings)). |
+| Variable                                        | Default                            | Effect                                                                                                                                                                                                                              |
+| ----------------------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHANNEL_WHATSAPP_APP_ID`                       | unset                              | The Meta app's id. The sign-up page opens Meta's dialog with it, and the sign-up's code is exchanged under it. Meta's word that a business removed the app is matched by it too, so set it even where numbers are only pasted.      |
+| `CHANNEL_WHATSAPP_APP_SECRET`                   | unset                              | The Meta app's secret. Keys the `X-Hub-Signature-256` HMAC the inbound door checks over the raw body, and exchanges the sign-up's code. Secret.                                                                                     |
+| `CHANNEL_WHATSAPP_VERIFY_TOKEN`                 | unset                              | Shared secret Meta sends in its GET webhook verification handshake; each number's webhook subscription is made with it. Secret.                                                                                                     |
+| `CHANNEL_WHATSAPP_SIGNUP_CONFIG_ID`             | unset                              | The id of the Meta app's sign-up configuration the dialog is opened with. Needed only for the sign-up way.                                                                                                                          |
+| `CHANNEL_WHATSAPP_DEFAULT_CONNECTION`           | unset                              | The connection that sends where no route names one: a `notify_user` that names a recipient, or a question asked outside any conversation. A connection id, as `tai connections list` prints it. Unset, such a send is refused.      |
+| `CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY`             | unset                              | The deployment's RSA-2048 private key (PEM) the Flow data endpoint decrypts with; required only for an **endpoint-driven** form (one that reacts, carries a shape the Flow cannot check itself, or draws a field per case). Secret. |
+| `CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE`  | unset                              | Passphrase for an encrypted `CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY` PEM. Secret.                                                                                                                                                        |
+| `CHANNEL_WHATSAPP_API_BASE_URL`                 | `https://graph.facebook.com/v23.0` | Graph API origin with a pinned version. Overridable so a test stub can stand in; production leaves the default.                                                                                                                     |
+| `CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS`           | empty                              | WhatsApp ids a template send may reach when the recipient is not a known contact of the sending number; comma-separated or a JSON list. Questions and replies are not fenced by it.                                                 |
+| `CHANNEL_WHATSAPP_HTTP_TIMEOUT_SECONDS`         | `30`                               | Timeout for each call to the Graph API.                                                                                                                                                                                             |
+| `CHANNEL_WHATSAPP_DEDUPE_TTL`                   | `172800`                           | Seconds a handled `wamid` stays remembered (replay guard).                                                                                                                                                                          |
+| `CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS` | `30`                               | Rolling "seen within N days" window for template-send recipient policy; `0` disables known-contact tracking (allowlist-only). A number may set its own ([below](#a-numbers-own-settings)).                                          |
 
 Two platform settings matter here too. `TAI_PUBLIC_BASE_URL` is the deployment's public HTTPS
 address: the webhook address a number is subscribed with and the forms' data endpoint are both
@@ -75,7 +75,7 @@ Connect a number on the Studio's Connectors screen or with `tai connections conn
 two ways:
 
 - **Sign up with Meta** (`signup`) — asks for the number's PIN, then opens a page of this
-  deployment with one button, *Continue with Meta*. Sign in there, pick the number and finish
+  deployment with one button, _Continue with Meta_. Sign in there, pick the number and finish
   Meta's dialog; the number is connected when the dialog finishes. A dialog closed before its end
   connects nothing: start again from the Connectors screen. A sign-up that does not hand back one
   number and exactly one messaging account is refused; connect that number by entering its values.
@@ -134,10 +134,10 @@ A number may set its own value over some of the deployment's settings, on its ca
 Studio's Connectors screen or with `tai connections settings`. One left unset uses the
 deployment's value.
 
-| Setting | Over | Effect |
-| --- | --- | --- |
-| `template_contact_window_days` | `CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS` | Days a person who wrote to this number may be sent a template without being on the allowed list. It counts from the person's next message; `0` records no known contact for this number. |
-| `media` | the `MEDIA_INGEST_*` caps and allowlists | The largest file of each kind this number receives, and the types it accepts: `max_image_bytes`, `max_audio_bytes`, `max_video_bytes`, `max_document_bytes`, `image_mime_allowlist`, `audio_mime_allowlist`, `video_mime_allowlist`, `document_mime_allowlist`, `document_none_sniff_mime_allowlist`. A number that sets the document list and leaves `document_none_sniff_mime_allowlist` unset has the deployment's types of the second that are on its own list. |
+| Setting                        | Over                                            | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `template_contact_window_days` | `CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS` | Days a person who wrote to this number may be sent a template without being on the allowed list. It counts from the person's next message; `0` records no known contact for this number.                                                                                                                                                                                                                                                                            |
+| `media`                        | the `MEDIA_INGEST_*` caps and allowlists        | The largest file of each kind this number receives, and the types it accepts: `max_image_bytes`, `max_audio_bytes`, `max_video_bytes`, `max_document_bytes`, `image_mime_allowlist`, `audio_mime_allowlist`, `video_mime_allowlist`, `document_mime_allowlist`, `document_none_sniff_mime_allowlist`. A number that sets the document list and leaves `document_none_sniff_mime_allowlist` unset has the deployment's types of the second that are on its own list. |
 
 ```bash
 tai connections settings <connection-id> \
@@ -157,10 +157,10 @@ recipient — says nothing about the credential and changes nothing on the conne
 Two account events do the same to every connection of the messaging account they name, and the
 connection then reads:
 
-- *WhatsApp reported PARTNER_APP_UNINSTALLED: the business removed the app from this account.* —
+- _WhatsApp reported PARTNER_APP_UNINSTALLED: the business removed the app from this account._ —
   only where the app removed is the one `CHANNEL_WHATSAPP_APP_ID` names; with that setting unset
   this event changes nothing.
-- *WhatsApp reported DISABLED_UPDATE: this WhatsApp Business account is disabled.*
+- _WhatsApp reported DISABLED_UPDATE: this WhatsApp Business account is disabled._
 
 The way back is **Reconnect** on the connection's row, or `tai connections reconnect <id>` with the
 way's fields.
@@ -245,8 +245,8 @@ whenever its controlling field is hidden, on the same page and on a later one, a
 follows the same conditions. The controlling field cannot be one whose control holds a list — a
 multiple-choice field or a chip grid, single or multiple pick — because WhatsApp cannot compare a
 list. Such a form is refused before anything is sent (a session's form question then goes out as a
-link to the question): *form property '…': visibleWhen names '…',
-whose value is a list; WhatsApp compares a text, a number or a yes/no alone*.
+link to the question): _form property '…': visibleWhen names '…',
+whose value is a list; WhatsApp compares a text, a number or a yes/no alone_.
 
 A `format: date-time` field is drawn as a calendar and, under it, a time field when the send
 names its `time_zone`: the person's date and clock time are read in that zone and come back as one
@@ -296,20 +296,20 @@ too, and its address shape is checked inside the form (below).
 **Shapes are caught inside the form.** A field's declared shape stops the person on
 the screen, with the field's sentence under it, before the submit leaves the form:
 
-| Shape (schema) | Checked by |
-|---|---|
-| `required` | The control itself on the current screen, on every control (a date is a calendar picker, which takes `required`); the data endpoint for a value carried from an earlier screen, where the field shows the sender's `wording.form.fields[<name>].required` |
-| `pattern` | The control itself on a text or numeric keyboard (drawn as Meta's `pattern`, with the field's second line — else its sentence — as the helper text Meta then requires; on an optional field the drawn pattern also admits the empty value); the data endpoint on the email or phone keyboard and on a text area |
-| `integer` | The control itself (a whole-number pattern on the numeric keypad, admitting the empty value on an optional field) |
-| `format: time`, and `format: date-time` sent without a `time_zone` | The control itself (the platform's regex as its pattern, admitting the empty value on an optional field) and the data endpoint (a real calendar value) |
-| `format: email` | The data endpoint (the platform's one address shape) |
-| `minLength` / `maxLength` | The control's character limits (a text area has no minimum: the data endpoint checks it) |
-| `minimum` / `maximum`, `exclusiveMinimum` / `exclusiveMaximum`, `multipleOf` | The data endpoint |
-| `minItems` / `maxItems` | The checkbox group's or chip grid's selection limits |
-| `minDate` / `maxDate` / `unavailableDates` | The calendar picker's bounds and excluded days on a `format: date` drawn as a calendar (a pair drawn as one range control: both ends' bounds together, and a send that leaves the pair no date to pick is refused, naming the pair); the data endpoint on a `format: date-time`, and on a `format: date` drawn as a choice (one with an `enum` or per-send options); a range end drawn as its own calendar starts at the later of its `minDate` and its start's date (below) |
-| a date range's order and `minDays` / `maxDays` | The range calendar picker when the pair draws as one control; else the data endpoint, and the end picker's lower bound follows the start after each exchange with it |
-| a range end's time order (`timeOf`: an end time before the start time on the same day) | The data endpoint |
-| any other keyword | The data endpoint |
+| Shape (schema)                                                                         | Checked by                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `required`                                                                             | The control itself on the current screen, on every control (a date is a calendar picker, which takes `required`); the data endpoint for a value carried from an earlier screen, where the field shows the sender's `wording.form.fields[<name>].required`                                                                                                                                                                                                                    |
+| `pattern`                                                                              | The control itself on a text or numeric keyboard (drawn as Meta's `pattern`, with the field's second line — else its sentence — as the helper text Meta then requires; on an optional field the drawn pattern also admits the empty value); the data endpoint on the email or phone keyboard and on a text area                                                                                                                                                              |
+| `integer`                                                                              | The control itself (a whole-number pattern on the numeric keypad, admitting the empty value on an optional field)                                                                                                                                                                                                                                                                                                                                                            |
+| `format: time`, and `format: date-time` sent without a `time_zone`                     | The control itself (the platform's regex as its pattern, admitting the empty value on an optional field) and the data endpoint (a real calendar value)                                                                                                                                                                                                                                                                                                                       |
+| `format: email`                                                                        | The data endpoint (the platform's one address shape)                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `minLength` / `maxLength`                                                              | The control's character limits (a text area has no minimum: the data endpoint checks it)                                                                                                                                                                                                                                                                                                                                                                                     |
+| `minimum` / `maximum`, `exclusiveMinimum` / `exclusiveMaximum`, `multipleOf`           | The data endpoint                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `minItems` / `maxItems`                                                                | The checkbox group's or chip grid's selection limits                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `minDate` / `maxDate` / `unavailableDates`                                             | The calendar picker's bounds and excluded days on a `format: date` drawn as a calendar (a pair drawn as one range control: both ends' bounds together, and a send that leaves the pair no date to pick is refused, naming the pair); the data endpoint on a `format: date-time`, and on a `format: date` drawn as a choice (one with an `enum` or per-send options); a range end drawn as its own calendar starts at the later of its `minDate` and its start's date (below) |
+| a date range's order and `minDays` / `maxDays`                                         | The range calendar picker when the pair draws as one control; else the data endpoint, and the end picker's lower bound follows the start after each exchange with it                                                                                                                                                                                                                                                                                                         |
+| a range end's time order (`timeOf`: an end time before the start time on the same day) | The data endpoint                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| any other keyword                                                                      | The data endpoint                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 A form carrying any shape only the data endpoint checks, or a field drawn per case, is
 published **endpoint-driven** (as a reacting form is): every footer calls this plugin's Flow data
@@ -321,9 +321,9 @@ The field's sentence is the sender's `wording.form.fields[<name>].required` for 
 value and `wording.form.fields[<name>].invalid` for any other broken shape (the sender's
 words, in the end user's language) when set, else the route's `control_*` text for the
 broken shape ([Texts a route sets](#texts-a-route-sets)). The error line is the route's
-`form_refused` text, its `{fields}` a *Label: sentence* list carrying each field's sentence or
-the route's `field_*` text naming the bound (*Invalid submission, please check your answers.
-Level: Enter a number of at least 1*); the fields a reaction refuses are listed the same way.
+`form_refused` text, its `{fields}` a _Label: sentence_ list carrying each field's sentence or
+the route's `field_*` text naming the bound (_Invalid submission, please check your answers.
+Level: Enter a number of at least 1_); the fields a reaction refuses are listed the same way.
 Each field sentence is
 refused at deliver past Meta's `error-message` cap — 30 characters on a text field or
 text area, 80 on a calendar or choice control — naming the field and the member. Meta
@@ -333,8 +333,8 @@ could-not-update line, the route's `form_update_failed` text (its `{reason}` tok
 the reaction door's reason, empty when there is none).
 
 A person may still have a form open in the chat after its question was answered, expired or
-withdrawn. Its next step shows them the route's `question_unavailable` text (*This question is
-no longer available.*), and WhatsApp disables the form's button.
+withdrawn. Its next step shows them the route's `question_unavailable` text (_This question is
+no longer available._), and WhatsApp disables the form's button.
 
 A `control: chips` choice draws a chip grid (single-pick for a string `enum`,
 multi-pick for an array of strings) for Meta's 2–20 choices, else it degrades to the
@@ -345,7 +345,7 @@ the count. A `control: dropdown` choice draws a dropdown for a string `enum` of 
 length; WhatsApp has no dropdown that takes several choices, so an array of strings
 stays a checkbox group. A `control: radio` string draws a radio group of up to 20
 choices, the most WhatsApp draws; a longer list is refused, naming the property and the
-count. A `control: radio` boolean draws two radio buttons, *Yes* and *No* or the sender's words, in
+count. A `control: radio` boolean draws two radio buttons, _Yes_ and _No_ or the sender's words, in
 place of the opt-in, and stays unanswered until one is picked. Choices declared with names (a `oneOf` of `const` and `title` in place of `enum`) show
 the name and submit the value. A property with one of these controls may declare no choices: its list then comes
 with each send (`data.options`), a send that brings none is refused, and a `chips` one
@@ -377,7 +377,7 @@ A page still past them draws its fields whether or not they were shown, those un
 conditions first. WhatsApp
 keeps the first picks there when the person goes back and picks others. It reads each
 time back right after its date too, and a yes/no field as the sender's
-`wording.form.fields[<name>].true_label` / `false_label`, else *Yes* / *No*. Those
+`wording.form.fields[<name>].true_label` / `false_label`, else _Yes_ / _No_. Those
 words are part of the published Flow, so a send with other words publishes its own Flow.
 
 A field may carry a **second line** of text (its schema `description`): it draws as
@@ -393,16 +393,16 @@ slot, so on a chip grid it is folded onto the chip's title after an em dash
 (`Gold — 2-3 days`), which Meta leaves uncapped.
 
 The platform-drawn texts of a send ride the sender's `wording` catalogue. The chat
-button that opens the Flow reads `wording.form.open` (else *Fill form*, ≤20
-characters), a page-less form's screen title reads `wording.form.title` (else *Form*)
-and its terminal button reads `wording.form.submit` (else *Submit*, ≤35 characters),
-each page's own primary button reads its `button_label` (else *Continue*/*Submit*,
+button that opens the Flow reads `wording.form.open` (else _Fill form_, ≤20
+characters), a page-less form's screen title reads `wording.form.title` (else _Form_)
+and its terminal button reads `wording.form.submit` (else _Submit_, ≤35 characters),
+each page's own primary button reads its `button_label` (else _Continue_/_Submit_,
 ≤35 characters), and the list-opening button of a `select` ask, a `text` ask's suggested
-replies or an options/sections notification reads `wording.choice.label` (else *Choose an
-option*, ≤20 characters) with its numbered-text fallback hint reading
-`wording.choice.reply_hint` (else *Reply with the text of one option.*). A non-form `confirm`/`external` ask is a text link whose line
+replies or an options/sections notification reads `wording.choice.label` (else _Choose an
+option_, ≤20 characters) with its numbered-text fallback hint reading
+`wording.choice.reply_hint` (else _Reply with the text of one option._). A non-form `confirm`/`external` ask is a text link whose line
 reads `wording.lines.answer_link` (its `{url}` token filled with the callback link,
-else *Answer here: {url}*); WhatsApp draws no `wording.answer` button. When the platform
+else _Answer here: {url}_); WhatsApp draws no `wording.answer` button. When the platform
 refuses a form answer, the re-sent Flow's body reads the route's
 `answer_rejected` text, its `{reason}` token filled with the platform's reason led by the field
 label, or with the route's `no_reason_retry` text when there is none.
@@ -448,9 +448,9 @@ a redelivery of the same message sends no second notice.
 
 If the platform refuses a submitted answer (a value fails the answer schema
 — a case no in-form check could see), the **same form is re-sent** — same steps,
-same prefill, with the platform's reason shown above it as *Label: sentence* (*Sorry, that didn't
+same prefill, with the platform's reason shown above it as _Label: sentence_ (_Sorry, that didn't
 match what the question expects. Email address: Enter a valid email address Please try
-again.*) — so the
+again._) — so the
 participant can correct and resubmit. This repeats
 up to a fixed retry cap; past the cap the participant reads the route's
 `answer_rejected_final` text once (its `{reason}` filled with the same line, or with the route's
@@ -468,7 +468,7 @@ chat; a late reply to it arrives as a new inbound turn.
 Every line this channel draws for a refusal or a failure is a reply of the conversation: the
 route's `reply_texts` in the person's language, else the built-in text. Beside the platform's
 codes this channel declares its own, the `control_*` codes: the short words a form's field
-shows under itself, one for each broken shape (*Use YYYY-MM-DD*, *Too short*). The codes a
+shows under itself, one for each broken shape (_Use YYYY-MM-DD_, _Too short_). The codes a
 WhatsApp route may set, each with when it shows and its built-in text, are listed by
 `GET /api/conversation-reply-codes?door=<the route's door>`.
 

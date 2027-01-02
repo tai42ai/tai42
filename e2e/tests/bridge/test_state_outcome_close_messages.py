@@ -38,7 +38,7 @@ from tai42_e2e.manifests import (
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.state_records import declare_state
-from tai42_e2e.waiting import wait_absent_async, wait_for_async
+from tai42_e2e_waiting import wait_absent_async, wait_for_async
 
 from ._bridge_support import TWILIO_STATUS_PATH, BridgeHarness, answer_record
 

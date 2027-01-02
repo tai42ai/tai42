@@ -5,6 +5,7 @@ single-flight lock's life, and the env-configurable cap."""
 from __future__ import annotations
 
 import asyncio
+from array import array
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
@@ -244,10 +245,7 @@ def test_equal_arguments_have_equal_keys(one: Any, other: Any) -> None:
 
 
 def test_an_argument_no_key_can_describe_equals_no_other() -> None:
-    class _Unhashable:
-        __hash__ = None  # type: ignore[assignment]
-
-    value = _Unhashable()
+    value = array("i", [1])
     assert _key(value) != _key(value)
 
 

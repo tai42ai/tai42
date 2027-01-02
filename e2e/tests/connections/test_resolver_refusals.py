@@ -31,9 +31,9 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import signed_in_member, two_service_identities
 from tai42_e2e.manifests import CHANNEL_CONNECTOR, PAIR_CONNECTOR, TWO_WAY_CONNECTOR
 from tai42_e2e.oauth_idp import OAuthIdp
+from tai42_e2e.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import call_as, refusal_text
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
 from ._custom_support import resolver_refusal
 

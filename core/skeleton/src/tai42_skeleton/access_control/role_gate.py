@@ -59,7 +59,6 @@ class DenialCause(Enum):
 
     HARD_FENCE = "hard-fence"
     LEVEL_MISS = "level-miss"
-    SCOPE_MISS = "scope-miss"
 
 
 def level_satisfies(level: str, action: str) -> bool:

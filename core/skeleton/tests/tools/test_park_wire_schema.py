@@ -194,14 +194,14 @@ def _bind_shapes() -> None:
     async def wrap_parker(park: bool = False) -> str:
         """A string tool that can park."""
         if park:
-            return SuspendedInteraction(interaction_id="wrap-1")  # type: ignore[return-value]
+            return SuspendedInteraction(interaction_id="wrap-1")  # pyright: ignore[reportReturnType] - a tool that parks answers its sentinel, whatever text it declares
         return "hello"
 
     @app.tools.tool(force=True, meta={TOOL_META_PAUSES: True})
     async def nested_parker(park: bool = False) -> _Nested:
         """A model-returning tool that can park."""
         if park:
-            return SuspendedInteraction(interaction_id="nested-1")  # type: ignore[return-value]
+            return SuspendedInteraction(interaction_id="nested-1")  # pyright: ignore[reportReturnType] - the sentinel stands where the declared model would
         return _Nested(inner=_Inner(n=3), label="x")
 
     @app.tools.tool(force=True, meta={TOOL_META_PAUSES: True})

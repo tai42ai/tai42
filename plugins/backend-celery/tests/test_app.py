@@ -16,6 +16,7 @@ from tai42_contract.interactions import ResumeBuffered, ResumeHandedOff, RunEnd,
 from tai42_contract.template import TemplatedText
 from tai42_kit.backend import CallbackSchema
 from tai42_kit.clients.impl.redis import _LoggedSyncRetry
+from tai42_kit.settings import reset_all_settings
 
 import tai42_backend_celery.core.app as app_module
 from tai42_backend_celery.core.settings import celery_settings
@@ -73,9 +74,9 @@ def redbeat_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for key in list(os.environ):
         if key.startswith(("CELERY_", "TAI_DEFAULT_")):
             monkeypatch.delenv(key, raising=False)
-    celery_settings.cache_clear()
+    reset_all_settings()
     yield
-    celery_settings.cache_clear()
+    reset_all_settings()
 
 
 @pytest.mark.usefixtures("redbeat_env")

@@ -27,8 +27,8 @@ silent — an unregistered caller-named tool is steady-state/ordinary, and loggi
 repeat every request. Both 500 branches always ``logger.exception``.
 
 ``UnavailableError`` (503) on every tool-dispatching door (list/create/delete): the
-tool-dispatch seam — and for create, ``authorize_submitted_tool`` — refuses mid-rebuild
-with the retriable ``OperationSurfaceUnsettledError``. ``server_datetime`` dispatches no
+tool-dispatch seam — and for create, ``authorize_submitted_tool`` — refuses an empty
+operation surface with the retriable ``OperationSurfaceUnsettledError``. ``server_datetime`` dispatches no
 tool, so it has no such 503.
 
 These doors are authed but NOT admin-fenced: an UNTYPED failure's exception text never
@@ -373,7 +373,7 @@ async def create_schedule(
     target_kind: ConversationTargetKind,
     target_name: str,
     tool_kwargs: dict[str, Any],
-    input: SessionInput | None = None,  # noqa: A002 - the request member's name
+    input: SessionInput | None = None,  # noqa: A002 - the field's name in a schedule's request
     cadence: ScheduleCadence | None = None,
     schedule_name: str | None = None,
     runs_as: str | None = None,
@@ -407,7 +407,8 @@ async def create_schedule(
     if not await _scheduling_backend_present():
         raise NotSupportedError(_NO_BACKEND_MESSAGE)
     if target_kind != "tool":
-        assert input is not None  # noqa: S101 (ScheduleCreate requires an input on a session or agent target)
+        if input is None:
+            raise AssertionError("ScheduleCreate refuses a session or agent target with no input")
         return await create_input_schedule(
             target_kind,
             target_name,

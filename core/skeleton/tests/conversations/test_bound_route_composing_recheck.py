@@ -17,16 +17,15 @@ from tai42_contract.presets import PresetBody
 from tai42_contract.tools import ComposedToolRef
 from tai42_contract.versioning.errors import DocumentNotFoundError
 
-from tai42_skeleton.app.conversations_facet import ConversationsFacet
-from tai42_skeleton.app.ownership_facet import OwnershipFacet
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.conversations import target_validators as tv_module
-from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.presets import bound_route_gate
 from tai42_skeleton.presets.store import PresetStoreView
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_reach import CALLER, bound_caller
+from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.owned_records import FixtureRecord, registered_records
 from .conftest import _OpsFakeTools
 
@@ -41,11 +40,12 @@ def _composer_tool(name: str) -> Tool:
     return Tool.from_tool(Tool.from_function(lambda x: x, name="composer"), name=name)
 
 
-class _FakeVersionedStore:
+class _FakeVersionedStore(MemoryVersionedStore):
     def __init__(self, bodies: dict[str, dict]) -> None:
+        super().__init__()
         self._bodies = bodies
 
-    async def get_active_body(self, kind: str, name: str) -> dict:
+    async def get_active_body(self, kind, name, *, tx=None, for_update=False) -> dict[str, Any]:
         if name not in self._bodies:
             raise DocumentNotFoundError(kind, name)
         return self._bodies[name]
@@ -54,7 +54,7 @@ class _FakeVersionedStore:
 class _FakePresets:
     def __init__(self, bodies: dict[str, PresetBody]) -> None:
         self._bodies = bodies
-        self.store = PresetStoreView(_FakeVersionedStore({n: b.model_dump() for n, b in bodies.items()}))  # pyright: ignore[reportArgumentType]
+        self.store = PresetStoreView(_FakeVersionedStore({n: b.model_dump() for n, b in bodies.items()}))
 
     async def list_active_bodies(self) -> dict[str, PresetBody]:
         return dict(self._bodies)
@@ -95,9 +95,10 @@ class _FakeApp:
         self.presets = _FakePresets(bodies)
         self.preset_manager = _FakePresetManager(bodies)
         self.tools = _FakeTools(tools)
-        self._target_validator_registry = TargetBindValidatorRegistry()
-        self.conversations = ConversationsFacet(self)  # pyright: ignore[reportArgumentType]
-        self.ownership = OwnershipFacet(self)  # pyright: ignore[reportArgumentType]
+        core = TaiMCP(name="bound-route-recheck")
+        self._target_validator_registry = core._target_validator_registry
+        self.conversations = core.conversations
+        self.ownership = core.ownership
 
     def target_validator(self, target_kind, target_name):
         return self._target_validator_registry.get(target_kind, target_name)

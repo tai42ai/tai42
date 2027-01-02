@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import copy
 from collections.abc import Iterator
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -29,7 +28,7 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import migration as migration_mod
 
 from .._fakes.states_gate import set_states_service_gate
-from .fake_service_store import FakeStatesStore, _FakeApp, _subject, _template_doc
+from .fake_service_store import FakeStatesStore, _FakeApp, _subject, _template_doc, states_facet_over
 from .guarded_writes import guarded
 
 pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment")
@@ -49,12 +48,12 @@ def store() -> FakeStatesStore:
 @pytest.fixture
 def service(monkeypatch: pytest.MonkeyPatch, store: FakeStatesStore) -> StatesService:
     set_states_service_gate(monkeypatch, configured=True)
-    return StatesService(store=store)  # type: ignore[arg-type]
+    return StatesService(store=store)
 
 
 @pytest.fixture
 def states(service: StatesService) -> StatesFacet:
-    return StatesFacet(SimpleNamespace(_states_service=service))  # type: ignore[arg-type]
+    return states_facet_over(service)
 
 
 def _decl(properties: dict[str, Any], kinds: tuple[str, ...] = ("thread", "case")) -> StateDeclaration:

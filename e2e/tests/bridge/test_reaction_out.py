@@ -30,8 +30,8 @@ from tai42_e2e.seeding import SeededKey
 from tai42_e2e.session_setup import person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_refusal, cli_text, run_tai
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL, RECORDING_PLAIN_CHANNEL, REFUSED_EMOJI
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("kind:channels:recording", "probe-tools", "store:redis", "setting:conversations:redis")
 

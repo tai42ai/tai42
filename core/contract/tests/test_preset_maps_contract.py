@@ -18,6 +18,8 @@ from tai42_contract.presets import (
 )
 from tai42_contract.template import TemplatedText
 
+from ._refusals import assert_frozen
+
 
 def test_the_body_maps_round_trip_as_text_or_templated_text():
     body = PresetBody(
@@ -52,8 +54,7 @@ def test_the_seed_carries_both_maps():
 
 def test_an_output_stage_is_frozen_and_refuses_an_unknown_key():
     stage = PresetOutputStage(preset="p", output_map=".a", output_schema={"type": "object"})
-    with pytest.raises(ValidationError):
-        stage.preset = "q"  # pyright: ignore[reportAttributeAccessIssue]
+    assert_frozen(stage)
     with pytest.raises(ValidationError):
         PresetOutputStage.model_validate({"preset": "p", "extra": 1})
     assert PresetOutputStage(preset="p") == PresetOutputStage(preset="p", output_map=None, output_schema=None)

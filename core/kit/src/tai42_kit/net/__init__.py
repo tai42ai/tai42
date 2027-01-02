@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from tai42_kit.net.error_fields import error_fields_text
+from tai42_kit.net.request_origin import forwarded_origin
 from tai42_kit.net.url_guard import (
     HostLookupError,
     UrlGuardError,
@@ -67,8 +69,10 @@ __all__ = [
     "UrlGuardError",
     "UrlGuardSettings",
     "enforce_size",
+    "error_fields_text",
     "fetch_media",
     "fetch_url",
+    "forwarded_origin",
     "guard_enabled",
     "guarded_request",
     "media_url_host",

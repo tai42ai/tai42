@@ -34,7 +34,7 @@ from tai42_skeleton.sessions.actor.failure import (
     nothing_more,
 )
 from tai42_skeleton.sessions.actor.held import HeldSession, read_held_record
-from tai42_skeleton.sessions.actor.opening import open_reach
+from tai42_skeleton.sessions.actor.opening import open_reach, write_opened
 from tai42_skeleton.sessions.actor.running_holders import serve
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
 from tai42_skeleton.sessions.ended import fork_refusal, state_read
@@ -42,7 +42,6 @@ from tai42_skeleton.sessions.network_tier import network_refusal
 from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.queue import Command, take_forked_hold
 from tai42_skeleton.sessions.settings import sessions_settings
-from tai42_skeleton.sessions.tool_reach import keep_tool_reach
 from tai42_skeleton.sessions.turn_points import turn_point_refusal
 
 if TYPE_CHECKING:
@@ -124,7 +123,7 @@ async def _refuse_network(held: HeldSession) -> None:
         raise StepFailedError("fork_refused", refusal)
 
 
-async def _open_forked(source: Holder, forked: Holder, turn: int | None) -> None:
+async def _open_forked(source: Holder, forked: Holder) -> None:
     """The fork's open steps, each run where the new record's facts say it has not happened."""
     held = forked.held
     await _source_up(source)
@@ -164,7 +163,7 @@ async def _run_fork(source: Holder, forked: Holder, command: Command, turn: int 
         await fail_session(held, "fork_refused", refusal, done)
         return
     try:
-        await _open_forked(source, forked, turn)
+        await _open_forked(source, forked)
     except StepFailedError as failure:
         await fail_session(held, failure.code, failure.message, done)
         return
@@ -182,10 +181,7 @@ async def _run_fork(source: Holder, forked: Holder, command: Command, turn: int 
     if held.record.keep_running and not await start_engine(held, forked.runtime, done):
         return
     async with held.fenced() as write:
-        await write.set(held.session_id, state="idle")
-        opened = await held.reread(write)
-        await write.append(held.session_id, 0, "session.opened", opened.model_dump(mode="json"))
-        await keep_tool_reach(write, held.session_id, reach)
+        await write_opened(held, write, reach)
         await write.append(source.held.session_id, 0, "session.forked", {"session": held.session_id, "turn": turn})
         await done(write)
     await held.reread()

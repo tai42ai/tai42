@@ -30,20 +30,12 @@ folded in the moment its settings module is imported.
 
 from __future__ import annotations
 
+from importlib import import_module
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from tai42_kit.settings import registered_settings, reset_all_settings
 
-# Import each core settings module so its classes self-register in the kit registry
-# (half (a) of the X band is registry-driven and reflects only IMPORTED classes).
-import tai42_skeleton.app.bus_settings
-import tai42_skeleton.backend.settings
-import tai42_skeleton.config.config_mode
-import tai42_skeleton.connectors.settings
-import tai42_skeleton.marketplace.environments.settings
-import tai42_skeleton.routers.metrics_settings
-import tai42_skeleton.settings.settings  # noqa: F401
 from tai42_skeleton.config.boundary import (
     X_BAND_EXTRA,
     EnvKeyClasses,
@@ -68,6 +60,16 @@ from .fake_pipeline import (
 
 if TYPE_CHECKING:
     pass
+
+# Import each core settings module so its classes self-register in the kit registry
+# (half (a) of the X band is registry-driven and reflects only IMPORTED classes).
+import_module("tai42_skeleton.settings.settings")
+import_module("tai42_skeleton.routers.metrics_settings")
+import_module("tai42_skeleton.marketplace.environments.settings")
+import_module("tai42_skeleton.connectors.settings")
+import_module("tai42_skeleton.config.config_mode")
+import_module("tai42_skeleton.backend.settings")
+import_module("tai42_skeleton.app.bus_settings")
 
 
 def _service(store: FakeConfigStore) -> tuple[ConfigService, FakeReloadAdmin, RecordingBus]:

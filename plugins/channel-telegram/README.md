@@ -73,18 +73,18 @@ Settings are read from the `CHANNEL_TELEGRAM_` environment group (see
 `TelegramSettings`). They describe the deployment, never a bot: a bot's token is
 its connection's. No credential is a tool parameter or visible to the LLM:
 
-| Env var | Default | Purpose |
-| --- | --- | --- |
-| `CHANNEL_TELEGRAM_WEBHOOK_SECRET` | required | The deployment's `setWebhook` secret_token, the same for every bot; verified on every inbound update. The plugin refuses to boot without it |
-| `CHANNEL_TELEGRAM_MANAGER_BOT_TOKEN` | — | Token of the deployment's manager bot; set, the connector offers **Create a bot here** |
-| `CHANNEL_TELEGRAM_DEFAULT_CONNECTION` | — | Connection id of the bot that sends what goes out on no conversation route; unset, such a send is refused |
-| `CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS` | `[]` | Whitelist of chats a caller may name in a send on no conversation route (numeric id — negative for groups — or `@username`), as a comma-separated string or a JSON list. A route's own sends and the answers to a question are not checked against it. A form cannot be drawn in a group or a channel — Telegram allows the `web_app` button in private chats only |
-| `CHANNEL_TELEGRAM_DEFAULT_RECIPIENT` | — | The chat questions go to when the caller names no recipient (trusted; not checked against the allowlist); unset, such a send is refused |
-| `CHANNEL_TELEGRAM_REDIS_URL` | required (or `TAI_DEFAULT_REDIS_URL`) | Redis of the plugin's store: handled updates, pending questions, tappable options, sign-up tickets |
-| `CHANNEL_TELEGRAM_API_BASE_URL` | `https://api.telegram.org` | Bot API origin (stub servers/e2e only) |
-| `CHANNEL_TELEGRAM_HTTP_TIMEOUT_SECONDS` | `30` | Budget per outbound HTTP call |
-| `CHANNEL_TELEGRAM_OPTION_TAP_TTL_SECONDS` | `86400` | How long a notification's tappable options stay resolvable; a bot's connection may set its own |
-| `CHANNEL_TELEGRAM_DEDUPE_TTL` | `172800` | Handled-update and refused-media notice replay-guard window, seconds |
+| Env var                                   | Default                               | Purpose                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CHANNEL_TELEGRAM_WEBHOOK_SECRET`         | required                              | The deployment's `setWebhook` secret_token, the same for every bot; verified on every inbound update. The plugin refuses to boot without it                                                                                                                                                                                                                        |
+| `CHANNEL_TELEGRAM_MANAGER_BOT_TOKEN`      | —                                     | Token of the deployment's manager bot; set, the connector offers **Create a bot here**                                                                                                                                                                                                                                                                             |
+| `CHANNEL_TELEGRAM_DEFAULT_CONNECTION`     | —                                     | Connection id of the bot that sends what goes out on no conversation route; unset, such a send is refused                                                                                                                                                                                                                                                          |
+| `CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS`     | `[]`                                  | Whitelist of chats a caller may name in a send on no conversation route (numeric id — negative for groups — or `@username`), as a comma-separated string or a JSON list. A route's own sends and the answers to a question are not checked against it. A form cannot be drawn in a group or a channel — Telegram allows the `web_app` button in private chats only |
+| `CHANNEL_TELEGRAM_DEFAULT_RECIPIENT`      | —                                     | The chat questions go to when the caller names no recipient (trusted; not checked against the allowlist); unset, such a send is refused                                                                                                                                                                                                                            |
+| `CHANNEL_TELEGRAM_REDIS_URL`              | required (or `TAI_DEFAULT_REDIS_URL`) | Redis of the plugin's store: handled updates, pending questions, tappable options, sign-up tickets                                                                                                                                                                                                                                                                 |
+| `CHANNEL_TELEGRAM_API_BASE_URL`           | `https://api.telegram.org`            | Bot API origin (stub servers/e2e only)                                                                                                                                                                                                                                                                                                                             |
+| `CHANNEL_TELEGRAM_HTTP_TIMEOUT_SECONDS`   | `30`                                  | Budget per outbound HTTP call                                                                                                                                                                                                                                                                                                                                      |
+| `CHANNEL_TELEGRAM_OPTION_TAP_TTL_SECONDS` | `86400`                               | How long a notification's tappable options stay resolvable; a bot's connection may set its own                                                                                                                                                                                                                                                                     |
+| `CHANNEL_TELEGRAM_DEDUPE_TTL`             | `172800`                              | Handled-update and refused-media notice replay-guard window, seconds                                                                                                                                                                                                                                                                                               |
 
 `TAI_PUBLIC_BASE_URL` (the deployment's own setting) is required for a bot to
 connect: its setup builds the webhook address from it. A Redis connection is
@@ -94,13 +94,13 @@ handling it: with neither `CHANNEL_TELEGRAM_REDIS_URL` nor
 
 Optional Redis connection tuning (see `TelegramCorrelationSettings`):
 
-| Env var | Default | Purpose |
-| --- | --- | --- |
-| `CHANNEL_TELEGRAM_REDIS_MAX_CONNECTIONS` | — | Pool size cap |
-| `CHANNEL_TELEGRAM_SOCKET_TIMEOUT` | — | Per-command socket timeout (seconds) |
-| `CHANNEL_TELEGRAM_SOCKET_CONNECT_TIMEOUT` | — | Connect-phase timeout (seconds) |
-| `CHANNEL_TELEGRAM_RETRY_ON_TIMEOUT` | `false` | Retry commands on timeout |
-| `CHANNEL_TELEGRAM_RETRY_ATTEMPTS` | `0` | Exponential-backoff retries on connection errors. A refused password is raised at once, never retried |
+| Env var                                   | Default | Purpose                                                                                               |
+| ----------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------- |
+| `CHANNEL_TELEGRAM_REDIS_MAX_CONNECTIONS`  | —       | Pool size cap                                                                                         |
+| `CHANNEL_TELEGRAM_SOCKET_TIMEOUT`         | —       | Per-command socket timeout (seconds)                                                                  |
+| `CHANNEL_TELEGRAM_SOCKET_CONNECT_TIMEOUT` | —       | Connect-phase timeout (seconds)                                                                       |
+| `CHANNEL_TELEGRAM_RETRY_ON_TIMEOUT`       | `false` | Retry commands on timeout                                                                             |
+| `CHANNEL_TELEGRAM_RETRY_ATTEMPTS`         | `0`     | Exponential-backoff retries on connection errors. A refused password is raised at once, never retried |
 
 ## How an answer travels
 
@@ -122,7 +122,7 @@ Optional Redis connection tuning (see `TelegramCorrelationSettings`):
    question, say — the error is never marked `retryable`.
    - **`text` / `select` (typed reply):** a `text` ask with no suggested
      replies carries `reply_markup: {force_reply: true}`; the sent `message_id →
-     callback_url` mapping is stored in a plugin-owned Redis key
+callback_url` mapping is stored in a plugin-owned Redis key
      (`channel:telegram:corr:{bot_id}:{chat_id}:{message_id}`, TTL = the
      question's remaining budget — scoped by bot and chat because a Telegram
      `message_id` is unique only inside one bot's chat). The reply input's placeholder reads the caller's
@@ -195,31 +195,31 @@ code, and the conversation route's `reply_texts` sets its text per code and lang
 Telegram redelivers an update until it gets a 2xx, so the inbound status code
 is the retry contract:
 
-| Condition | Response |
-| --- | --- |
-| Configured secret unset/empty | 500 (fail closed, logged) |
-| Header missing or mismatched | 401 (one constant deny body) |
-| Body over the cap / not a JSON object | 413 / 400 |
-| No served connection for the bot in the path | 200 "ignored", nothing written (reason logged) |
-| No integer `update_id`, or a message or reaction with no integer `message_id` | 400 |
-| Update id already handled for this bot | 200 "ignored", nothing handled again |
-| Update id still being handled by an earlier delivery | 503, so Telegram repeats it once that delivery has finished |
-| Update out of scope (no message and no reaction, or no conversation route for it) | 200 "ignored" (reason logged) |
-| Reaction: emoji put on or taken off a message | 200 "accepted", one `reaction` event per emoji; one over the hourly limit is lost (a warning in the log), the other emoji of the update still go in |
-| Reaction in a chat with no conversation route or no thread | 200 "ignored" (a warning in the log) |
-| Any other failure while a reaction is handed over | exception → 500; Telegram's redelivery hands every emoji of the update over again, and one already taken in starts no second turn |
-| Message whose text is blank | 200 "ignored", one "could not be read" notice and an `unreadable` event (kind `text`); a pending question stays open |
-| Content the channel has no reader for (a poll, a venue, any content member it does not read) | 200 "ignored", one "not supported" notice and an `unsupported_type` event |
-| Service message the channel lists (a chat event of the Bot API `Message` object, such as a member joining) | 200 "ignored", no reply |
-| Service event the channel does not list | 200 "ignored", one "not supported" notice and an `unsupported_type` event (kind `other`) |
-| Message that answers no pending question (not a reply, or a reply with no pending correlation) | bridged as a new turn |
-| Tap on a keyboard button whose token no live option holds | bridged as a new turn carrying the tapped button's text, as a reply to the keyboard's message, with no entry parameters |
-| Such a tap whose button text cannot be read off the update | 200 "ignored", one "no longer available" notice and a `choice_unavailable` event (kind `callback_query`) |
-| Answer recorded | 200 "forwarded", mapping cleared |
-| Question takes no answer any more (answered elsewhere, withdrawn, expired, closed) | 200 "accepted", mapping cleared, the reply bridged as a new turn |
-| Answer refused, the question still open | 200 "rejected", mapping KEPT — the human can reply again; under the `bridge` policy 200 "accepted", mapping KEPT, the reply bridged |
-| Answer refused and the question closed by it | 200 "accepted", mapping cleared, the human told, the reply bridged |
-| The question's submit check failed, or a store fault | exception → 500, Telegram's redelivery is the recovery |
+| Condition                                                                                                  | Response                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Configured secret unset/empty                                                                              | 500 (fail closed, logged)                                                                                                                           |
+| Header missing or mismatched                                                                               | 401 (one constant deny body)                                                                                                                        |
+| Body over the cap / not a JSON object                                                                      | 413 / 400                                                                                                                                           |
+| No served connection for the bot in the path                                                               | 200 "ignored", nothing written (reason logged)                                                                                                      |
+| No integer `update_id`, or a message or reaction with no integer `message_id`                              | 400                                                                                                                                                 |
+| Update id already handled for this bot                                                                     | 200 "ignored", nothing handled again                                                                                                                |
+| Update id still being handled by an earlier delivery                                                       | 503, so Telegram repeats it once that delivery has finished                                                                                         |
+| Update out of scope (no message and no reaction, or no conversation route for it)                          | 200 "ignored" (reason logged)                                                                                                                       |
+| Reaction: emoji put on or taken off a message                                                              | 200 "accepted", one `reaction` event per emoji; one over the hourly limit is lost (a warning in the log), the other emoji of the update still go in |
+| Reaction in a chat with no conversation route or no thread                                                 | 200 "ignored" (a warning in the log)                                                                                                                |
+| Any other failure while a reaction is handed over                                                          | exception → 500; Telegram's redelivery hands every emoji of the update over again, and one already taken in starts no second turn                   |
+| Message whose text is blank                                                                                | 200 "ignored", one "could not be read" notice and an `unreadable` event (kind `text`); a pending question stays open                                |
+| Content the channel has no reader for (a poll, a venue, any content member it does not read)               | 200 "ignored", one "not supported" notice and an `unsupported_type` event                                                                           |
+| Service message the channel lists (a chat event of the Bot API `Message` object, such as a member joining) | 200 "ignored", no reply                                                                                                                             |
+| Service event the channel does not list                                                                    | 200 "ignored", one "not supported" notice and an `unsupported_type` event (kind `other`)                                                            |
+| Message that answers no pending question (not a reply, or a reply with no pending correlation)             | bridged as a new turn                                                                                                                               |
+| Tap on a keyboard button whose token no live option holds                                                  | bridged as a new turn carrying the tapped button's text, as a reply to the keyboard's message, with no entry parameters                             |
+| Such a tap whose button text cannot be read off the update                                                 | 200 "ignored", one "no longer available" notice and a `choice_unavailable` event (kind `callback_query`)                                            |
+| Answer recorded                                                                                            | 200 "forwarded", mapping cleared                                                                                                                    |
+| Question takes no answer any more (answered elsewhere, withdrawn, expired, closed)                         | 200 "accepted", mapping cleared, the reply bridged as a new turn                                                                                    |
+| Answer refused, the question still open                                                                    | 200 "rejected", mapping KEPT — the human can reply again; under the `bridge` policy 200 "accepted", mapping KEPT, the reply bridged                 |
+| Answer refused and the question closed by it                                                               | 200 "accepted", mapping cleared, the human told, the reply bridged                                                                                  |
+| The question's submit check failed, or a store fault                                                       | exception → 500, Telegram's redelivery is the recovery                                                                                              |
 
 ## Notification vocabulary → Bot API
 
@@ -229,18 +229,18 @@ advertises the matching capability flags (`supports_media_notifications`,
 `supports_location_notifications`, `supports_interactive_notifications`,
 `supports_form_delivery`, `supports_message_reactions`) and honestly declines the rest.
 
-| Shape | Bot API mapping |
-| --- | --- |
-| `message` (+ `link` media) | `sendMessage` (each `link` item appended as a labelled text line) |
+| Shape                                              | Bot API mapping                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `message` (+ `link` media)                         | `sendMessage` (each `link` item appended as a labelled text line)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `media` — `image` / `document` / `video` / `audio` | one `sendPhoto` / `sendDocument` / `sendVideo` / `sendAudio` per item, the item's `caption` carried along. Every file is **uploaded** (`multipart/form-data`), so a document of any type arrives, under the item's `filename`; without one, a file from the web takes the last part of its url, and a file the platform holds is named by its kind and type (`document.pdf`). The bytes come from the platform's store for a file it holds, else from the item's `https` url, up to the platform's cap for the kind (`MEDIA_INGEST_MAX_*_BYTES`); a file that cannot be read, or is over the cap, fails the send. A `data:` image is refused before anything is sent |
-| `options` — `ReplyOption` | one inline-keyboard **callback button** per option; a tap submits the option's text |
-| `options` — `LinkOption` | a native inline **url button**; a tap opens the url, no message is submitted |
-| `sections` | Telegram has **no native sectioned list**: the rows across every section render as callback buttons grouped in section order, and each **section title renders as a text header line** above the keyboard (a clean, documented degradation) |
-| `header` (media) | the standard composition — the media is sent **with the body as its caption** and the keyboard attached (`sendPhoto`/`sendDocument`/`sendVideo`/`sendAudio` carrying `reply_markup`) when the body fits Telegram's 1024-UTF-16-unit caption cap (emoji count double); a longer body degrades to a separate media message followed by the text-plus-keyboard message |
-| `footer` | a trailing **muted italic line** under the body (`parse_mode=HTML` is set only when a footer is present, so a plain interactive send is byte-for-byte unchanged) |
-| `location` | `sendVenue` when the location carries **both** a name and an address (Telegram's venue send requires both); with only one of them, a `sendLocation` pin followed by one `sendMessage` whose text is that label; with neither, the bare `sendLocation` pin |
-| `template` | **not supported** — Telegram has no vendor-template concept, so `supports_template_notifications` is absent and `notify_user` refuses a template send up front |
-| `schema` (ask-less form notification) | **not supported** — an ask-less form has no callback sink for an in-chat webview to POST to, so `supports_form_notifications` is absent and `notify_user` refuses it up front |
+| `options` — `ReplyOption`                          | one inline-keyboard **callback button** per option; a tap submits the option's text                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `options` — `LinkOption`                           | a native inline **url button**; a tap opens the url, no message is submitted                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `sections`                                         | Telegram has **no native sectioned list**: the rows across every section render as callback buttons grouped in section order, and each **section title renders as a text header line** above the keyboard (a clean, documented degradation)                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `header` (media)                                   | the standard composition — the media is sent **with the body as its caption** and the keyboard attached (`sendPhoto`/`sendDocument`/`sendVideo`/`sendAudio` carrying `reply_markup`) when the body fits Telegram's 1024-UTF-16-unit caption cap (emoji count double); a longer body degrades to a separate media message followed by the text-plus-keyboard message                                                                                                                                                                                                                                                                                                  |
+| `footer`                                           | a trailing **muted italic line** under the body (`parse_mode=HTML` is set only when a footer is present, so a plain interactive send is byte-for-byte unchanged)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `location`                                         | `sendVenue` when the location carries **both** a name and an address (Telegram's venue send requires both); with only one of them, a `sendLocation` pin followed by one `sendMessage` whose text is that label; with neither, the bare `sendLocation` pin                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `template`                                         | **not supported** — Telegram has no vendor-template concept, so `supports_template_notifications` is absent and `notify_user` refuses a template send up front                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `schema` (ask-less form notification)              | **not supported** — an ask-less form has no callback sink for an in-chat webview to POST to, so `supports_form_notifications` is absent and `notify_user` refuses it up front                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 ### Callback-data id strategy
 
@@ -261,10 +261,10 @@ the channel forwards opaque **entry parameters** alongside the turn text. They r
 to a `tool` target's payload under its own `params` key; the platform attaches **no meaning
 and no trust**. This is the channel's public inbound contract:
 
-| `params` key | Set when | Value |
-|---|---|---|
-| `reply_id` | A reply option / list row carrying an **author-set id** is tapped | that author-set id, verbatim |
-| `reply_description` | The tapped **sectioned-list row** carried a secondary description line | that description |
+| `params` key        | Set when                                                               | Value                        |
+| ------------------- | ---------------------------------------------------------------------- | ---------------------------- |
+| `reply_id`          | A reply option / list row carrying an **author-set id** is tapped      | that author-set id, verbatim |
+| `reply_description` | The tapped **sectioned-list row** carried a secondary description line | that description             |
 
 A tap that **answers** a pending ask hands the platform the option's text as the answer,
 with the same params beside it (the tap's token is already consumed to select the option). Values are transport-bounded (per the platform's
@@ -321,6 +321,7 @@ Telegram refuses raises `ChannelInputError` with Telegram's own words, any other
    `message`, `callback_query` and `message_reaction`. A reconnect sets it again, which each
    bot needs after a change of the public address or the secret, and to receive reactions
    where its webhook does not ask for `message_reaction`.
+
 4. To answer messages, create a route that names the connection:
    `tai conversations create <name> --door channel:telegram --connection <connection id> …`.
    One bot answers through one route.

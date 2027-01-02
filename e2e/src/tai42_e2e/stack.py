@@ -37,9 +37,9 @@ from tai42_e2e.mcp import McpClient, mcp_read_timeout
 from tai42_e2e.metrics import Scrape, scrape
 from tai42_e2e.supervisor import RespawnSupervisor
 from tai42_e2e.topology import Infra, StackConfig, StackResources, Topology, _ProcSpec, release_stack_resources
-from tai42_e2e.waiting import wait_for
 from tai42_e2e_fixtures.sandbox_compute_processes import end_processes_under
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
+from tai42_e2e_waiting import wait_for
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -171,8 +171,10 @@ class TaiStack:
         if name == "metrics":
             self.metrics_port = new_port
             return
-        idx = 0 if name in ("serve", "serve-a", "embed") else 1
-        self.app_ports[idx] = new_port
+        index = self._app_port_index(name)
+        if index is None:
+            raise ValueError(f"the process {name!r} binds no port")
+        self.app_ports[index] = new_port
 
     def teardown(self) -> None:
         if getattr(self, "_torn_down", False):
@@ -356,17 +358,25 @@ class TaiStack:
 
     # ---- processes and their ports ---------------------------------------
 
+    def _app_port_index(self, name: str) -> int | None:
+        """Where ``app_ports`` holds the port of the process ``name``; ``None`` for one that binds no app port."""
+        if name in ("serve", "serve-a", "embed"):
+            return 0
+        return 1 if name.startswith("serve") else None
+
     def ports_for(self, name: str) -> list[int]:
         """The loopback ports a process kind binds (empty for the backend worker,
         which joins the worker bus over Redis rather than binding a port)."""
-        if name.startswith("serve"):
-            idx = 0 if name in ("serve", "serve-a") else 1
-            return [self.app_ports[idx]]
-        if name == "embed":
-            return [self.app_ports[0]]
+        index = self._app_port_index(name)
+        if index is not None:
+            return [self.app_ports[index]]
         if name == "metrics" and self.metrics_port is not None:
             return [self.metrics_port]
         return []
+
+    def serves_the_app(self, name: str) -> bool:
+        """Whether the process ``name`` binds an app port: a serve replica or the embed host."""
+        return not set(self.ports_for(name)).isdisjoint(self.app_ports)
 
     def kill(self, name: str) -> None:
         """SIGKILL one process immediately without respawning (dead-worker

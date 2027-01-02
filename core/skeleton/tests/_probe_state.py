@@ -3,8 +3,6 @@ store and served by the real states facet, and the ambient context a hook door d
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.states.models import StateDeclaration
@@ -14,6 +12,7 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
 
 from ._fakes.states_gate import set_states_service_gate
+from .states.fake_service_store import states_facet_over
 
 HOOK_CONTEXT = StateContext(
     door="hook",
@@ -35,4 +34,4 @@ async def declare_probe_state(monkeypatch: pytest.MonkeyPatch) -> StatesFacet:
             default_subject_kind="thread",
         )
     )
-    return StatesFacet(SimpleNamespace(_states_service=svc))  # type: ignore[arg-type]
+    return states_facet_over(svc)

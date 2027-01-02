@@ -30,6 +30,7 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 from tests._store_sql import advisory_lock_waiters, execute_store_sql, fetch_store_value
 
+import tai42_skeleton.db.transactions as transactions_module
 import tai42_skeleton.versioning.backup as versioning_backup
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.access_control import management, policy_version
@@ -79,7 +80,7 @@ async def _no_policy_bump() -> None:
 async def records(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PostgresStoredFileOwnership]:
     require_real_pg("the configuration write holds")
     monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
-    monkeypatch.setattr(versioning_backup, "client_ctx", client_ctx)
+    monkeypatch.setattr(transactions_module, "client_ctx", client_ctx)
     monkeypatch.setattr(policy_version, "record_policy_change", _no_policy_bump)
     reset_all_settings()
     await apply_platform_chains()
@@ -323,10 +324,6 @@ async def _reaching_none(
 
 async def _no_variants(_template_ids: frozenset[str]) -> dict[str, str]:
     return {}
-
-
-async def _refusing_no_write() -> list[ReferenceHolder]:
-    return []
 
 
 def _store_writes(objects: InMemoryBytesStorage, held_templates) -> StoreWrites:

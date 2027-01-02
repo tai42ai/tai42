@@ -13,7 +13,7 @@ from tai42_channel_slack.client import SlackCallError, auth_revoke, auth_test
 from tai42_channel_slack.connection import BOT_TOKEN_FIELD, BOT_USER_ID_DETAIL, SlackConnectionOwn
 
 
-async def _verify(way: str, fields: Mapping[str, SecretStr]) -> Account:
+async def _verify(_way: str, fields: Mapping[str, SecretStr]) -> Account:
     """The workspace the pasted token is installed in, and its bot; a token Slack refuses is refused in its word."""
     answer = await auth_test(fields[BOT_TOKEN_FIELD])
     if answer.get("ok") is not True:

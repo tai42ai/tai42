@@ -15,7 +15,7 @@ import re
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any
+from typing import Any, override
 
 import pytest
 from tai42_contract.states.errors import TemplateValidationError
@@ -43,7 +43,8 @@ def hits() -> Iterator[tuple[str, list[str]]]:
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *_args: Any) -> None:
+        @override
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
     server = HTTPServer(("127.0.0.1", 0), _Handler)

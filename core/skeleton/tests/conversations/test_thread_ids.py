@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from tai42_contract.conversations import Person, PersonAddress
 from tai42_contract.errors import ErrorKind, error_kind
 
+from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
 from tai42_skeleton.conversations.person_thread import newest_person_thread_record, person_routes
+from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import (
     BRIDGE_THREAD_PREFIX,
     PERSON_THREAD_PREFIX,
@@ -72,18 +77,30 @@ def test_person_id_of(thread_id: str, person: str | None) -> None:
     assert person_id_of(thread_id) == person
 
 
-def _person(*address_routes: list[str]) -> SimpleNamespace:
-    return SimpleNamespace(addresses=[SimpleNamespace(routes=routes, address="x") for routes in address_routes])
+def _person(*address_routes: list[str]) -> Person:
+    now = datetime.now(UTC)
+    return Person(
+        person_id="p",
+        target_kind="agent",
+        target_name="assistant",
+        created_at=now,
+        addresses=[
+            PersonAddress(door="channel:twilio", routes=routes, our_identity="+15550001111", address="x", linked_at=now)
+            for routes in address_routes
+        ],
+    )
 
 
 def test_person_routes_spans_every_address() -> None:
-    assert person_routes(_person(["a", "b"], ["b", "c"])) == {"a", "b", "c"}  # type: ignore[arg-type]
+    assert person_routes(_person(["a", "b"], ["b", "c"])) == {"a", "b", "c"}
 
 
-class _Store:
+class _Store(ConversationRecordStore):
     """The merged person-thread index, yielded newest first the way the record store iterates it."""
 
     def __init__(self, records: list) -> None:
+        settings = ConversationsSettings.model_validate({"redis": {"redis_url": "redis://localhost:1/0"}})
+        super().__init__(settings, InMemoryConversationsManager(settings))
         self.records = records
         self.calls: list = []
         self.yielded = 0
@@ -102,7 +119,7 @@ def _row(origin: str, route_name: str = "b") -> SimpleNamespace:
 async def test_newest_person_thread_record_reads_one_newest_row() -> None:
     newest = _row("inbound")
     store = _Store([newest, _row("inbound", "a")])
-    record = await newest_person_thread_record(store, _person(["b", "a"]), "bridge:@person:p")  # type: ignore[arg-type]
+    record = await newest_person_thread_record(store, _person(["b", "a"]), "bridge:@person:p")
     assert record is newest
     assert store.calls == [(["a", "b"], "bridge:@person:p")]
     assert store.yielded == 1
@@ -112,18 +129,18 @@ async def test_newest_person_thread_record_skips_send_records() -> None:
     # A send record marks where the deployment sent to, never where the person last wrote from.
     written = _row("inbound", "a")
     store = _Store([_row("send"), _row("send"), written])
-    record = await newest_person_thread_record(store, _person(["b", "a"]), "bridge:@person:p")  # type: ignore[arg-type]
+    record = await newest_person_thread_record(store, _person(["b", "a"]), "bridge:@person:p")
     assert record is written
     assert store.yielded == 3
 
 
 async def test_newest_person_thread_record_is_none_when_only_send_records_remain() -> None:
     store = _Store([_row("send"), _row("send"), _row("send")])
-    assert await newest_person_thread_record(store, _person(["a"]), "bridge:@person:p") is None  # type: ignore[arg-type]
+    assert await newest_person_thread_record(store, _person(["a"]), "bridge:@person:p") is None
 
 
 async def test_newest_person_thread_record_is_none_for_an_empty_thread() -> None:
-    assert await newest_person_thread_record(_Store([]), _person(["a"]), "bridge:@person:p") is None  # type: ignore[arg-type]
+    assert await newest_person_thread_record(_Store([]), _person(["a"]), "bridge:@person:p") is None
 
 
 def test_a_thread_s_address_is_its_client_address_or_its_person_s_mark() -> None:

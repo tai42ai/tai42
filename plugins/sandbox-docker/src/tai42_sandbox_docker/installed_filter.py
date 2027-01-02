@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-import aiohttp  # pyright: ignore[reportMissingImports]
+import aiohttp
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
 from tai42_kit.loop_bound.registry import CleanupFn

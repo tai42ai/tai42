@@ -8,8 +8,9 @@
  * tab says that it loads, that its read failed and that it holds nothing, in both themes. An agent
  * names a profile in its editor, and a session's page keeps the limits it was opened with.
  */
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import {
   API_KEY,
   apiHeaders,
@@ -87,9 +88,7 @@ test.describe('', { tag: declared }, () => {
   }
 
   const profileRow = (page: Page, name: string): Locator =>
-    page
-      .getByRole('row')
-      .filter({ has: page.getByRole('rowheader', { name, exact: true }) });
+    page.getByRole('row').filter({ has: page.getByRole('rowheader', { name, exact: true }) });
 
   /** The limits and the sharing the row of `name` reads, its Actions cell left out. */
   async function expectRow(page: Page, name: string, cells: readonly string[]): Promise<void> {
@@ -318,9 +317,9 @@ test.describe('', { tag: declared }, () => {
           route.fulfill({ status: 500, json: { error: 'the store is down' } }),
         );
         await openTab(page, API_KEY);
-        expect(
-          await page.evaluate(() => document.documentElement.getAttribute('data-theme')),
-        ).toBe(scheme);
+        expect(await page.evaluate(() => document.documentElement.getAttribute('data-theme'))).toBe(
+          scheme,
+        );
         await expect(
           page.getByRole('alert').filter({ hasText: 'the store is down' }),
         ).toBeVisible();
@@ -358,9 +357,7 @@ test.describe('', { tag: declared }, () => {
 
       await seedCredential(page, admin);
       await page.goto('/agents?create=true');
-      const sections = page
-        .getByRole('navigation', { name: 'Agent sections' })
-        .getByRole('link');
+      const sections = page.getByRole('navigation', { name: 'Agent sections' }).getByRole('link');
       await expect(sections.filter({ hasText: /^(Tools|Sandbox profile|Sessions)$/ })).toHaveText([
         'Tools',
         'Sandbox profile',

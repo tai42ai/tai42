@@ -10,7 +10,7 @@ from typing import Any
 from fastmcp.client.client import CallToolResult
 
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 #: Bounds a bind an act or a manifest write performs on every worker of a stack.
 BIND_DEADLINE = 90.0

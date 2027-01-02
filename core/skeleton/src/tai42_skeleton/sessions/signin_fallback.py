@@ -85,7 +85,8 @@ def _signin_fallback_settings(loaded: Iterable[PluginSpec]) -> Iterator[CheckedS
             setting = item.signin_fallback_setting
             if setting is None:
                 continue
-            assert item.connector is not None  # noqa: S101 the item validator admits the key only beside a connector
+            if item.connector is None:
+                raise AssertionError("the item validator admits the setting only beside a connector")
             yield setting, partial(signin_fallback_value, setting, item.connector)
 
 

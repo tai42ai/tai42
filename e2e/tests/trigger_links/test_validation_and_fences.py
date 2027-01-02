@@ -11,15 +11,11 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from _rbac_support import (  # pyright: ignore[reportMissingImports]  (resolved via the conftest path insertion)
-    create_role,
-    create_user_with_role,
-    mint_owned_key,
-)
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
 
+from ..access_control._rbac_support import create_role, create_user_with_role, mint_owned_key
 from ._trigger_support import MISS_MESSAGE, mint_link, no_auth
 
 pytestmark = pytest.mark.needs("kind:identity", "setting:seeded-access-control")

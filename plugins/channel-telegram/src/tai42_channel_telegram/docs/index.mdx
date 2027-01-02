@@ -21,18 +21,18 @@ The `CHANNEL_TELEGRAM_` env group describes the deployment, never a bot: a bot's
 is its connection's. `CHANNEL_TELEGRAM_REDIS_URL` (and the inherited connection-tuning
 fields) point at the plugin's own store.
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `CHANNEL_TELEGRAM_WEBHOOK_SECRET` | required | The deployment's key, 1–256 characters of `A-Z a-z 0-9 _ -`. Telegram echoes it in `X-Telegram-Bot-Api-Secret-Token` for every bot; the inbound doors compare it constant-time. Secret. |
-| `CHANNEL_TELEGRAM_MANAGER_BOT_TOKEN` | unset | Token of the deployment's manager bot, which creates bots for people. Set, it offers **Create a bot here**. Secret. |
-| `CHANNEL_TELEGRAM_DEFAULT_CONNECTION` | unset | Connection id, as `tai connections list` prints it, of the bot that sends what goes out on no conversation route. Such a send is refused when unset. |
-| `CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS` | empty | Whitelist of chats (numeric chat id or `@username`) a caller may name in a send on no conversation route. Comma-separated or JSON list. A route's own sends and the answers to a question are not checked against it. |
-| `CHANNEL_TELEGRAM_DEFAULT_RECIPIENT` | unset | Chat delivered to when the caller names none; not allowlist-checked. A send naming no chat is refused when unset. |
-| `CHANNEL_TELEGRAM_HTTP_TIMEOUT_SECONDS` | `30` | Wall-clock budget for one outbound HTTP call. |
-| `CHANNEL_TELEGRAM_OPTION_TAP_TTL_SECONDS` | `86400` | How long a notification's tappable options stay resolvable, so a later tap still bridges the option's text. A bot may set [its own](#a-bots-own-settings). A select `ask` uses its own remaining answer time instead. |
-| `CHANNEL_TELEGRAM_DEDUPE_TTL` | `172800` | Seconds a handled update (and a refused media's notice) stays remembered, so a redelivered update is not handled again. |
-| `CHANNEL_TELEGRAM_API_BASE_URL` | `https://api.telegram.org` | Bot API origin. Overridable so a test stub can stand in; production leaves the default. |
-| `CHANNEL_TELEGRAM_REDIS_URL` | required (or `TAI_DEFAULT_REDIS_URL`) | Redis connection of the plugin's store: handled updates, pending questions, tappable options, sign-up tickets. |
+| Variable                                  | Default                               | Effect                                                                                                                                                                                                                |
+| ----------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHANNEL_TELEGRAM_WEBHOOK_SECRET`         | required                              | The deployment's key, 1–256 characters of `A-Z a-z 0-9 _ -`. Telegram echoes it in `X-Telegram-Bot-Api-Secret-Token` for every bot; the inbound doors compare it constant-time. Secret.                               |
+| `CHANNEL_TELEGRAM_MANAGER_BOT_TOKEN`      | unset                                 | Token of the deployment's manager bot, which creates bots for people. Set, it offers **Create a bot here**. Secret.                                                                                                   |
+| `CHANNEL_TELEGRAM_DEFAULT_CONNECTION`     | unset                                 | Connection id, as `tai connections list` prints it, of the bot that sends what goes out on no conversation route. Such a send is refused when unset.                                                                  |
+| `CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS`     | empty                                 | Whitelist of chats (numeric chat id or `@username`) a caller may name in a send on no conversation route. Comma-separated or JSON list. A route's own sends and the answers to a question are not checked against it. |
+| `CHANNEL_TELEGRAM_DEFAULT_RECIPIENT`      | unset                                 | Chat delivered to when the caller names none; not allowlist-checked. A send naming no chat is refused when unset.                                                                                                     |
+| `CHANNEL_TELEGRAM_HTTP_TIMEOUT_SECONDS`   | `30`                                  | Wall-clock budget for one outbound HTTP call.                                                                                                                                                                         |
+| `CHANNEL_TELEGRAM_OPTION_TAP_TTL_SECONDS` | `86400`                               | How long a notification's tappable options stay resolvable, so a later tap still bridges the option's text. A bot may set [its own](#a-bots-own-settings). A select `ask` uses its own remaining answer time instead. |
+| `CHANNEL_TELEGRAM_DEDUPE_TTL`             | `172800`                              | Seconds a handled update (and a refused media's notice) stays remembered, so a redelivered update is not handled again.                                                                                               |
+| `CHANNEL_TELEGRAM_API_BASE_URL`           | `https://api.telegram.org`            | Bot API origin. Overridable so a test stub can stand in; production leaves the default.                                                                                                                               |
+| `CHANNEL_TELEGRAM_REDIS_URL`              | required (or `TAI_DEFAULT_REDIS_URL`) | Redis connection of the plugin's store: handled updates, pending questions, tappable options, sign-up tickets.                                                                                                        |
 
 `CHANNEL_TELEGRAM_WEBHOOK_SECRET` is required — the plugin refuses to boot without it;
 `TAI_PUBLIC_BASE_URL` is required for a bot to connect, since its setup builds the
@@ -65,10 +65,10 @@ tai connections connect telegram --way paste --field-file bot_token=-
 
 A bot's connection may set values of its own; one it does not set is the installation's.
 
-| Setting | In place of |
-| --- | --- |
-| `option_tap_ttl_seconds` | `CHANNEL_TELEGRAM_OPTION_TAP_TTL_SECONDS` |
-| `media` | The `MEDIA_INGEST_*` size caps and type lists, for the files people send to the bot. Each member is the setting's name without the prefix, in lower case: `max_image_bytes`, `image_mime_allowlist` |
+| Setting                  | In place of                                                                                                                                                                                         |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `option_tap_ttl_seconds` | `CHANNEL_TELEGRAM_OPTION_TAP_TTL_SECONDS`                                                                                                                                                           |
+| `media`                  | The `MEDIA_INGEST_*` size caps and type lists, for the files people send to the bot. Each member is the setting's name without the prefix, in lower case: `max_image_bytes`, `image_mime_allowlist` |
 
 A bot that sets its `document_mime_allowlist` and leaves `document_none_sniff_mime_allowlist` unset has
 the installation's types of the second that are on its own list.
@@ -287,13 +287,13 @@ conversation event of kind `reaction`, never as a message, and answers no pendin
 Telegram's update `message_reaction` carries the person's whole lists of emoji on the message
 before and after the change; the channel hands over one event per emoji that changed:
 
-| Field | Value |
-| --- | --- |
-| `event_id` | `<update_id>:<emoji>:added` or `<update_id>:<emoji>:removed` |
-| `emoji` | The character. A custom emoji is its id. A paid reaction has none: `null`, with `paid` in its `event_id` |
-| `removed` | `true` where the emoji was taken off |
-| `participant` | The person's user id, or the id of the chat an anonymous person reacts as |
-| `message` | The message the emoji is on, resolved as a [reply's](#replies) quoted message is |
+| Field         | Value                                                                                                    |
+| ------------- | -------------------------------------------------------------------------------------------------------- |
+| `event_id`    | `<update_id>:<emoji>:added` or `<update_id>:<emoji>:removed`                                             |
+| `emoji`       | The character. A custom emoji is its id. A paid reaction has none: `null`, with `paid` in its `event_id` |
+| `removed`     | `true` where the emoji was taken off                                                                     |
+| `participant` | The person's user id, or the id of the chat an anonymous person reacts as                                |
+| `message`     | The message the emoji is on, resolved as a [reply's](#replies) quoted message is                         |
 
 A person's reactions are counted apart from their messages, each at the route's hourly limit.
 A reaction over the limit is lost: a warning is logged, Telegram is told it was handled, and

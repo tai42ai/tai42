@@ -29,7 +29,7 @@ import signal
 import socket
 import termios
 from collections.abc import Iterator, Sequence
-from typing import Any, cast
+from typing import Any, cast, override
 
 from tai42_contract.byte_text import byte_count_text
 from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
@@ -139,10 +139,12 @@ class _PipeProtocol(asyncio.SubprocessProtocol):
         # Whether a process the child started still held its stdin, open here, at an exit the kit's kill did not cause.
         self._stdin_held_at_exit = False
 
+    @override
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         # ``loop.subprocess_exec`` connects this protocol to its subprocess transport.
         self._transport = cast("asyncio.SubprocessTransport", transport)
 
+    @override
     def pipe_data_received(self, fd: int, data: bytes) -> None:
         if fd == _STDOUT_FD:
             self.stdout_len += len(data)
@@ -182,6 +184,7 @@ class _PipeProtocol(asyncio.SubprocessProtocol):
                 else:
                     pipe.resume_reading()
 
+    @override
     def pipe_connection_lost(self, fd: int, exc: Exception | None) -> None:
         if fd == _STDIN_FD:
             self.stdin_lost = exc or ConnectionResetError(_STDIN_PIPE_CLOSED)
@@ -192,6 +195,7 @@ class _PipeProtocol(asyncio.SubprocessProtocol):
         self._open_outputs.discard(fd)
         self._maybe_end()
 
+    @override
     def process_exited(self) -> None:
         if not self.exited.done():
             self.exited.set_result(None)
@@ -271,10 +275,12 @@ class _PipeProtocol(asyncio.SubprocessProtocol):
         """Whether some process still holds the write end of an output pipe not at its end."""
         return any(_has_a_writer(pipe) for _fd, pipe in self._open_output_pipes())
 
+    @override
     def pause_writing(self) -> None:
         if self._write_resumed is None:
             self._write_resumed = self._loop.create_future()
 
+    @override
     def resume_writing(self) -> None:
         self._wake_writer()
 

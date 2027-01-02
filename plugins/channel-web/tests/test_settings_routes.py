@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.store.chat_settings import get_chat_settings
 
 from .conftest import IDENTITY, OTHER_IDENTITY, FakeRedis, _body, build_request, route_at

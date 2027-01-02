@@ -13,9 +13,8 @@ import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 
 from tai42_skeleton.access_control import role_grants as role_grants_module
-from tai42_skeleton.app.conversations_facet import ConversationsFacet
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution import RunsAsWriteError
-from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError
 
@@ -34,8 +33,9 @@ from .conftest import RoutingRowsManager
 class _FakeApp:
     def __init__(self) -> None:
         self.storage = SimpleNamespace(provider=None)
-        self._target_validator_registry = TargetBindValidatorRegistry()
-        self.conversations = ConversationsFacet(self)  # pyright: ignore[reportArgumentType]
+        core = TaiMCP(name="route-bind-authz")
+        self._target_validator_registry = core._target_validator_registry
+        self.conversations = core.conversations
 
     def target_validator(self, target_kind, target_name):
         return self._target_validator_registry.get(target_kind, target_name)

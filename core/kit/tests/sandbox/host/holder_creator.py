@@ -11,7 +11,11 @@ import asyncio
 import signal
 import sys
 
-from holder_program import HOLDER_PROGRAM, KEEP, READY
+from holder_program import (  # pyright: ignore[reportMissingImports] - a script finds its own folder's modules
+    HOLDER_PROGRAM,
+    KEEP,
+    READY,
+)
 
 from tai42_kit.sandbox import start_holder
 

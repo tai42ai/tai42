@@ -32,16 +32,14 @@ def test_prevent_stream_capture_restores_real_fds_then_proxies() -> None:
         pass
 
     proxy_out, proxy_err = _Proxy(), _Proxy()
-    old_out, old_err = sys.stdout, sys.stderr
-    sys.stdout, sys.stderr = proxy_out, proxy_err  # type: ignore[assignment]
-    try:
+    with pytest.MonkeyPatch.context() as streams:
+        streams.setattr(sys, "stdout", proxy_out)
+        streams.setattr(sys, "stderr", proxy_err)
         with prevent_celery_stream_capture():
             assert sys.stdout is sys.__stdout__
             assert sys.stderr is sys.__stderr__
         assert sys.stdout is proxy_out
         assert sys.stderr is proxy_err
-    finally:
-        sys.stdout, sys.stderr = old_out, old_err
 
 
 def test_close_loop_without_loop_is_a_noop(loop_releases) -> None:

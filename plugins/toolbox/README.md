@@ -5,7 +5,7 @@
 The reference contrib package for the TAI ecosystem — an opt-in, manifest-loaded
 collection of generic **tools** and **tool extensions**.
 
-> A plugin extends the platform; a *tool extension* extends a single tool.
+> A plugin extends the platform; a _tool extension_ extends a single tool.
 
 Everything here registers through the `tai42_app` handle from `tai42_contract.app`
 and is loaded by the host from the manifest (`tools[].module` /
@@ -41,14 +41,14 @@ tools load without their extra. A `request` call then gives the hint; a `classif
 naming the missing package of the provider it uses. The `classifier` extra brings the default
 provider, `typesafe`, and `openai`; `google` needs `tai42-kit[google]`.
 
-| Extra | Pulls | Backs |
-|---|---|---|
-| `http` | `tai42-kit[curl]` | the `request` tool |
-| `prometheus` | `prometheus-client`, `tai42-kit[jq]` | the `prometheus_metrics` tool extension |
-| `chain` | `tai42-kit[jq]` | the `chain` tool extension |
-| `embeddings` | `tai42-kit[llm]` | the `generate_embeddings` tool |
-| `classifier` | `tai42-kit[typesafe]` | the `classify` tool |
-| `proxy` | `PySocks` | SOCKS routing in the `proxy` tool extension (its HTTP/HTTPS path is stdlib-only) |
+| Extra        | Pulls                                | Backs                                                                            |
+| ------------ | ------------------------------------ | -------------------------------------------------------------------------------- |
+| `http`       | `tai42-kit[curl]`                    | the `request` tool                                                               |
+| `prometheus` | `prometheus-client`, `tai42-kit[jq]` | the `prometheus_metrics` tool extension                                          |
+| `chain`      | `tai42-kit[jq]`                      | the `chain` tool extension                                                       |
+| `embeddings` | `tai42-kit[llm]`                     | the `generate_embeddings` tool                                                   |
+| `classifier` | `tai42-kit[typesafe]`                | the `classify` tool                                                              |
+| `proxy`      | `PySocks`                            | SOCKS routing in the `proxy` tool extension (its HTTP/HTTPS path is stdlib-only) |
 
 ## Catalog
 
@@ -60,26 +60,26 @@ hint — never a silent skip; `classify` and `request` load, and a call fails.
 
 ### Tool extensions
 
-| Name | Kind | Extra | Description |
-|---|---|---|---|
-| `cache` | Wrapper | `—` | Keeps each result and gives it again to a call with the same arguments by the same person, in the same session and with the same connection; concurrent identical calls run the tool once; adds an `exp` (seconds-to-live) control kwarg. With no `exp`, or with zero or a negative number, a result is kept with no expiry. |
-| `proxy` | Wrapper | `proxy` | Routes the tool's connections through a SOCKS or HTTP/HTTPS proxy; adds a `proxies` pool control kwarg. The `proxy` extra (PySocks) is needed only for SOCKS; the HTTP/HTTPS path is stdlib-only. |
-| `prometheus_metrics` | Wrapper | `prometheus` | Records a call count, an error count, and a run-time histogram per invocation; presents the tool's input schema unchanged. The combo's `config` may add `labels`, each a fixed text or a jq expression over the call's arguments (`{"jq": "..."}`). The error count counts the calls that raise: a failure the tool hands back as an error result, as a connected MCP server's tool does, counts as a success. |
-| `batch` | Transformer | `—` | Runs many instances of the tool from a list of parameter sets, sequentially or in parallel, returning results in input order. When one item pauses, the call answers with that pause; once it is answered, the other items' results are not returned. |
-| `chain` | Transformer | `chain` | Calls the tool, transforms its output with a jq expression, then calls a second named tool with the result. When the first tool pauses, the call answers with that pause; once it is answered, the second tool is not called. |
-| `output_schema` | Transformer | `—` | Forces the tool's advertised output schema to a JSON Schema supplied in the combo's `config` (under a `schema` key) and validates each result against it, raising loudly on a mismatch. |
+| Name                 | Kind        | Extra        | Description                                                                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------- | ----------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cache`              | Wrapper     | `—`          | Keeps each result and gives it again to a call with the same arguments by the same person, in the same session and with the same connection; concurrent identical calls run the tool once; adds an `exp` (seconds-to-live) control kwarg. With no `exp`, or with zero or a negative number, a result is kept with no expiry.                                                                                   |
+| `proxy`              | Wrapper     | `proxy`      | Routes the tool's connections through a SOCKS or HTTP/HTTPS proxy; adds a `proxies` pool control kwarg. The `proxy` extra (PySocks) is needed only for SOCKS; the HTTP/HTTPS path is stdlib-only.                                                                                                                                                                                                              |
+| `prometheus_metrics` | Wrapper     | `prometheus` | Records a call count, an error count, and a run-time histogram per invocation; presents the tool's input schema unchanged. The combo's `config` may add `labels`, each a fixed text or a jq expression over the call's arguments (`{"jq": "..."}`). The error count counts the calls that raise: a failure the tool hands back as an error result, as a connected MCP server's tool does, counts as a success. |
+| `batch`              | Transformer | `—`          | Runs many instances of the tool from a list of parameter sets, sequentially or in parallel, returning results in input order. When one item pauses, the call answers with that pause; once it is answered, the other items' results are not returned.                                                                                                                                                          |
+| `chain`              | Transformer | `chain`      | Calls the tool, transforms its output with a jq expression, then calls a second named tool with the result. When the first tool pauses, the call answers with that pause; once it is answered, the second tool is not called.                                                                                                                                                                                  |
+| `output_schema`      | Transformer | `—`          | Forces the tool's advertised output schema to a JSON Schema supplied in the combo's `config` (under a `schema` key) and validates each result against it, raising loudly on a mismatch.                                                                                                                                                                                                                        |
 
 ### Tools
 
-| Name | Kind | Extra | Description |
-|---|---|---|---|
-| `generate_embeddings` | Tool | `embeddings` | Generates embedding vectors for a string or list of strings via the configured provider. |
-| `pad_embeddings` | Tool | `—` | Pads embedding vectors with zeros up to a fixed width; raises rather than truncating a vector already wider than the target. |
-| `classify` | Tool | `classifier` | Judges JSON state against typed questions (a yes/no probability, one label of a fixed set, or a score over ordered levels) and returns one typed answer per question. |
-| `request` | Tool | `http` | Executes an HTTP request through tai42-kit's pooled curl client, with optional keyed session reuse: requests with the same `session_key` and equal `session_params` share cookies and connections. |
-| `generate_uuid` | Tool | `—` | Generates a random version-4 UUID. |
-| `current_time_info` | Tool | `—` | Returns the current time as a structured object (UTC, local, and high-precision system timestamps). |
-| `zone_time_info` | Tool | `—` | Returns the local time, date, weekday and UTC offset of an IANA time zone, now or at a given time. |
+| Name                  | Kind | Extra        | Description                                                                                                                                                                                        |
+| --------------------- | ---- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `generate_embeddings` | Tool | `embeddings` | Generates embedding vectors for a string or list of strings via the configured provider.                                                                                                           |
+| `pad_embeddings`      | Tool | `—`          | Pads embedding vectors with zeros up to a fixed width; raises rather than truncating a vector already wider than the target.                                                                       |
+| `classify`            | Tool | `classifier` | Judges JSON state against typed questions (a yes/no probability, one label of a fixed set, or a score over ordered levels) and returns one typed answer per question.                              |
+| `request`             | Tool | `http`       | Executes an HTTP request through tai42-kit's pooled curl client, with optional keyed session reuse: requests with the same `session_key` and equal `session_params` share cookies and connections. |
+| `generate_uuid`       | Tool | `—`          | Generates a random version-4 UUID.                                                                                                                                                                 |
+| `current_time_info`   | Tool | `—`          | Returns the current time as a structured object (UTC, local, and high-precision system timestamps).                                                                                                |
+| `zone_time_info`      | Tool | `—`          | Returns the local time, date, weekday and UTC offset of an IANA time zone, now or at a given time.                                                                                                 |
 
 ## Security
 
@@ -95,12 +95,12 @@ reserved, multicast, or unspecified, and refuses a response larger than a cap
 (`tai42_kit.net.url_guard`) and is shared with kit's `fetch_url` download; configure
 it with `TAI_URL_GUARD_`-prefixed settings:
 
-| Setting | Default | Meaning |
-|---|---|---|
-| `TAI_URL_GUARD_ENABLED` | `true` | Turn the guard off entirely. |
-| `TAI_URL_GUARD_ALLOW_CIDRS` | `[]` | CIDR ranges to opt back in (e.g. `["10.0.0.0/8"]`) for a deployment that deliberately reaches internal hosts. |
-| `TAI_URL_GUARD_MAX_RESPONSE_BYTES` | `104857600` | Refuse a response body larger than this. |
-| `TAI_URL_GUARD_MAX_REDIRECTS` | `20` | Redirect-follow limit for a guarded download (kit's `fetch_url`). |
+| Setting                            | Default     | Meaning                                                                                                       |
+| ---------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------- |
+| `TAI_URL_GUARD_ENABLED`            | `true`      | Turn the guard off entirely.                                                                                  |
+| `TAI_URL_GUARD_ALLOW_CIDRS`        | `[]`        | CIDR ranges to opt back in (e.g. `["10.0.0.0/8"]`) for a deployment that deliberately reaches internal hosts. |
+| `TAI_URL_GUARD_MAX_RESPONSE_BYTES` | `104857600` | Refuse a response body larger than this.                                                                      |
+| `TAI_URL_GUARD_MAX_REDIRECTS`      | `20`        | Redirect-follow limit for a guarded download (kit's `fetch_url`).                                             |
 
 **DNS-rebinding.** Resolving a host and then letting the HTTP client re-resolve
 it at connect time leaves a rebinding window (an attacker answers a public
@@ -140,11 +140,11 @@ name looked up here for that check, whatever the proxy's kind.
 
 Configure the proxy pool and policy with `PROXY_`-prefixed settings:
 
-| Setting | Default | Meaning |
-|---|---|---|
-| `PROXY_POOL` | `[]` | The operator proxy-URL pool routed over when a call passes no `proxies` (or a call selects from). |
+| Setting                   | Default | Meaning                                                                                                                                                                   |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PROXY_POOL`              | `[]`    | The operator proxy-URL pool routed over when a call passes no `proxies` (or a call selects from).                                                                         |
 | `PROXY_ALLOW_CALLER_URLS` | `false` | When false, a call's `proxies` kwarg may only select URLs already in `PROXY_POOL`; an out-of-pool URL is refused loudly. Set true to let a call supply its own proxy URL. |
-| `PROXY_CONNECT_TIMEOUT` | `30` | Connect/negotiation timeout (seconds) for the proxy handshake. |
+| `PROXY_CONNECT_TIMEOUT`   | `30`    | Connect/negotiation timeout (seconds) for the proxy handshake.                                                                                                            |
 
 With `PROXY_ALLOW_CALLER_URLS=true`, the routed call's own traffic — its SNI and
 any non-TLS content — is visible to the caller-chosen proxy; enable it only when a

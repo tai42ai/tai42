@@ -68,8 +68,9 @@ def _layer_versions(stack: TaiStack, package: str) -> list[str]:
     )
 
 
+@pytest.mark.usefixtures("mu_nu_catalog")
 async def test_a_conflicting_second_plugin_is_refused_and_the_first_stays_live(
-    mu_nu_catalog: None, marketplace_stack: TaiStack, market_installer: MarketInstaller
+    marketplace_stack: TaiStack, market_installer: MarketInstaller
 ) -> None:
     stack = marketplace_stack
     assert plugin_absent(stack, MU_PACKAGE)
@@ -95,8 +96,9 @@ async def test_a_conflicting_second_plugin_is_refused_and_the_first_stays_live(
     assert not layer_holds(stack, SHAREDLIB_PACKAGE)
 
 
+@pytest.mark.usefixtures("mu_nu_catalog")
 async def test_a_compatible_pair_shares_one_copy_of_their_dependency(
-    mu_nu_catalog: None, marketplace_stack: TaiStack, market_installer: MarketInstaller
+    marketplace_stack: TaiStack, market_installer: MarketInstaller
 ) -> None:
     stack = marketplace_stack
 

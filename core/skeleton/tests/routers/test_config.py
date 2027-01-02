@@ -3,6 +3,7 @@ settings-schema surface with per-field current-value overlay."""
 
 from __future__ import annotations
 
+import importlib
 import logging
 from types import SimpleNamespace
 
@@ -213,7 +214,7 @@ async def test_settings_schema_shape(install, monkeypatch):
 
 
 async def test_settings_schema_reports_the_graceful_shutdown_timeout_as_launcher_set(install):
-    import tai42_skeleton.settings.settings  # noqa: F401  (registers AppArgsSettings)
+    importlib.import_module("tai42_skeleton.settings.settings")  # registers AppArgsSettings
 
     install({})
     resp = await router.read_settings_schema(path_params_request())

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.ownership import OwnedRecord
+from tai42_kit.clients.impl.postgres_testing import Query
 
 from tai42_skeleton.ownership import transfer_settle
 from tai42_skeleton.ownership.team_thing_transfer import complete_transfer
@@ -41,8 +42,8 @@ class _LockHolder:
         cursor = self._conn.cursor()
         execute = cursor.execute
 
-        async def recorded(sql: str, params: Any = ()) -> None:
-            await execute(sql, params)
+        async def recorded(query: Query, params: tuple[Any, ...] = ()) -> None:
+            await execute(query, params)
             self.executed.append(self._pg.executed[-1])
 
         cursor.execute = recorded

@@ -13,6 +13,7 @@ import secrets
 from typing import TYPE_CHECKING, Any
 
 import psycopg
+from psycopg import sql
 from psycopg.rows import dict_row
 from tai42_contract.accounts.errors import LoginConflictError
 from tai42_kit.clients import client_ctx
@@ -25,7 +26,7 @@ _EMAIL_UNIQUE = "accounts_users_email_unique"
 _USER_ID_UNIQUE = "accounts_users_user_id_unique"
 # An invitation is open until it is consumed or its person has a password; the predicate over
 # ``accounts_invites`` aliased ``i`` and its person's ``accounts_users`` row aliased ``u``.
-_INVITE_IS_OPEN = "i.consumed_at IS NULL AND u.password_hash IS NULL"
+_INVITE_IS_OPEN = sql.SQL("i.consumed_at IS NULL AND u.password_hash IS NULL")
 
 
 class EmailTakenError(LoginConflictError):
@@ -131,10 +132,12 @@ class UsersStore:
             conn.cursor(row_factory=dict_row) as cur,
         ):
             await cur.execute(
-                "SELECT u.user_id, u.email, u.created_at, "  # noqa: S608 -- constant predicate
-                "(u.password_hash IS NOT NULL) AS has_password, EXISTS ("
-                f"SELECT 1 FROM accounts_invites i WHERE i.user_id = u.user_id AND {_INVITE_IS_OPEN}"
-                ") AS invited FROM accounts_users u WHERE u.user_id = %s",
+                sql.SQL(
+                    "SELECT u.user_id, u.email, u.created_at, "
+                    "(u.password_hash IS NOT NULL) AS has_password, EXISTS ("
+                    "SELECT 1 FROM accounts_invites i WHERE i.user_id = u.user_id AND {is_open}"
+                    ") AS invited FROM accounts_users u WHERE u.user_id = %s"
+                ).format(is_open=_INVITE_IS_OPEN),
                 (user_id,),
             )
             return await cur.fetchone()
@@ -291,9 +294,11 @@ class InvitesStore:
             conn.cursor(row_factory=dict_row) as cur,
         ):
             await cur.execute(
-                "UPDATE accounts_invites i SET consumed_at = %s FROM accounts_users u "  # noqa: S608 -- constant predicate
-                f"WHERE u.user_id = i.user_id AND i.token_hash = %s AND {_INVITE_IS_OPEN} AND i.expires_at > %s "
-                "RETURNING i.user_id",
+                sql.SQL(
+                    "UPDATE accounts_invites i SET consumed_at = %s FROM accounts_users u "
+                    "WHERE u.user_id = i.user_id AND i.token_hash = %s AND {is_open} AND i.expires_at > %s "
+                    "RETURNING i.user_id"
+                ).format(is_open=_INVITE_IS_OPEN),
                 (now, token_hash, now),
             )
             row = await cur.fetchone()
@@ -323,8 +328,10 @@ class InvitesStore:
             conn.cursor(row_factory=dict_row) as cur,
         ):
             await cur.execute(
-                "SELECT u.user_id, u.email, u.created_at, i.expires_at "  # noqa: S608 -- constant predicate
-                "FROM accounts_invites i JOIN accounts_users u ON u.user_id = i.user_id "
-                f"WHERE {_INVITE_IS_OPEN} ORDER BY u.created_at"
+                sql.SQL(
+                    "SELECT u.user_id, u.email, u.created_at, i.expires_at "
+                    "FROM accounts_invites i JOIN accounts_users u ON u.user_id = i.user_id "
+                    "WHERE {is_open} ORDER BY u.created_at"
+                ).format(is_open=_INVITE_IS_OPEN)
             )
             return list(await cur.fetchall())

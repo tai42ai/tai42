@@ -16,13 +16,14 @@ declares for itself.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from tai42_contract.secrets import SecretText
 from tai42_contract.template import TemplatedText
+from tai42_contract.utc_instant import utc_instant
 
 # A platform role name, or ``None`` when the policy is not written from a role template.
 _RoleName = Annotated[str, Field(min_length=1)] | None
@@ -288,9 +289,7 @@ class MemberEntry(BaseModel):
     @field_validator("created_at")
     @classmethod
     def _created_at_tz_aware(cls, value: datetime) -> datetime:
-        if value.tzinfo is None:
-            raise ValueError("created_at must be timezone-aware (UTC)")
-        return value.astimezone(UTC)
+        return utc_instant(value, "created_at")
 
 
 class InviteEntry(BaseModel):
@@ -316,9 +315,7 @@ class InviteEntry(BaseModel):
     @field_validator("created_at", "expires_at")
     @classmethod
     def _timestamp_tz_aware(cls, value: datetime) -> datetime:
-        if value.tzinfo is None:
-            raise ValueError("timestamp must be timezone-aware (UTC)")
-        return value.astimezone(UTC)
+        return utc_instant(value, "timestamp")
 
 
 class MemberListing(BaseModel):

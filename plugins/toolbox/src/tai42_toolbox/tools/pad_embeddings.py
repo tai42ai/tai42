@@ -6,7 +6,13 @@ install.
 
 from __future__ import annotations
 
+from typing import TypeIs
+
 from tai42_contract.app import tai42_app
+
+
+def _is_vector(embeddings: list[float] | list[list[float]]) -> TypeIs[list[float]]:
+    return isinstance(embeddings[0], int | float)
 
 
 @tai42_app.tools.tool(tags={"embeddings"})
@@ -41,6 +47,6 @@ def pad_embeddings(
             )
         return vec + [0.0] * (target_dim - current_dim)
 
-    if isinstance(embeddings[0], int | float):
-        return [pad_single(embeddings)]  # type: ignore[arg-type]
-    return [pad_single(vec) for vec in embeddings]  # type: ignore[arg-type]
+    if _is_vector(embeddings):
+        return [pad_single(embeddings)]
+    return [pad_single(vec) for vec in embeddings]

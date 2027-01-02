@@ -148,7 +148,7 @@ async def test_a_request_reaching_the_gate_during_a_synchronous_drain_is_not_cou
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     go = asyncio.Event()
 
     async def _lookup() -> None:
@@ -189,7 +189,7 @@ async def test_a_gate_waiter_giving_up_after_the_synchronous_drain_ended_leaves_
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     go = asyncio.Event()
     leave = asyncio.Event()
 
@@ -212,10 +212,10 @@ async def test_a_gate_waiter_giving_up_after_the_synchronous_drain_ended_leaves_
 
         drain_supervisors = supervisor.drain_supervisors
 
-        async def _waiter_leaves_then_drain(*args: object, **kwargs: object) -> None:
+        async def _waiter_leaves_then_drain(*args: Any, **kwargs: Any) -> None:
             waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
-            await drain_supervisors(*args, **kwargs)  # type: ignore[arg-type]
+            await drain_supervisors(*args, **kwargs)
 
         monkeypatch.setattr(supervisor, "drain_supervisors", _waiter_leaves_then_drain)
 
@@ -283,7 +283,7 @@ async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     driver_answers = asyncio.Event()
     other_holds = asyncio.Event()
     release_other = asyncio.Event()
@@ -377,7 +377,7 @@ async def test_a_session_call_driving_a_reload_answers_before_the_close(
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     swapped = asyncio.Event()
     answer = asyncio.Event()
 

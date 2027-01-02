@@ -110,7 +110,7 @@ class TestNormalizeSchedule:
 
     def test_unsupported_format_raises(self):
         with pytest.raises(ValueError, match="unsupported schedule spec: list"):
-            normalize_schedule(["not", "valid"])  # type: ignore[arg-type]
+            normalize_schedule(["not", "valid"])  # pyright: ignore[reportArgumentType] - a list is no schedule
 
     def test_unknown_dict_type_raises(self):
         with pytest.raises(ValueError, match="unsupported schedule spec: dict"):

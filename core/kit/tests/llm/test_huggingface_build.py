@@ -6,7 +6,7 @@ huggingface branch builds a hosted Inference endpoint wrapped in the chat model.
 
 from typing import Any
 
-import langchain_huggingface  # pyright: ignore[reportMissingImports]
+import langchain_huggingface
 import pytest
 from pydantic import SecretStr
 

@@ -86,7 +86,7 @@ async def _register_pass(overrides: dict[str, dict[str, str]]) -> None:
         return overrides
 
     binding = (await build_mount_map([_MODULE], ("/api/auth",), load_overrides))[_MODULE]
-    surface = HttpSurface(_FakeApp())  # type: ignore[arg-type]
+    surface = HttpSurface(_FakeApp())
     with bind_module(binding):
         surface.custom_route(
             "/ping",
@@ -147,7 +147,7 @@ async def test_a_package_shipping_no_plugin_spec_has_no_mounts(registry: RouteRe
 
 
 def test_a_core_route_carries_no_mount_base(registry: RouteRegistry) -> None:
-    surface = HttpSurface(_FakeApp())  # type: ignore[arg-type]
+    surface = HttpSurface(_FakeApp())
     surface.custom_route(
         "/api/core-thing",
         ["GET"],

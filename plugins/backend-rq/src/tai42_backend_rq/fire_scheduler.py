@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, override
 
 from rq.exceptions import NoSuchJobError
 from rq_scheduler import Scheduler
@@ -27,6 +27,7 @@ from tai42_backend_rq.settings import rq_settings
 class FireScheduler(Scheduler):
     """rq-scheduler's scheduler, queueing each fire of a schedule as a job of its own."""
 
+    @override
     def enqueue_job(self, job: Any) -> None:
         """Queue the due fire of the schedule ``job`` names and re-arm it for its next run, in one transaction.
 

@@ -69,7 +69,7 @@ async def test_attach_renders_the_null_default_into_the_effective_schema(svc: St
     await svc.put_declaration(_STATE)
     await svc.put_template(_null_default_doc(), replace=False)
     await svc.attach("alerts", "nulls", AttachBody(path=["sub"], parameters={"cap": {"type": "integer"}}))
-    effective = await svc.effective_schema_for("alerts")
+    effective = (await svc.served_declaration("alerts"))["effective_schema"]
     sub = effective["properties"]["sub"]
     assert sub["properties"]["label"] == {"type": ["string", "null"], "default": None}
     assert sub["properties"]["count"] == {"type": "integer"}

@@ -100,7 +100,7 @@ async def test_outcome_check_constraint_rejects_unknown_state(store: tuple[Postg
     # CHECK — an out-of-vocabulary terminal write is rejected by the database, not by any
     # in-process guard.
     with pytest.raises(CheckViolation):
-        await s.update_outcome(f"{token}-r1", "finished", _iso(1))  # type: ignore[arg-type]
+        await s.update_outcome(f"{token}-r1", "finished", _iso(1))  # pyright: ignore[reportArgumentType] - the outcome outside the vocabulary is what the database refuses
 
 
 async def test_run_id_primary_key_rejects_duplicate_start(store: tuple[PostgresRunIndexStore, str]) -> None:
@@ -480,7 +480,7 @@ async def test_a_call_whose_result_no_reader_takes_leaves_the_row_s_terminal_wri
     s, token = store
     run = f"{token}-r1"
     await _start(s, token, run)
-    with pytest.raises(ValueError):  # noqa: PT011 -- the message is the encoder's own
+    with pytest.raises(ValueError):  # noqa: PT011 - the text is the encoder's own and differs by the payload
         await s.update_outcome(run, "success", _iso(1), calls=[{"ok": True, "result": payload}])
     recorded = recorded_result("echo", payload)
     await s.update_outcome(run, "success", _iso(1), calls=[recorded])

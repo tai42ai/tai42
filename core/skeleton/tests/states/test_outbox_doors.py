@@ -82,7 +82,7 @@ def test_the_run_tool_door_drains_once_and_its_nested_dispatch_adds_none(monkeyp
     ],
 )
 def test_the_run_tool_door_answers_a_held_or_slow_subject(
-    monkeypatch: pytest.MonkeyPatch, error: Exception, door_error: type[Exception], status: int
+    monkeypatch: pytest.MonkeyPatch, error: Exception, door_error: type[ConflictError | UnavailableError], status: int
 ) -> None:
     async def _refuse(service: Any, keys: Any, deadline: float, *, applying: Any = None) -> None:
         raise error
@@ -97,8 +97,8 @@ def test_the_run_tool_door_answers_a_held_or_slow_subject(
             _register_probe_tools(ran)
             with pytest.raises(door_error) as raised:
                 await tools_ops.run_tool("probe_door", {}, subject=_SUBJECT)
-            assert raised.value.status == status  # type: ignore[attr-defined]
-            assert raised.value.extra == {"save_id": "7"}  # type: ignore[attr-defined]
+            assert raised.value.status == status
+            assert raised.value.extra == {"save_id": "7"}
             assert str(raised.value) == str(error)
 
     asyncio.run(run())
@@ -138,7 +138,7 @@ def test_the_mcp_edge_answers_a_held_subject_with_a_named_refusal(monkeypatch: p
                     "probe_door", {}, meta={"tai42/subject": _SUBJECT.model_dump()}, raise_on_error=False
                 )
             assert result.is_error is True
-            assert [block.text for block in result.content] == [message]  # type: ignore[union-attr]
+            assert [getattr(block, "text", None) for block in result.content] == [message]
 
     asyncio.run(run())
 

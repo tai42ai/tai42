@@ -10,6 +10,8 @@ accountable principal off the persisted record.
 
 from __future__ import annotations
 
+import importlib
+
 import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
@@ -73,7 +75,7 @@ def door_routes_registered():
     from tai42_skeleton.app.instance import app as skeleton_app
 
     with tai42_app.bound(skeleton_app):
-        from tai42_skeleton.routers import conversations  # noqa: F401
+        importlib.import_module("tai42_skeleton.routers.conversations")
 
     reset_route_index()
     yield

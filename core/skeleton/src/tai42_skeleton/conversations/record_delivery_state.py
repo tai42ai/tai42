@@ -12,9 +12,9 @@ import logging
 from tai42_contract.conversations import DeliveryReceipt
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.record_keys import _member
 from tai42_skeleton.conversations.record_scripts import (
     _BUMP_ATTEMPT_LUA,
     _CLAIM_DELIVERY_LUA,
@@ -329,7 +329,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         """
         key = self.settings.keyspace.message_ref_key(channel, our_identity, client_address, medium_message_id)
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            members = [_member(member) for member in await awaited(r.lrange(key, 0, -1))]
+            members = [redis_text(member) for member in await awaited(r.lrange(key, 0, -1))]
             return [
                 message_id
                 for message_id in members
@@ -348,10 +348,7 @@ class RecordDeliveryMixin(RecordStoreBase):
             return None
         key = self.settings.keyspace.newest_inbound_key(channel, our_identity, client_address)
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            raw = await awaited(r.get(key))
-        if raw is None:
-            return None
-        return raw.decode() if isinstance(raw, bytes) else raw
+            return await redis_key_text(r, key)
 
     async def record_newest_inbound(
         self,
@@ -376,7 +373,4 @@ class RecordDeliveryMixin(RecordStoreBase):
         An unknown id, or one already swept.
         """
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            raw = await awaited(r.get(self.settings.keyspace.outbound_index_key(channel, outbound_id)))
-        if raw is None:
-            return None
-        return raw.decode() if isinstance(raw, bytes) else raw
+            return await redis_key_text(r, self.settings.keyspace.outbound_index_key(channel, outbound_id))

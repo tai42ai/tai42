@@ -1,4 +1,4 @@
-"""Helpers for building an LLM run's system prompt, extracting its output, and validating it."""
+"""Helpers for building an LLM run's system prompt and validating its structured output."""
 
 from typing import Any
 
@@ -6,32 +6,6 @@ from langchain_core.messages import SystemMessage
 from pydantic import BaseModel
 
 from tai42_kit.utils.data.json_schema_util import inject_int64_bounds, validate_against_json_schema
-
-
-def build_agent_input(*user_messages: str, user_content_kwargs: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Build a LangGraph agent input (``{"messages": [...]}``) from raw text.
-
-    Appends each of *user_messages* as a user turn, coercing each to ``str``. With
-    *user_content_kwargs* (e.g. the provider's prompt-caching breakpoint key) the LAST user
-    turn becomes a single structured text block carrying those keys, earlier turns
-    staying plain strings — a cache breakpoint marks the end of the stable prefix,
-    so it belongs on the final block; with no messages to carry them it raises.
-    On a checkpointed thread the model call keeps only the newest mark (older marks
-    are stripped), so per-turn marking stays within the provider's per-request
-    breakpoint cap.
-    The system prompt is deliberately NOT part of the input: agent input becomes
-    checkpointed conversation state, and the system prompt is per-run model
-    configuration — build it with :func:`build_system_message` and hand it to the
-    graph factory (``create_agent(system_prompt=...)``) so it is applied at the
-    model-call boundary instead of persisted into thread history.
-    """
-    messages: list[dict[str, Any]] = [{"role": "user", "content": str(content)} for content in user_messages]
-    if user_content_kwargs:
-        if not messages:
-            raise ValueError("build_agent_input got user_content_kwargs but no user messages to carry them on")
-        last = messages[-1]
-        last["content"] = [{"type": "text", "text": last["content"], **user_content_kwargs}]
-    return {"messages": messages}
 
 
 def build_system_message(
@@ -55,21 +29,6 @@ def build_system_message(
     if system_content_kwargs:
         return SystemMessage(content=[{"type": "text", "text": system_message, **system_content_kwargs}])
     return SystemMessage(content=system_message)
-
-
-def build_user_output(state: dict[str, Any]) -> str:
-    """The final message's reply text from an agent *state*: ``messages[-1].text``.
-
-    langchain-core's ``BaseMessage.text``: string content as is; for list content, its
-    string items and ``type: "text"`` blocks joined with ``""``. Every other block
-    (thinking, reasoning, tool use, an image, a server-tool result) is never reply text.
-    ``""`` when the state holds no messages; a last item that is not a message raises
-    ``AttributeError``.
-    """
-    messages = state.get("messages", [])
-    if not messages:
-        return ""
-    return messages[-1].text
 
 
 def validate_structured_output(structured: Any, response_format: Any) -> Any:
@@ -113,22 +72,3 @@ def validate_structured_output(structured: Any, response_format: Any) -> Any:
         validate_against_json_schema(emitted, inject_int64_bounds(response_format))
         return emitted
     return structured
-
-
-def extract_structured_output(state: dict[str, Any], response_format: Any) -> Any:
-    """Extract and validate an agent's forced structured output from *state*.
-
-    Reads ``state['structured_response']`` — the value a langgraph agent built
-    with a ``response_format`` writes — and returns it validated via
-    :func:`validate_structured_output`.
-
-    Raises ``RuntimeError`` when a structured output was requested but the agent
-    produced none (missing/``None`` in the final state) — the caller opted into
-    a structured object, so a missing one is a failure, not a silent ``None``.
-    """
-    structured = state.get("structured_response")
-    if structured is None:
-        raise RuntimeError(
-            "response_format was requested but the agent produced no structured_response (missing/None in final state)."
-        )
-    return validate_structured_output(structured, response_format)

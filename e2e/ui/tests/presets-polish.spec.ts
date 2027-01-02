@@ -5,8 +5,9 @@
  * preset is quarantined. Every effect is driven through the live Studio and the
  * real skeleton doors it calls.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { apiHeaders, fillFixedKwargs, seedCredential, uniq } from './helpers';
 import { pickTool } from './pickers';
 
@@ -62,11 +63,15 @@ test.describe('', { tag: declared }, () => {
     const renameDialog = page.getByRole('dialog', { name: `Rename preset — ${base}` });
     await expect(renameDialog).toBeVisible();
     await expect(renameDialog.getByText('Still used by — update these first:')).toBeVisible();
-    await expect(renameDialog.getByRole('list', { name: `Holders of ${base}` })).toContainText(composer);
+    await expect(renameDialog.getByRole('list', { name: `Holders of ${base}` })).toContainText(
+      composer,
+    );
     await expect(renameDialog.getByRole('button', { name: 'Rename' })).toBeDisabled();
   });
 
-  test('version history compare shows the changed path row and per-version tags', async ({ page }) => {
+  test('version history compare shows the changed path row and per-version tags', async ({
+    page,
+  }) => {
     const name = uniq('preset');
     await seedCredential(page);
     await createEchoPreset(page, name, uniq('p1'));
@@ -100,7 +105,10 @@ test.describe('', { tag: declared }, () => {
     await expect(page.getByTestId('version-row-2').getByText(tag)).toBeVisible();
   });
 
-  test('the presets edit-details dialog writes the overlay display name + tags', async ({ page, request }) => {
+  test('the presets edit-details dialog writes the overlay display name + tags', async ({
+    page,
+    request,
+  }) => {
     const name = uniq('preset');
     await seedCredential(page);
     await createEchoPreset(page, name, uniq('payload'));
@@ -122,8 +130,10 @@ test.describe('', { tag: declared }, () => {
     // Read the overlay back through the API twin: the merge-patch wrote both fields.
     await expect
       .poll(async () => {
-        const meta = (await (await request.get('/api/tool-meta', { headers: apiHeaders() })).json()) as {
-          data: { meta: Array<{ tool_name: string; display_name: string | null; tags: string[] }> };
+        const meta = (await (
+          await request.get('/api/tool-meta', { headers: apiHeaders() })
+        ).json()) as {
+          data: { meta: { tool_name: string; display_name: string | null; tags: string[] }[] };
         };
         const row = meta.data.meta.find((r) => r.tool_name === name);
         return row ? { display_name: row.display_name, hasTag: row.tags.includes(tag) } : null;

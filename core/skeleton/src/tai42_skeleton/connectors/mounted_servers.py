@@ -4,7 +4,7 @@ import logging
 
 from tai42_contract.connectors.types import CustomConnectorRecord
 
-from tai42_skeleton.connectors.custom import command_record  # noqa: F401 registers a record's read
+from tai42_skeleton.connectors.custom import command_record  # noqa: F401 - its load registers how a command record is read
 from tai42_skeleton.connectors.custom.entry import custom_connector_entry
 from tai42_skeleton.connectors.custom.store import list_custom_connectors, read_custom_connector
 from tai42_skeleton.connectors.managed_listing import MountedServer, mounted_servers_of

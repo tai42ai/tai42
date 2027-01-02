@@ -17,7 +17,7 @@ from tai42_kit.monitoring import open_run_trace, resolve_trace_context
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.testing import span_to_observation
 
-from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
+from ..bound_monitoring import bound_monitoring_writer
 from ._scripted_chat import ScriptedChatModel, answer
 
 # The names of the records above a model call of a loop, the nearest first.

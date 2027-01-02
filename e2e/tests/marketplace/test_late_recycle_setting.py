@@ -16,8 +16,9 @@ from typing import Any
 import pytest
 
 from tai42_e2e.fixture_catalog import LAMBDA_PACKAGE, LAMBDA_POOL_URL_ENV, LAMBDA_REF
+from tai42_e2e.recycle_rolls import assert_roll_restarted_fleet
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.worker_lives import census_lives
+from tai42_e2e.worker_lives import census_lives, generations_of
 
 from ._market_support import FIXTURE_INDEX_LEG, MarketInstaller, probe_pool_url, wait_every_worker_respawned
 
@@ -85,16 +86,10 @@ async def test_a_recycle_class_setting_an_install_loads_awaits_nothing_until_its
     # Registered now, the key is recycle-class: a change rolls the fleet and the writer exits after replying.
     second = f"redis://{uniq('pool').lower()}"
     changed = await api.post("/api/config/env", json={"env": {LAMBDA_POOL_URL_ENV: second}}, timeout=200.0)
-    roll = changed["recycle"]
-    assert roll is not None, changed
-    assert roll["recycle_stopped"] is None, changed
-    backend_rows = [row for row in roll["recycle"] if row["kind"] == "backend"]
-    assert backend_rows, roll
-    assert all(row["status"] == "recycled" for row in backend_rows), roll
-    assert all(row["keys"] == [LAMBDA_POOL_URL_ENV] for row in roll["recycle"]), roll
-    assert [row["kind"] for row in roll["recycle"] if row["status"] == "self-deferred"] == ["serve"], roll
+    backends, serves = generations_of(before, "backend"), generations_of(before, "serve")
+    assert_roll_restarted_fleet(changed["recycle"], LAMBDA_POOL_URL_ENV, backends, serves)
     assert changed["awaiting_respawn"] == [], changed
-    await wait_every_worker_respawned(stack, before)
+    wait_every_worker_respawned(stack, before)
 
     # The respawned workers bound the new value at boot: nothing awaits on the next reload.
     report = await api.post("/api/fleet/reload-config", json={"targets": None})

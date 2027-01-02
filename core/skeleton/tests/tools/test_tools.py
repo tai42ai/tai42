@@ -8,6 +8,7 @@ from typing import ClassVar, Protocol, cast
 import mcp.types
 import pytest
 from langchain_core.tools import BaseTool
+from langchain_core.tools.base import ArgsSchema
 from pydantic import MISSING, BaseModel, ValidationError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_kit.utils.data.json_schema_util import json_schema_to_pydantic_model
@@ -89,7 +90,7 @@ class _EchoArgs(BaseModel):
 class _EchoTool(BaseTool):
     name: str = "echo"
     description: str = "echo the args back"
-    args_schema: type = _EchoArgs
+    args_schema: ArgsSchema | None = _EchoArgs
 
     def _run(self, x: int, y: str = "hi"):
         return {"x": x, "y": y}

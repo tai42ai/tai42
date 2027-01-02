@@ -14,8 +14,9 @@ synthesis and the fences' ``{"method", "path"}`` context need both.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection, Iterator
-from contextlib import AbstractContextManager, contextmanager
+import inspect
+from collections.abc import Awaitable, Callable, Collection
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -38,6 +39,8 @@ class OperationMetadata:
     name: str
     func: Callable[..., Awaitable[object]]
     summary: str
+    # What the operation says of itself after its docstring, a paragraph each: the words it shares with others.
+    notes: tuple[str, ...] = ()
     # The name the operation's tool face is registered and curated under where it differs from ``name``.
     tool_name: str | None = None
     tags: tuple[str, ...] = ()
@@ -85,6 +88,11 @@ class OperationMetadata:
     tool_refs: ToolRefsExtractor | None = None
 
     @property
+    def description(self) -> str:
+        """What the operation's route and tool say of it: its docstring, then its ``notes``, each from a new line."""
+        return "\n".join(part for part in (inspect.cleandoc(self.func.__doc__ or ""), *self.notes) if part)
+
+    @property
     def face_name(self) -> str:
         """The name of the operation's tool face: its declared ``tool_name``, else its own name."""
         return self.tool_name or self.name
@@ -114,9 +122,8 @@ class OperationRegistry:
     binding's duplicate-name guard — so two operations cannot silently claim one name or one face.
 
     The registry also states whether it is SETTLED, i.e. whether its silence about a
-    name is an answer. A boot/reload tears it down and replays it while the serving
-    loop keeps dispatching, so a reader that must distinguish "not an operation" from
-    "not replayed yet" consults :attr:`settled` rather than guessing from the contents.
+    name is an answer: a started app always holds this package's leaf operations, so an
+    empty surface is one no build has filled yet.
     """
 
     def __init__(self) -> None:
@@ -126,7 +133,6 @@ class OperationRegistry:
         # assignment only on a successful build. A failed build drops it and never touches
         # the committed surface, so the request path never observes a torn rebuild.
         self._generation: StagedGeneration[_OperationGeneration] = StagedGeneration(_OperationGeneration)
-        self._rebuild_depth = 0
 
     def register(self, metadata: OperationMetadata) -> None:
         """Register ``metadata``, raising when its name or its face name is already registered."""
@@ -214,33 +220,10 @@ class OperationRegistry:
         """Run the block; on exit the committed operations are again those registered on entry."""
         return self._generation.committed_kept()
 
-    @contextmanager
-    def rebuilding(self) -> Iterator[None]:
-        """Mark the surface UNSETTLED for the duration of a teardown + replay.
-
-        The boot/reload body wraps the whole rebuild in this — the ``clear()``, the
-        snapshot replay, and the router re-attachment that puts each record's route
-        template back — because a record is only usable once all three have run. It
-        nests (a reload reached from inside another rebuild keeps the mark held until
-        the outermost one finishes) and releases in a ``finally``, so a rebuild that
-        raises cannot leave the surface permanently marked torn.
-        """
-        self._rebuild_depth += 1
-        try:
-            yield
-        finally:
-            self._rebuild_depth -= 1
-
     @property
     def settled(self) -> bool:
-        """Whether this registry's contents are an ANSWER: no rebuild is in flight AND it is non-empty.
-
-        Emptiness alone is decisive: a started app always holds this package's leaf
-        operations, so an empty registry is only ever the cleared half of a rebuild (or
-        an app that never started). Both halves must hold — a rebuild that has already
-        replayed some records is populated but not yet an answer about the rest.
-        """
-        return self._rebuild_depth == 0 and bool(self._generation.committed().by_name)
+        """Whether the committed surface is non-empty."""
+        return bool(self._generation.committed().by_name)
 
 
 # The one process-wide operation registry. The ``@operation`` decorator records

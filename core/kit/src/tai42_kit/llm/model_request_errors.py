@@ -6,7 +6,7 @@ run's caller tells a provider's refusal apart from any other failure by the obje
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, override
 
 from langchain_core.callbacks import AsyncCallbackHandler
 
@@ -21,6 +21,7 @@ class ModelRequestErrorsHandler(AsyncCallbackHandler):
         super().__init__()
         self._errors: list[BaseException] = []
 
+    @override
     async def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:
         """Keep ``error``, raised by a model request."""
         self._errors.append(error)

@@ -9,7 +9,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ReplyWindow
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
 from tai42_channel_whatsapp.channel import WhatsAppChannel
 
 from .conftest import (

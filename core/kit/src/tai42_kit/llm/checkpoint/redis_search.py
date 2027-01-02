@@ -33,10 +33,10 @@ class WholeAnswerIndex(AsyncSearchIndex):
         super().__init__(schema, redis_client=redis_client)
         self._search_client = search_client
 
-    async def search(self, query: Query, query_params: dict[str, Any] | None = None) -> Result:
+    async def search(self, query: Query, query_params: dict[str, str | int | float] | None = None) -> Result:
         """The whole answer to ``query``, which asks for neither scores nor payloads."""
         name = self.schema.index.name
-        reply: Any = await self._search_client.ft(name).search(query.timeout(0), query_params=query_params)  # pyright: ignore[reportArgumentType]
+        reply: Any = await self._search_client.ft(name).search(query.timeout(0), query_params=query_params or {})
         if reply[b"warning"]:
             warnings = "; ".join(warning.decode() for warning in reply[b"warning"])
             raise CheckpointSearchIncompleteError(

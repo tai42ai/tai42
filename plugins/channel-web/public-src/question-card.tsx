@@ -128,8 +128,12 @@ function useDeadlineClock(timeoutAt: string, active: boolean): number {
     const left = Date.parse(timeoutAt) - now;
     if (!Number.isFinite(left) || left <= 0) return;
     const delay = left > COUNTDOWN_MS ? left - COUNTDOWN_MS : 1000;
-    const timer = setTimeout(() => setNow(Date.now()), delay);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(() => {
+      setNow(Date.now());
+    }, delay);
+    return () => {
+      clearTimeout(timer);
+    };
   }, [active, timeoutAt, now]);
   return now;
 }
@@ -143,7 +147,8 @@ function useDeadlineClock(timeoutAt: string, active: boolean): number {
  */
 function useSettleFocus(live: boolean): {
   cardRef: RefObject<HTMLDivElement | null>;
-  hadFocus: RefObject<boolean>;
+  onFocus: () => void;
+  onBlur: () => void;
 } {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const hadFocus = useRef(false);
@@ -152,7 +157,13 @@ function useSettleFocus(live: boolean): {
     if (wasLive.current && !live && hadFocus.current) cardRef.current?.focus();
     wasLive.current = live;
   }, [live]);
-  return { cardRef, hadFocus };
+  const onFocus = useCallback(() => {
+    hadFocus.current = true;
+  }, []);
+  const onBlur = useCallback(() => {
+    hadFocus.current = false;
+  }, []);
+  return { cardRef, onFocus, onBlur };
 }
 
 /** The settled-state badge: answered, expired (past its deadline on the card's own
@@ -231,7 +242,7 @@ export function QuestionCard({
   const badgeWords = resolveBadges(status);
   const countdownWords = resolveCountdown(status?.countdown);
 
-  const { cardRef, hadFocus } = useSettleFocus(live);
+  const { cardRef, onFocus, onBlur } = useSettleFocus(live);
 
   const submit = useCallback(
     (answer: unknown) => {
@@ -259,12 +270,8 @@ export function QuestionCard({
         dir="auto"
         ref={cardRef}
         tabIndex={-1}
-        onFocus={() => {
-          hadFocus.current = true;
-        }}
-        onBlur={() => {
-          hadFocus.current = false;
-        }}
+        onFocus={onFocus}
+        onBlur={onBlur}
       >
         <div className="tcw-question-head">
           <p className="tcw-text">{question.question}</p>

@@ -258,16 +258,9 @@ class _TemplateJqMixin(_StatesServiceBase):
     ) -> list[dict[str, Any]]:
         """The op batch an ``update``-purpose ``template_jq`` program ``name`` authors for ``subject`` in a unit.
 
-        Runs the program's jq over the record's attached subtree (its ``.``) — served from the bound
-        unit's projection, else the committed store — with ``$input`` and the
-        attachment's ``$parameters``/``$declarations`` bound and the sibling ``tjq_<name>``
-        input-program prelude, and returns the template-relative op batch rebased under the
-        attachment path, which the unit projects. When the program
-        DECLARES ``params`` they are the contract for its ``.input`` object: ``input`` must be an
-        object carrying exactly those keys (a value may be null) — a missing or undeclared key is a
-        loud :class:`ValueValidationError`; a program that declares none accepts any ``input``. An
-        ``input``-purpose name, or a jq that does not return an op batch, is a
-        :class:`ValueValidationError`.
+        The record is served from the bound unit's projection, else the committed store, and the batch is
+        rebased under the attachment path, which the unit projects. What the program is given and what it
+        refuses are :meth:`apply_template_jq`'s.
         """
         version = (await self._admit_subject(state, subject)).version
         resolved = await self._resolve_template_jq(state, version, name, purpose="update")

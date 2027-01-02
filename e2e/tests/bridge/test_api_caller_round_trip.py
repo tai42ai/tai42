@@ -25,7 +25,7 @@ import pytest
 
 from tai42_e2e.echo_routes import ECHO_START, ECHO_TOOL
 from tai42_e2e.keys import create_service_owner, mint_key_for
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import BridgeHarness, wait_record_status
 

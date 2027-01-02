@@ -64,7 +64,7 @@ async def test_a_background_tool_gets_its_inputs_named_as_arqs_own_arguments(
     stub_app: StubApp, queue: Any, bind_pool: Any
 ) -> None:
     bind_pool(queue)
-    stub_app.tools.reply.return_value = "done"
+    stub_app.tool_reply.return_value = "done"
     _kind, async_task = stub_app.extensions.registered["async_task"]
     branch = async_task(_tool_with_arqs_names, "named", "doc")
 
@@ -72,7 +72,7 @@ async def test_a_background_tool_gets_its_inputs_named_as_arqs_own_arguments(
     async with built_worker("--burst") as runtime:
         await asyncio.wait_for(runtime.run_on_loop(), 5)
 
-    stub_app.tools.reply.assert_awaited_once_with("named", {"function": "f", "ctx": "c"})
+    stub_app.tool_reply.assert_awaited_once_with("named", {"function": "f", "ctx": "c"})
     assert await backend_tools().backend_task_result(job_id) == "done"
 
 
@@ -205,7 +205,7 @@ async def test_a_failed_run_is_read_back_with_its_outcome_and_its_reply(
     stub_app: StubApp, queue: Any, bind_pool: Any
 ) -> None:
     bind_pool(queue)
-    stub_app.tools.reply.side_effect = RunTerminalFailed(
+    stub_app.tool_reply.side_effect = RunTerminalFailed(
         {"status": "error", "code": 7}, reply="Try again tomorrow.", run_delivery_id="run-1"
     )
     ref = await submit_job()
@@ -240,4 +240,4 @@ async def test_a_job_whose_worker_died_inside_it_is_told_as_a_cut_run(
     with pytest.raises(TaskRunCutError, match=rf"^job {ref.job_id}: the run was cut ") as raised:
         await ArqTaskDoor().wait(ref, 5)
     assert isinstance(raised.value.__cause__, TaskFailedError)
-    stub_app.tools.reply.assert_not_awaited()
+    stub_app.tool_reply.assert_not_awaited()

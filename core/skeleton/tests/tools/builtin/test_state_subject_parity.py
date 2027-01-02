@@ -12,6 +12,7 @@ import json
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from tai42_contract.states import StateAttach, StateBinding, StateSubject
@@ -19,6 +20,7 @@ from tai42_contract.states.errors import StateNotFoundError, SubjectRefusedError
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app.facets.states import StatesFacet
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.states.service import state_context
 from tai42_skeleton.tools.builtin import states as builtin_states
 from tai42_skeleton.tools.state_binding import RunAttach, _Owners, run_attaches
@@ -76,12 +78,12 @@ async def test_a_binding_and_a_state_tool_give_the_same_verdict_per_reference(
     probe_state_facet: StatesFacet, bind_app: Any, ref: dict[str, Any], with_context: bool
 ) -> None:
     states = _RecordingStates(probe_state_facet)
-    app = SimpleNamespace(states=states, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))
+    app = Mock(spec=TaiMCP, states=states, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))
     bind_app(app)
     attach = _attach(ref)
 
     async def through_binding() -> Any:
-        return await binding_subject(app, _Owners(), attach, {})  # type: ignore[arg-type]
+        return await binding_subject(app, _Owners(), attach, {})
 
     async def through_tool() -> Any:
         await builtin_states.state_read("probe-state", subject=ref)
@@ -103,12 +105,12 @@ async def test_a_binding_resolves_a_mapping_subject_with_no_store_statement(
     bind_app: Any,
     ref: dict[str, Any],
 ) -> None:
-    app = SimpleNamespace(states=probe_state_facet, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))
+    app = Mock(spec=TaiMCP, states=probe_state_facet, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))
     bind_app(app)
     attach = _attach(ref)
     states_pg.executed.clear()
     with state_context(HOOK_CONTEXT):
-        await binding_subject(app, _Owners(), attach, {})  # type: ignore[arg-type]
+        await binding_subject(app, _Owners(), attach, {})
     assert states_pg.executed == []
 
 

@@ -25,7 +25,7 @@ from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
-from .fake_service_store import _STATE, FakeStatesStore, _subject
+from .fake_service_store import _STATE, FakeStatesStore, _subject, fake_store_of
 
 pytestmark = pytest.mark.usefixtures("door_context")
 
@@ -97,7 +97,7 @@ def svc(monkeypatch: pytest.MonkeyPatch):
     _STORED_PROGRAMS.update(_STORED_PROGRAMS_BASE)
     install_held_stored_files(monkeypatch, InMemoryTextStorage.sharing(_STORED_PROGRAMS))
     with tai42_app.bound(_FakeApp()):
-        yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+        yield StatesService(store=FakeStatesStore())
 
 
 async def _attached(svc: StatesService, template: StateTemplateDocument = _TEMPLATE) -> None:
@@ -140,7 +140,7 @@ async def test_input_program_on_an_empty_record_is_not_an_error(svc: StatesServi
 async def test_input_program_returns_a_value_without_writing(svc: StatesService) -> None:
     await _attached(svc)
     await _seed_ledger(svc, [{"id": "a"}, {"id": "b"}])
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     before = len(store.applied_origins)
     result = await svc.eval_template_jq(_STATE.name, _subject(), "count", {})
     assert result.value == 2
@@ -251,7 +251,7 @@ async def test_update_with_declared_params_validates_the_input_object(svc: State
 async def test_apply_origin_carries_the_template_jq_name(svc: StatesService) -> None:
     await _attached(svc)
     await _seed_ledger(svc, [{"id": "a"}])
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     await svc.apply_template_jq(
         _STATE.name, _subject(), "add", {"id": "b"}, op_id=None, origin=WriteOrigin(meta={"template_jq": "add"})
     )

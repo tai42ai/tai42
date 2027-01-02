@@ -169,6 +169,31 @@ async def admit_channel_send(
     return None
 
 
+async def _fail_and_notify(
+    store: ConversationRecordStore,
+    record: ConversationRecord,
+    channel: Channel,
+    attempts: int,
+    token: str,
+    settings: ConversationsSettings,
+) -> int:
+    """Fail a record with nothing sent, and tell the participant when THIS worker's write terminalised it.
+
+    Returns the failed write's code.
+    """
+    failed = await store.mark_failed(
+        record.message_id,
+        attempts,
+        time.time(),
+        token,
+        sends=[],
+        retention_ttl_seconds=settings.answer_retention_ttl_seconds,
+    )
+    if notice_due(failed, refused=True):
+        await notify_refusal(store, record, channel)
+    return failed.code
+
+
 async def _refuse_oversized_answer(
     store: ConversationRecordStore,
     record: ConversationRecord,
@@ -193,17 +218,7 @@ async def _refuse_oversized_answer(
         settings.max_outbound_chunks,
         door_channel(record.door),
     )
-    failed = await store.mark_failed(
-        record.message_id,
-        attempts,
-        time.time(),
-        token,
-        sends=[],
-        retention_ttl_seconds=settings.answer_retention_ttl_seconds,
-    )
-    if notice_due(failed, refused=True):
-        await notify_refusal(store, record, channel)
-    return failed.code
+    return await _fail_and_notify(store, record, channel, attempts, token, settings)
 
 
 async def _refuse_unrenderable_parts(
@@ -230,17 +245,7 @@ async def _refuse_unrenderable_parts(
         missing,
         door_channel(record.door),
     )
-    failed = await store.mark_failed(
-        record.message_id,
-        attempts,
-        time.time(),
-        token,
-        sends=[],
-        retention_ttl_seconds=settings.answer_retention_ttl_seconds,
-    )
-    if notice_due(failed, refused=True):
-        await notify_refusal(store, record, channel)
-    return failed.code
+    return await _fail_and_notify(store, record, channel, attempts, token, settings)
 
 
 async def _refuse_undrawable_part(
@@ -270,17 +275,7 @@ async def _refuse_undrawable_part(
         door_channel(record.door),
         refusal,
     )
-    failed = await store.mark_failed(
-        record.message_id,
-        attempts,
-        time.time(),
-        token,
-        sends=[],
-        retention_ttl_seconds=settings.answer_retention_ttl_seconds,
-    )
-    if notice_due(failed, refused=True):
-        await notify_refusal(store, record, channel)
-    return failed.code
+    return await _fail_and_notify(store, record, channel, attempts, token, settings)
 
 
 __all__ = ["admit_channel_send", "notice_due", "notify_refusal", "unsupported_rich_capability"]

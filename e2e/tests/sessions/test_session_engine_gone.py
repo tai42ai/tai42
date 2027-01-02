@@ -32,8 +32,8 @@ from tai42_e2e.session_rows import state, turn_row
 from tai42_e2e.session_setup import close, opened, person, person_key, template
 from tai42_e2e.session_store import pending_commands, stored_writes, written_commands
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.engine import ENGINE_GONE_TEXT
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
@@ -430,7 +430,7 @@ async def test_a_report_during_attach_over_the_open_turn_is_read_as_gone_with_th
     session_id = await opened(api, await template(api, uniq, keep_running=True, kind_settings=script))
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "long"})
     await event(api, session_id, "background.started")
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
 
     ended = await event(api, session_id, "turn.ended", deadline=TAKE_OVER_DEADLINE)
     assert (ended["data"]["stopped"], ended["data"]["cause"]) == (True, "worker lost")
@@ -449,7 +449,7 @@ async def test_a_report_during_attach_with_nothing_open_writes_the_kind_s_messag
     api = person(sessions_takeover_stack, uniq)
     script = {"engine_gone_at": "attach", "attach_state": "idle"}
     session_id = await opened(api, await template(api, uniq, keep_running=True, kind_settings=script))
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
 
     await event(api, session_id, "error", deadline=TAKE_OVER_DEADLINE)
     assert await _errors(api, session_id) == [GONE_ERROR]

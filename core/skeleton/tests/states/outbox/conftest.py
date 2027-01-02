@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, LiteralString
 
 import pytest
+from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.states import AttachBody, StateTemplateDocument
 from tai42_contract.states.models import (
@@ -67,8 +68,10 @@ class OutboxBed:
     state: str
     held: list[tuple[int, bool, bool]] = field(default_factory=list)
 
-    def subject(self, key: str = "t1", *, target_kind: str = "agent", target_name: str = "a") -> StateSubject:
-        return StateSubject(target_kind=target_kind, target_name=target_name, kind="thread", key=key)  # type: ignore[arg-type]
+    def subject(
+        self, key: str = "t1", *, target_kind: ConversationTargetKind = "agent", target_name: str = "a"
+    ) -> StateSubject:
+        return StateSubject(target_kind=target_kind, target_name=target_name, kind="thread", key=key)
 
     def write(self, subject: StateSubject, ops: list[dict[str, Any]], *, run_id: str | None = None) -> StateBatchWrite:
         return StateBatchWrite(

@@ -1,0 +1,14 @@
+{
+  "entry": [
+    // The workflows and the composite action start these; `!` marks what runs in production.
+    "commitlint.config.mjs!",
+    ".github/actions/first-party-npm-majors/check.mjs!",
+    "**/*.test.mjs",
+  ],
+  "project": ["**/*.{ts,tsx,mts,cts,js,mjs,cjs}!"],
+  // Install roots with a configuration of their own.
+  "ignore": ["plugins/channel-web/**", "e2e/**", "scripts/release-please/**"],
+  // Run where this root holds neither: `playwright` in the e2e workspace, `build`, a script, in the Studio's checkout.
+  "ignoreBinaries": ["playwright", "build"],
+  "ignoreExportsUsedInFile": true,
+}

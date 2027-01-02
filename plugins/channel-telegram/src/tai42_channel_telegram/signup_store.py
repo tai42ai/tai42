@@ -7,9 +7,9 @@
 from __future__ import annotations
 
 import secrets
-from typing import cast
 
 from pydantic import BaseModel, ConfigDict
+from tai42_kit.clients.redis_text import redis_key_text
 
 from tai42_channel_telegram.correlation import redis_ctx
 
@@ -41,7 +41,7 @@ async def open_ticket(manager_username: str) -> str:
 async def read_ticket(ticket: str) -> SignupTicket | None:
     """What ``ticket`` holds, or ``None`` where it stands no more."""
     async with redis_ctx() as r:
-        raw = cast("str | None", await r.get(f"{_TICKET_PREFIX}{ticket}"))
+        raw = await redis_key_text(r, f"{_TICKET_PREFIX}{ticket}")
     return None if raw is None else SignupTicket.model_validate_json(raw)
 
 
@@ -57,7 +57,7 @@ async def start_in_chat(ticket: str, chat_id: int) -> bool:
 async def record_created_bot(chat_id: int, bot_id: str, username: str) -> bool:
     """Write the bot created in the chat onto the chat's ticket; ``False`` where the chat has none standing."""
     async with redis_ctx() as r:
-        ticket = cast("str | None", await r.get(f"{_CHAT_PREFIX}{chat_id}"))
+        ticket = await redis_key_text(r, f"{_CHAT_PREFIX}{chat_id}")
     return ticket is not None and await _write(ticket, {"bot_id": bot_id, "username": username})
 
 

@@ -41,7 +41,9 @@ describe('useChatStream', () => {
 
     const { result } = renderHook(() => useChatStream('site-alpha', 0));
 
-    await waitFor(() => expect(result.current.backlogLoaded).toBe(true));
+    await waitFor(() => {
+      expect(result.current.backlogLoaded).toBe(true);
+    });
     expect(result.current.connected).toBe(true);
     expect(result.current.items).toHaveLength(1);
   });
@@ -53,8 +55,12 @@ describe('useChatStream', () => {
 
     const { result } = renderHook(() => useChatStream('site-alpha', 0));
 
-    await waitFor(() => expect(api.openChatStream).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(result.current.backlogLoaded).toBe(true));
+    await waitFor(() => {
+      expect(api.openChatStream).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(result.current.backlogLoaded).toBe(true);
+    });
     expect(result.current.items).toHaveLength(1);
   });
 
@@ -66,7 +72,9 @@ describe('useChatStream', () => {
 
     const { result } = renderHook(() => useChatStream('site-alpha', 0));
 
-    await waitFor(() => expect(result.current.items.some((item) => item.id === 'm2')).toBe(true));
+    await waitFor(() => {
+      expect(result.current.items.some((item) => item.id === 'm2')).toBe(true);
+    });
     expect(result.current.items.map((item) => item.id)).toEqual(['m2']);
     expect(result.current.visitorId).toBe('visitor-2');
   });
@@ -103,7 +111,9 @@ describe('useChatStream', () => {
 
     const { result } = renderHook(() => useChatStream('site-alpha', 0));
 
-    await waitFor(() => expect(result.current.sessionExpired).toBe(true));
+    await waitFor(() => {
+      expect(result.current.sessionExpired).toBe(true);
+    });
     expect(api.openChatStream).toHaveBeenCalledTimes(1);
   });
 
@@ -114,7 +124,9 @@ describe('useChatStream', () => {
 
     const { result } = renderHook(() => useChatStream('site-alpha', 0));
 
-    await waitFor(() => expect(result.current.disabled).toBe(true));
+    await waitFor(() => {
+      expect(result.current.disabled).toBe(true);
+    });
     expect(api.openChatStream).toHaveBeenCalledTimes(1);
   });
 
@@ -123,7 +135,9 @@ describe('useChatStream', () => {
 
     const { result } = renderHook(() => useChatStream('site-alpha', 0));
 
-    await waitFor(() => expect(result.current.error?.message).toMatch(/malformed/));
+    await waitFor(() => {
+      expect(result.current.error?.message).toMatch(/malformed/);
+    });
     expect(result.current.items).toHaveLength(0);
   });
 
@@ -132,15 +146,21 @@ describe('useChatStream', () => {
     api.openChatStream.mockResolvedValue(feed.stream);
 
     const { result } = renderHook(() => useChatStream('site-alpha', 0));
-    await waitFor(() => expect(result.current.connected).toBe(true));
+    await waitFor(() => {
+      expect(result.current.connected).toBe(true);
+    });
 
     feed.push(frame('chat.message', { id: 'm1' }));
-    await waitFor(() => expect(result.current.error?.message).toMatch(/malformed/));
+    await waitFor(() => {
+      expect(result.current.error?.message).toMatch(/malformed/);
+    });
 
     // One bad entry on a healthy stream must not leave the page wearing "part of
     // this conversation couldn't be shown" for the life of the tab.
     feed.push(HELLO);
-    await waitFor(() => expect(result.current.error).toBeNull());
+    await waitFor(() => {
+      expect(result.current.error).toBeNull();
+    });
     expect(result.current.items).toHaveLength(1);
   });
 
@@ -149,17 +169,21 @@ describe('useChatStream', () => {
     api.openChatStream.mockResolvedValue(feed.stream);
 
     const { result } = renderHook(() => useChatStream('site-alpha', 0));
-    await waitFor(() => expect(result.current.connected).toBe(true));
+    await waitFor(() => {
+      expect(result.current.connected).toBe(true);
+    });
     expect(result.current.working).toBeNull();
 
     feed.push(BACKLOG_DONE);
     feed.push(frame('chat.working', { id: '1-0', active: true, ttl: 10 }));
-    await waitFor(() =>
-      expect(result.current.working).toEqual({ id: '1-0', active: true, ttlSeconds: 10 }),
-    );
+    await waitFor(() => {
+      expect(result.current.working).toEqual({ id: '1-0', active: true, ttlSeconds: 10 });
+    });
 
     feed.push(frame('chat.working', { id: '2-0', active: false, ttl: 10 }));
-    await waitFor(() => expect(result.current.working?.active).toBe(false));
+    await waitFor(() => {
+      expect(result.current.working?.active).toBe(false);
+    });
     expect(result.current.items).toHaveLength(0);
   });
 
@@ -170,12 +194,16 @@ describe('useChatStream', () => {
     const { result, rerender } = renderHook(({ epoch }) => useChatStream('site-alpha', epoch), {
       initialProps: { epoch: 0 },
     });
-    await waitFor(() => expect(result.current.working?.active).toBe(true));
+    await waitFor(() => {
+      expect(result.current.working?.active).toBe(true);
+    });
 
     api.openChatStream.mockResolvedValue(open(BACKLOG_DONE));
     rerender({ epoch: 1 });
 
-    await waitFor(() => expect(result.current.backlogLoaded).toBe(true));
+    await waitFor(() => {
+      expect(result.current.backlogLoaded).toBe(true);
+    });
     expect(result.current.working).toBeNull();
   });
 
@@ -194,14 +222,18 @@ describe('useChatStream', () => {
     const { result, rerender } = renderHook(({ epoch }) => useChatStream('site-alpha', epoch), {
       initialProps: { epoch: 0 },
     });
-    await waitFor(() => expect(result.current.backlogLoaded).toBe(true));
+    await waitFor(() => {
+      expect(result.current.backlogLoaded).toBe(true);
+    });
     expect(result.current.items).toHaveLength(1);
     expect(result.current.reactions.get('m1')).toEqual({ in: ['👍'], out: [] });
 
     api.openChatStream.mockResolvedValue(open(BACKLOG_DONE));
     rerender({ epoch: 1 });
 
-    await waitFor(() => expect(result.current.backlogLoaded).toBe(true));
+    await waitFor(() => {
+      expect(result.current.backlogLoaded).toBe(true);
+    });
     expect(result.current.reactions.size).toBe(0);
   });
 
@@ -212,7 +244,9 @@ describe('useChatStream', () => {
 
     const { result } = renderHook(() => useChatStream('site-alpha', 0));
 
-    await waitFor(() => expect(result.current.backlogLoaded).toBe(true));
+    await waitFor(() => {
+      expect(result.current.backlogLoaded).toBe(true);
+    });
     expect(api.openChatStream).toHaveBeenCalledTimes(2);
   });
 
@@ -221,12 +255,16 @@ describe('useChatStream', () => {
     const { result, rerender } = renderHook(({ epoch }) => useChatStream('site-alpha', epoch), {
       initialProps: { epoch: 0 },
     });
-    await waitFor(() => expect(result.current.items).toHaveLength(1));
+    await waitFor(() => {
+      expect(result.current.items).toHaveLength(1);
+    });
 
     api.openChatStream.mockResolvedValue(open(BACKLOG_DONE));
     rerender({ epoch: 1 });
 
-    await waitFor(() => expect(result.current.backlogLoaded).toBe(true));
+    await waitFor(() => {
+      expect(result.current.backlogLoaded).toBe(true);
+    });
     expect(result.current.items).toHaveLength(0);
   });
 });

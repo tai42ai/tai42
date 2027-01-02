@@ -92,7 +92,7 @@ class CrontabCadence(BaseModel):
         rest: dict[str, Any] = {key: value for key, value in mapping.items() if key != "expression"}
         expression: Any = mapping["expression"]
         if not isinstance(expression, str):
-            raise ValueError("a crontab expression is a string")  # noqa: TRY004 pydantic reports ValueError
+            raise ValueError("a crontab expression is a string")  # noqa: TRY004 - a before-hook: `expression` is no declared field, and pydantic reports a ValueError alone as a refusal
         parts = expression.split()
         if len(parts) != 5:
             raise ValueError(

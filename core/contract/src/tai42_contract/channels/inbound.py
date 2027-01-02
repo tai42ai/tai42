@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, field_validator
 
 from tai42_contract.entry_params import validate_entry_params
 
@@ -129,15 +129,8 @@ class InboundBridge(BaseModel):
     reply_to_medium_message_id: str | None
     bridge_text: str
     owns_retry_notice: bool = False
-    params: dict[str, str] | None = None
+    params: Annotated[dict[str, str], AfterValidator(validate_entry_params)] | None = None
     locale: str | None = None
-
-    @field_validator("params")
-    @classmethod
-    def _check_params(cls, value: dict[str, str] | None) -> dict[str, str] | None:
-        if value is None:
-            return None
-        return validate_entry_params(value)
 
 
 class MessageReactionIn(BaseModel):

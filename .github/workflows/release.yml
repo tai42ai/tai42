@@ -5,7 +5,7 @@ on:
     # Component tags only: tai42-<package>-v<version> (incl. tai42-e2e-v*). A
     # bare v* tag never matches — the packages cannot share one bare v* scheme. The
     # npm package's tag is release-npm.yml's.
-    tags: ["tai42-*-v*", "!tai42-e2e-playwright-target-v*"]
+    tags: ['tai42-*-v*', '!tai42-e2e-playwright-target-v*']
 
 permissions:
   contents: read
@@ -32,13 +32,13 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
-        ports: ["5432:5432"]
+        ports: ['5432:5432']
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 2s
           --health-timeout 3s --health-retries 20
       redis:
         image: mirror.gcr.io/library/redis:7-alpine
-        ports: ["6379:6379"]
+        ports: ['6379:6379']
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
@@ -57,7 +57,7 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
-          version: "0.11.26"
+          version: '0.11.26'
           enable-cache: true
       - run: uv python install 3.13
       - name: Resolve component + assert tag matches descriptor version

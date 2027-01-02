@@ -1,5 +1,7 @@
-"""A kind whose item ships a connector its declaration does not name as its sign-in: its registration fails this
-import."""
+"""A kind whose item ships a connector its declaration does not name as its sign-in.
+
+Its registration fails this import.
+"""
 
 from __future__ import annotations
 

@@ -38,7 +38,6 @@ from tai42_contract.interactions import chained_lineage
 from tai42_kit.interactions._park_scripts import (
     BUFFER_SCRIPT,
     EXTEND_HORIZON_SCRIPT,
-    EXTEND_STEP_SCRIPT,
     EXTEND_TOMBSTONE_SCRIPT,
     FINALIZE_SCRIPT,
     MEMBER_ANSWERED,
@@ -247,8 +246,8 @@ class ParkIndex(ResolvedSteps):
         ``other_steps``: consumer fields this write puts onto the barriers of steps it neither parks nor ends. A
         barrier that is gone is never created: it refuses the park where the park depends on it, else it is skipped.
         The park's barrier and live set are given at least the life every barrier it depends on has left at this
-        write, whatever ``barrier_ttl`` is. Where one of those grows later, the park grows by :meth:`extend_step` alone.
-        An entry another step's ``deadline_for`` names takes that step's deadline as the park is written.
+        write, whatever ``barrier_ttl`` is. An entry another step's ``deadline_for`` names takes that step's deadline
+        as the park is written.
 
         ``waiter``: the run that waits for the step's end, added to its waiters unless one of its chain key is there.
         A step parked again keeps its waiters, and so does one that ``replaces`` another, which takes that one's. Each
@@ -684,26 +683,6 @@ class ParkIndex(ResolvedSteps):
                 ),
             )
         return outcome == 1
-
-    async def extend_step(self, thread_id: str, step: str, ttl_seconds: int) -> bool:
-        """Grow a live barrier's and its thread's live set's TTLs to ``ttl_seconds``; never shrink one.
-
-        The step's entries and deadlines stay as they are, and so does the life of a step that depends on it. Returns
-        ``False`` (nothing written) when the barrier is gone.
-        """
-        async with self._client() as client:
-            extended = await cast(
-                "Awaitable[int]",
-                client.eval(
-                    EXTEND_STEP_SCRIPT,
-                    2,
-                    self.barrier_key(thread_id, step),
-                    self.live_set_key(thread_id),
-                    str(ttl_seconds),
-                    self.waited_by_prefix,
-                ),
-            )
-        return bool(extended)
 
     @staticmethod
     def entry_coordinates(entry: Mapping[str, Any]) -> tuple[str, str]:

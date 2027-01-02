@@ -26,7 +26,7 @@ from tai42_e2e.session_log import event, events_named
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 from ._claude_support import (
     DONE,
@@ -43,7 +43,12 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [
+    pytest.mark.backendless,
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"),
+    SCRIPTED_LEG,
+]
 
 #: The engine's question for the sign-in's code, around the address the binary printed.
 _SIGNIN_QUESTION = re.compile(

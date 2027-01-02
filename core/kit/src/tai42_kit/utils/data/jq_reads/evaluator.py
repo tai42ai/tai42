@@ -235,7 +235,7 @@ class _Analysis:
             condition = Narrowing.scoped(condition._replace(value=self._refined(condition.value)), start)
         return condition
 
-    def _eval_identity(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
+    def _eval_identity(self, _node: SyntaxNode, v: Value, _env: Scope) -> Value:
         return v
 
     def _eval_pipe(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
@@ -431,19 +431,19 @@ class _Analysis:
                 value = self._refined(value)
         return value
 
-    def _take_key(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
+    def _take_key(self, node: SyntaxNode, _v: Value, _env: Scope) -> Callable[[Value], Value]:
         step = self._path_steps.written_key if id(node) in self._written else self._path_steps.key
         return lambda target: step(target, node.name)
 
-    def _take_number_index(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
+    def _take_number_index(self, node: SyntaxNode, _v: Value, _env: Scope) -> Callable[[Value], Value]:
         step = ElementStep(node.name)
         return lambda target: self._path_steps.element(target, step, iterate=False)
 
-    def _take_number_indexes(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
+    def _take_number_indexes(self, node: SyntaxNode, _v: Value, _env: Scope) -> Callable[[Value], Value]:
         step = ElementStep(node.name)
         return lambda target: self._path_steps.elements(target, step)
 
-    def _take_iterate(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
+    def _take_iterate(self, _node: SyntaxNode, _v: Value, _env: Scope) -> Callable[[Value], Value]:
         step = self._narrowing.iteration_step()
         return lambda target: self._path_steps.element(target, step, iterate=True)
 
@@ -463,14 +463,14 @@ class _Analysis:
             self.reads.consume(self.eval(bound, v, env))
         return self._path_steps.slice
 
-    def _eval_recurse(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
+    def _eval_recurse(self, _node: SyntaxNode, v: Value, _env: Scope) -> Value:
         self.reads.consume(v)
         return computed("any")
 
-    def _eval_number(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
+    def _eval_number(self, node: SyntaxNode, _v: Value, _env: Scope) -> Value:
         return self._literal(node)
 
-    def _eval_literal(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
+    def _eval_literal(self, node: SyntaxNode, _v: Value, _env: Scope) -> Value:
         # A ``literal`` node with no name is the empty array ``[]``.
         return self._literal(node)
 
@@ -485,7 +485,7 @@ class _Analysis:
             entry = self._literals[id(node)] = (node, _known(literal_value(node)))
         return entry[1]
 
-    def _eval_var(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
+    def _eval_var(self, node: SyntaxNode, _v: Value, env: Scope) -> Value:
         binding = env.variable(node.name)
         if binding is not None:
             return self._narrowing.variable(binding)
@@ -527,7 +527,7 @@ class _Analysis:
                     self.reads.consume(self.eval(forgotten.node, argument_input(summary.input), forgotten.env))
         return self._recursions.use(summary)
 
-    def _eval_unknown_filter(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
+    def _eval_unknown_filter(self, _node: SyntaxNode, v: Value, _env: Scope) -> Value:
         """A filter of unknown output: it may read its input, so it is consumed."""
         self.reads.consume(v)
         return computed("any")

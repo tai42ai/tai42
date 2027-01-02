@@ -216,8 +216,8 @@ async def test_tail_stall_raises_runtime_error(stub_app, monkeypatch: pytest.Mon
         async def xrevrange(self, key, count=None):
             return []
 
-        # ``min``/``max`` mirror the redis-py xrange(name, min, max, count) client signature.
-        async def xrange(self, key, min="-", max="+", count=None):  # noqa: A002
+        # ``bounds`` are redis-py's ``min`` and ``max``, which the plugin passes by name.
+        async def xrange(self, key, count=None, **bounds):
             return []
 
         async def xread(self, streams, block=None):

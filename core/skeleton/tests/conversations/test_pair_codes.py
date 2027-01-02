@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from tai42_contract.conversations import PairCodeInvalidError, PairCodeOwnConversationError
@@ -26,7 +27,7 @@ _CODE_RE = re.compile(r"^LINK-[A-Z0-9]{8}$")
 
 
 def _conversation(**over) -> MintingConversation:
-    base = {
+    base: dict[str, Any] = {
         "target_kind": "agent",
         "target_name": "assistant",
         "route_name": "line-a",
@@ -35,7 +36,7 @@ def _conversation(**over) -> MintingConversation:
         "address": "+15550002222",
     }
     base.update(over)
-    return MintingConversation(**base)  # type: ignore[arg-type]
+    return MintingConversation(**base)
 
 
 _OTHER_CHAT = _conversation(address="+15550003333")

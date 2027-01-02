@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 from tai42_kit.clients.impl.curl import CurlClient
 
-from .._event_loops import on_every_loop  # noqa: TID252 shared with the sandbox host tests
+from .._event_loops import on_every_loop
 
 _caller: contextvars.ContextVar[object] = contextvars.ContextVar("caller")
 

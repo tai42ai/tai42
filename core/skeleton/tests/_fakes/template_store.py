@@ -8,16 +8,13 @@ from tai42_contract.template import TemplatedText
 
 
 class RecordingTemplateStore:
-    """Answers every fetch, schema read and render with fixed text naming its input, and keeps
+    """Answers every schema read and render with fixed text naming its input, and keeps
     each upload, each delete (inside its ``standing`` hold) and whether the cache was cleared."""
 
     def __init__(self) -> None:
         self.uploaded: dict[str, str] = {}
         self.deleted: list[str] = []
         self.cleared = False
-
-    async def fetch_template(self, template_id: str) -> str:
-        return f"content of {template_id}"
 
     async def get_template_schema(self, content: str | None = None, template_id: str | None = None) -> dict:
         return {"vars": ["name"]}

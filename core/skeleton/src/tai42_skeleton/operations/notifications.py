@@ -27,9 +27,9 @@ so it is NOT authority-changing and stays a plain (includable) projected tool.
 from __future__ import annotations
 
 import warnings
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from tai42_contract.channels import (
     ChannelNotification,
     ChannelTemplate,
@@ -136,7 +136,8 @@ with warnings.catch_warnings():
                 "exclusive with template, sections and schema; may combine with media and location."
             ),
         )
-        sections: list[OptionSection] | None = Field(
+        # Each rich field is bounded by the contract's own check of it, as on a turn's answer.
+        sections: Annotated[list[OptionSection] | None, AfterValidator(check_sections)] = Field(
             default=None,
             description=(
                 "Optional SECTIONED tappable options — titled groups of reply rows, the sectioned alternative to "
@@ -146,7 +147,7 @@ with warnings.catch_warnings():
                 "exclusive with options, template and schema; may combine with media and location."
             ),
         )
-        header: MediaItem | None = Field(
+        header: Annotated[MediaItem | None, AfterValidator(check_header)] = Field(
             default=None,
             description=(
                 "Optional single display-media header above an interactive message. It COMPOSES an interactive "
@@ -154,7 +155,7 @@ with warnings.catch_warnings():
                 "capability (no separate flag) and mutually exclusive with template."
             ),
         )
-        footer: str | None = Field(
+        footer: Annotated[str | None, AfterValidator(check_footer)] = Field(
             default=None,
             description=(
                 "Optional short trailing line under an interactive message. Like the header it COMPOSES an "
@@ -162,7 +163,7 @@ with warnings.catch_warnings():
                 "capability (no separate flag) and mutually exclusive with template."
             ),
         )
-        schema: dict[str, Any] | None = Field(  # pyright: ignore[reportIncompatibleMethodOverride]
+        schema: dict[str, Any] | None = Field(  # pyright: ignore[reportIncompatibleMethodOverride] - the wire key
             default=None,
             description=(
                 "Optional form answer schema for an ask-less form: the channel renders the message as the "
@@ -193,7 +194,7 @@ with warnings.catch_warnings():
         )
         # Appended last so no earlier field's position moves (the release API gate treats a moved
         # field as breaking).
-        form_tag: str | None = Field(
+        form_tag: Annotated[str, AfterValidator(check_form_tag)] | None = Field(
             default=None,
             description=(
                 "Optional caller-set opaque per-send form tag the channel carries with the form and hands "
@@ -221,34 +222,6 @@ with warnings.catch_warnings():
             ),
         )
 
-        # The new rich fields reuse AnswerPart's/ChannelNotification's SAME field validators, so
-        # the operator send surface bounds each shape identically to the turn answer path — never
-        # a second, drift-prone rule set.
-        @field_validator("sections")
-        @classmethod
-        def _sections_valid(cls, value: list[OptionSection] | None) -> list[OptionSection] | None:
-            return check_sections(value)
-
-        @field_validator("footer")
-        @classmethod
-        def _footer_valid(cls, value: str | None) -> str | None:
-            return check_footer(value)
-
-        @field_validator("header")
-        @classmethod
-        def _header_valid(cls, value: MediaItem | None) -> MediaItem | None:
-            return check_header(value)
-
-        @field_validator("form_tag")
-        @classmethod
-        def _form_tag_bounded(cls, value: str | None) -> str | None:
-            # Mirrors ChannelNotification: None means no tag; a present tag is bounded as pure
-            # transport, the error naming the bound, never the value. The requires-schema rule is
-            # the helper's ChannelNotification construction (mapped to a 400).
-            if value is not None:
-                check_form_tag(value)
-            return value
-
 
 @operation(summary="List internal notifications", tags=["notifications"], response_model=NotificationListing)
 async def list_notifications() -> dict:
@@ -269,6 +242,15 @@ async def list_notifications() -> dict:
     if restricted is not None:
         return {"notifications": await read_notifications(restricted, deployment_wide=False)}
     return {"notifications": await read_notifications(identity.principal, deployment_wide=identity.principal_is_admin)}
+
+
+def _refuse_sender_identity(sender_identity: str | None) -> None:
+    """Refuse a caller's ``sender_identity``: a caller must not choose which operator identity a message leaves from."""
+    if sender_identity is not None:
+        raise SenderIdentityNotAllowedError(
+            "sender_identity is set by the platform from the conversation a send goes into and "
+            "cannot be supplied by a caller"
+        )
 
 
 @operation(
@@ -386,13 +368,7 @@ async def notify_user(
     for a channel send, ``"notification recorded to the internal sink"`` otherwise.
     """
     try:
-        if sender_identity is not None:
-            # Rejected BEFORE any send: a caller must not choose which operator identity a
-            # message leaves from.
-            raise SenderIdentityNotAllowedError(  # noqa: TRY301 raised to funnel through this function's own translate path (→ BadRequestError), unifying with _notify_user's identical rejection
-                "sender_identity is set by the platform from the conversation a send goes into and "
-                "cannot be supplied by a caller"
-            )
+        _refuse_sender_identity(sender_identity)
         notification = validate_body(
             ChannelNotification,
             {

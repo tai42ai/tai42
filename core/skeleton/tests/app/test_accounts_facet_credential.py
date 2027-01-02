@@ -21,13 +21,14 @@ from tai42_contract.app import tai42_app
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser
+from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.instance import app as tai_app
 
 _LIVE = "cred-live"
 _STALE = "cred-stale"
 
 
-class _Verifier:
+class _Verifier(AccessControlVerifier):
     """Verifies exactly the live credential."""
 
     async def verify_token(self, token: str) -> AccessToken | None:
@@ -41,7 +42,8 @@ class _Gate:
 
     def __init__(self, inner: ASGIApp) -> None:
         self._inner = inner
-        self._backend = AccessControlAuthBackend(_Verifier(), AccessControlSettings())  # type: ignore[arg-type]
+        settings = AccessControlSettings()
+        self._backend = AccessControlAuthBackend(_Verifier(settings), settings)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         access_token = await self._backend._get_access_token(Request(scope))

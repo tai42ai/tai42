@@ -15,9 +15,9 @@ from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-import aiohttp  # pyright: ignore[reportMissingImports]
-from aiodocker import Docker  # pyright: ignore[reportMissingImports]
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+import aiohttp
+from aiodocker import Docker
+from aiodocker.exceptions import DockerError
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
 from tai42_kit.loop_bound.registry import CleanupFn

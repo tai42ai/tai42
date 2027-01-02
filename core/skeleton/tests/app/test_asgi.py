@@ -18,6 +18,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from starlette.applications import Starlette
@@ -108,7 +109,7 @@ class _FakeApp:
         # lifespan can read the epoch and attach the serving app, and drop it on exit.
         from tai42_skeleton.app import epoch
 
-        epoch.install_boot_core(SimpleNamespace())  # type: ignore[arg-type]
+        epoch.install_boot_core(Mock(spec_set=[]))
         try:
             yield
         finally:
@@ -154,7 +155,9 @@ def _reset_one_app_guard():
 
 def test_bad_transport_raises_at_call_time() -> None:
     with pytest.raises(ValueError, match="transport must be one of"):
-        asgi.create_app(transport="bogus")  # type: ignore[arg-type]
+        asgi.create_app(
+            transport="bogus"  # pyright: ignore[reportArgumentType] - the refusal of a value outside the type is what is tested
+        )
 
 
 def test_stateless_sse_raises_at_call_time() -> None:

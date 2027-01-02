@@ -7,6 +7,8 @@ from pydantic import ValidationError
 
 from tai42_contract.errors import ErrorKind
 
+from .._refusals import assert_frozen
+
 
 def test_pairing_errors_are_distinct_named_types():
     from tai42_contract.conversations import (
@@ -37,8 +39,7 @@ def test_target_config_defaults_and_frozen():
     config = TargetConversationConfig(target_kind="agent", target_name="assistant")
     assert config.multichannel is False
     assert config.greeting_template is None
-    with pytest.raises(ValidationError):
-        config.multichannel = True  # type: ignore[misc]
+    assert_frozen(config)
 
 
 def test_target_config_accepts_the_pairing_code_placeholder():
@@ -94,7 +95,7 @@ def test_target_config_refuses_an_unknown_target_kind():
     from tai42_contract.conversations import TargetConversationConfig
 
     with pytest.raises(ValidationError):
-        TargetConversationConfig(target_kind="robot", target_name="c")  # type: ignore[arg-type]
+        TargetConversationConfig.model_validate({"target_kind": "robot", "target_name": "c"})
 
 
 def test_the_pair_code_pattern_matches_a_code_minted_from_the_constants():

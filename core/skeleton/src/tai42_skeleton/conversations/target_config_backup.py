@@ -89,11 +89,11 @@ async def import_target_configs(
     untouched; under ``overwrite`` it is replaced.
     """
     if not isinstance(payload, dict):
-        raise ValueError(f"conversation_target_config section payload must be an envelope dict, got {type(payload)}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(f"conversation_target_config section payload must be an envelope dict, got {type(payload)}")  # noqa: TRY004 - the import's report states a payload that is no envelope, as the missing key's ValueError
     if "target_configs" not in payload:
         raise ValueError("conversation_target_config envelope is missing the required 'target_configs' key")
     if not isinstance(payload["target_configs"], list):
-        raise ValueError("conversation_target_config envelope 'target_configs' must be a list")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError("conversation_target_config envelope 'target_configs' must be a list")  # noqa: TRY004 - a wrong `target_configs` is refused by ValueError as an absent one is
 
     report = _empty_report()
     if not payload["target_configs"]:

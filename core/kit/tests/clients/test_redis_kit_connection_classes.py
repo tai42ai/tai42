@@ -169,7 +169,7 @@ async def test_an_async_single_connection_client_from_url_is_the_from_url_one_on
             ) == comparable_connection_kwargs(plain.connection_pool.connection_kwargs)
             assert built.single_connection_client is plain.single_connection_client is True
             assert built.auto_close_connection_pool is plain.auto_close_connection_pool is True
-            assert isinstance(built.connection, connections_mod._TcpConnection)
+            assert isinstance(built.connection, connections_mod.kit_async_connection_class(AsyncConnection))
             assert await built.ping() is True
         finally:
             await built.aclose()

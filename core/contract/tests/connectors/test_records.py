@@ -340,7 +340,7 @@ def test_the_resolved_connection_carries_every_fact_and_the_credential_kept_secr
         single=None,
         created_at=_now(),
         credential_written_at=_now(),
-        credential=ConnectionCredential(fields={"api_key": "plain-value"}),  # type: ignore[dict-item]
+        credential=ConnectionCredential.model_validate({"fields": {"api_key": "plain-value"}}),
     )
     assert "plain-value" not in repr(resolved)
     assert resolved.credential.fields["api_key"].get_secret_value() == "plain-value"

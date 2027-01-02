@@ -12,6 +12,7 @@ import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -517,8 +518,8 @@ def _pressed_stream(
     server.stop = stop
     stop_answered = session_attach._Attach._stop_answered
 
-    def told(self: session_attach._Attach, *args: object) -> None:
-        stop_answered(self, *args)  # type: ignore[arg-type]
+    def told(self: session_attach._Attach, *args: Any) -> None:
+        stop_answered(self, *args)
         answered.set()
 
     monkeypatch.setattr(session_attach._Attach, "_stop_answered", told)

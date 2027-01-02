@@ -62,8 +62,6 @@ from packaging.version import InvalidVersion, Version
 # The character set a GitHub repository name may use.
 _REPO_NAME = re.compile(r"[A-Za-z0-9._-]+")
 
-API = "https://api.github.com"
-
 # The CORE fleet members whose release can strand a downstream excluding pin.
 # The workflow's tag filter lists exactly these; a pushed tag outside the set fails the run.
 CORE = ("tai42-contract", "tai42-kit", "tai42-skeleton", "tai42-cli", "tai42-agents")
@@ -187,15 +185,15 @@ def _token() -> str:
     return token
 
 
-def _request(method: str, url: str, token: str, accept: str, data: dict | None = None):
+def _request(method: str, path: str, token: str, accept: str, data: dict | None = None):
+    """The GitHub API's answer to ``method`` on ``path``: the bytes of a ``raw+json`` read, else the parsed JSON."""
     body = None if data is None else json.dumps(data).encode("utf-8")
-    request = urllib.request.Request(url, data=body, method=method)  # noqa: S310 fixed, trusted URL scheme
-    request.add_header("Authorization", f"Bearer {token}")
-    request.add_header("Accept", accept)
-    request.add_header("X-GitHub-Api-Version", "2022-11-28")
+    headers = {"Authorization": f"Bearer {token}", "Accept": accept, "X-GitHub-Api-Version": "2022-11-28"}
     if body is not None:
-        request.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 fixed, trusted URL scheme
+        headers["Content-Type"] = "application/json"
+    with urllib.request.urlopen(
+        urllib.request.Request(f"https://api.github.com{path}", data=body, headers=headers, method=method), timeout=30
+    ) as response:
         raw = response.read()
     return raw if accept.endswith("raw+json") else json.loads(raw or b"null")
 
@@ -205,8 +203,9 @@ def fetch_manifest(owner: str, repo: str, path: str, token: str) -> str:
     # ``raw+json`` returns the file bytes directly (no base64 round-trip). Each path
     # segment is percent-encoded, keeping ``/`` as the separator.
     quoted = "/".join(quote(segment, safe="") for segment in path.split("/"))
-    url = f"{API}/repos/{owner}/{repo}/contents/{quoted}"
-    return _request("GET", url, token, "application/vnd.github.raw+json").decode("utf-8")
+    return _request("GET", f"/repos/{owner}/{repo}/contents/{quoted}", token, "application/vnd.github.raw+json").decode(
+        "utf-8"
+    )
 
 
 def iter_requirements(text: str) -> list[str]:
@@ -352,8 +351,8 @@ def list_open_issues(owner: str, repo: str, token: str) -> dict[str, int]:
     issues: dict[str, int] = {}
     page = 1
     while True:
-        url = f"{API}/repos/{owner}/{repo}/issues?state=open&per_page=100&page={page}"
-        batch = _request("GET", url, token, "application/vnd.github+json")
+        path = f"/repos/{owner}/{repo}/issues?state=open&per_page=100&page={page}"
+        batch = _request("GET", path, token, "application/vnd.github+json")
         if not batch:
             break
         for issue in batch:
@@ -395,7 +394,7 @@ def upsert_issue(
         number = existing[title]
         _request(
             "PATCH",
-            f"{API}/repos/{owner}/{repo}/issues/{number}",
+            f"/repos/{owner}/{repo}/issues/{number}",
             token,
             "application/vnd.github+json",
             {"body": body},
@@ -404,7 +403,7 @@ def upsert_issue(
         return number
     created = _request(
         "POST",
-        f"{API}/repos/{owner}/{repo}/issues",
+        f"/repos/{owner}/{repo}/issues",
         token,
         "application/vnd.github+json",
         {"title": title, "body": body},
@@ -431,11 +430,11 @@ def close_issue(owner: str, repo: str, number: int, title: str, comment: str, to
     if DRY_RUN:
         print(f"[dry-run] {repo}: would close #{number}: {title}\n{comment}\n")
         return
-    issue_url = f"{API}/repos/{owner}/{repo}/issues/{number}"
-    _request("POST", f"{issue_url}/comments", token, "application/vnd.github+json", {"body": comment})
+    issue = f"/repos/{owner}/{repo}/issues/{number}"
+    _request("POST", f"{issue}/comments", token, "application/vnd.github+json", {"body": comment})
     _request(
         "PATCH",
-        issue_url,
+        issue,
         token,
         "application/vnd.github+json",
         {"state": "closed", "state_reason": "completed"},

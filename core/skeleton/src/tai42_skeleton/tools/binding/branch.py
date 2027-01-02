@@ -266,7 +266,7 @@ def _layer_refusal(element: ExtensionElement, tool: str, exc: BaseException) -> 
 class _BranchBindingMixin(_ToolBindingBase):
     """Builds the extension-combo branch set for a base tool and binds each resulting tool onto the live server."""
 
-    def bind_tool_func(self, *args, owner: str | None = None, tool_refs: ToolRefsExtractor | None = None, **kwargs):
+    def bind_tool_func(self, *, owner: str | None = None, tool_refs: ToolRefsExtractor | None = None, **kwargs):
         def bind(func):
             # ``func`` is either a callable (the ordinary decorator path) or a
             # prebuilt ``Tool`` object (a preset's baked transform). A Tool object
@@ -275,7 +275,7 @@ class _BranchBindingMixin(_ToolBindingBase):
             # transformed tool exposes no plain callable of its own.
             prepared = self._prepared_branch(func, kwargs, tool_refs)
             extend_tools = self._expanded_tools(prepared)
-            self._register_expanded(prepared, extend_tools, args, kwargs, owner)
+            self._register_expanded(prepared, extend_tools, kwargs, owner)
             return func
 
         return bind
@@ -399,7 +399,6 @@ class _BranchBindingMixin(_ToolBindingBase):
         self,
         prepared: _BranchBase,
         extend_tools: dict[str, _Branch],
-        args: tuple[Any, ...],
         kwargs: dict[str, Any],
         owner: str | None,
     ) -> None:
@@ -431,7 +430,6 @@ class _BranchBindingMixin(_ToolBindingBase):
                 branch.func,
                 curr_name,
                 prepared.orig_name,
-                *args,
                 description=branch.description,
                 holder=holder,
                 **bind_kwargs,
@@ -533,7 +531,7 @@ class _BranchBindingMixin(_ToolBindingBase):
         func,
         curr_name,
         orig_name,
-        *args,
+        *,
         description: str | None = None,
         holder: str = PLATFORM_HOLDER,
         **kwargs,

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware
@@ -271,6 +271,7 @@ class McpToolEdgeMiddleware(Middleware):
         self._app = app
         self._door = door
 
+    @override
     async def on_list_tools(
         self,
         context: MiddlewareContext[Any],
@@ -298,6 +299,7 @@ class McpToolEdgeMiddleware(Middleware):
             if tool.name in reached
         ]
 
+    @override
     async def on_call_tool(
         self,
         context: MiddlewareContext[Any],
@@ -360,5 +362,6 @@ class McpToolEdgeMiddleware(Middleware):
                 raise ToolError(str(exc)) from exc
             except Exception as exc:
                 raise _failure_error(name, exc) from exc
-        assert call.result is not None  # noqa: S101 a run the seam returned has settled
+        if call.result is None:
+            raise AssertionError("a run the seam returned has settled")
         return call.result

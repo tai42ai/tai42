@@ -10,6 +10,7 @@ forced choice is allowed; a model with neither capability is refused loudly.
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
 from typing import Any, cast
 
 import pytest
@@ -918,8 +919,8 @@ def test_refused_when_neither_capability() -> None:
 def test_plan_is_frozen() -> None:
     plan = plan_structured_output(_llm({"structured_output": True}), "openai", _SCHEMA, binds_tools=False)
     assert isinstance(plan, StructuredOutputPlan)
-    with pytest.raises(Exception):  # noqa: B017,PT011 frozen dataclass refuses reassignment
-        plan.mode = "tool"  # type: ignore[misc]
+    with pytest.raises(FrozenInstanceError):
+        plan.mode = "tool"  # pyright: ignore[reportAttributeAccessIssue] - the assignment a frozen plan refuses
 
 
 def test_native_kwargs_per_provider() -> None:

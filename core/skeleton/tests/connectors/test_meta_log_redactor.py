@@ -517,8 +517,8 @@ def test_install_chains_prior_factory():
     prior = logging.getLogRecordFactory()
 
     def custom_factory(*args: object, **kwargs: object) -> logging.LogRecord:
-        record = prior(*args, **kwargs)  # type: ignore[arg-type]
-        record.custom_marker = True  # type: ignore[attr-defined]
+        record = prior(*args, **kwargs)
+        record.custom_marker = True
         return record
 
     logging.setLogRecordFactory(custom_factory)

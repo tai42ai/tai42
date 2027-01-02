@@ -288,7 +288,7 @@ async def test_an_event_presented_twice_behind_a_fork_opens_one_turn_and_the_sec
     source = world.runtime
     forking = asyncio.Event()
     fork_released = asyncio.Event()
-    world.kind.fork = call_held_between(forking, fork_released, world.kind.fork)  # type: ignore[method-assign]
+    world.kind.fork = call_held_between(forking, fork_released, world.kind.fork)
     await fork_session(session_id)
     await asyncio.wait_for(forking.wait(), timeout=WAIT_TIMEOUT_S)
     calls = {asyncio.create_task(source.open_turn(ENGINE_ORIGIN, "fe1")) for _ in range(2)}
@@ -395,7 +395,7 @@ async def test_an_engine_turn_the_kind_takes_up_inside_its_reattach_goes_on_unde
             taken_up.set_exception(refused)
         return "mid_turn"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     assert await hold_and_serve(session_id) is not None
     turn = await asyncio.wait_for(taken_up, timeout=WAIT_TIMEOUT_S)
     assert turn.turn == 1
@@ -432,7 +432,7 @@ async def test_a_new_frame_the_kind_presents_during_its_reattach_opens_its_turn_
         attach_returned = True
         return "idle"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     assert await hold_and_serve(session_id) is not None
     turn = await asyncio.wait_for(presented, timeout=WAIT_TIMEOUT_S)
     assert await answered_after_attach
@@ -454,7 +454,7 @@ async def test_an_engine_turn_whose_engine_reattaches_idle_ends_worker_lost(worl
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         return "idle"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     holder = await hold_and_serve(session_id)
     assert holder is not None
     (ended,) = await world.until_event(session_id, "turn.ended")

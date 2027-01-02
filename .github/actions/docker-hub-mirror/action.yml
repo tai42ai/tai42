@@ -8,7 +8,7 @@ description: >-
 inputs:
   mirror:
     description: Base URL of the Docker Hub pull-through mirror.
-    default: "https://mirror.gcr.io"
+    default: 'https://mirror.gcr.io'
 
 runs:
   using: composite

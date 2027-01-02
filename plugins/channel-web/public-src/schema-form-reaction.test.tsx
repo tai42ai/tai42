@@ -66,7 +66,9 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.type(screen.getByRole('textbox'), 'x');
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('/api/channels/web/questions/int-1/react');
     expect(init.method).toBe('POST');
@@ -79,7 +81,9 @@ describe('SchemaFormAnswer reactions', () => {
     expect(body.event).toEqual({ kind: 'field_changed', field: 'qty' });
     expect(body.values).toEqual({ qty: 'x' });
     // The returned display slot is filled — a computed total, shown without a reload.
-    await waitFor(() => expect(screen.getByTestId('form-slot-total')).toHaveTextContent('42'));
+    await waitFor(() => {
+      expect(screen.getByTestId('form-slot-total')).toHaveTextContent('42');
+    });
   });
 
   it('shows the required sentence for a required field a reaction cleared', async () => {
@@ -95,10 +99,14 @@ describe('SchemaFormAnswer reactions', () => {
     );
 
     await user.type(screen.getByRole('textbox'), 'x');
-    await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
+    await waitFor(() => {
+      expect(screen.getByRole('textbox')).toHaveValue('');
+    });
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(screen.getByText('This field is required')).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByText('This field is required')).toBeInTheDocument();
+    });
     expect(screen.queryByText('must not be null')).not.toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
   });
@@ -123,10 +131,14 @@ describe('SchemaFormAnswer reactions', () => {
     );
 
     await user.type(screen.getByRole('textbox', { name: 'Qty' }), 'x');
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Note' })).toHaveValue(''));
+    await waitFor(() => {
+      expect(screen.getByRole('textbox', { name: 'Note' })).toHaveValue('');
+    });
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x' }));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x' });
+    });
   });
 
   it('replaces a field choice list from a reaction update', async () => {
@@ -152,7 +164,9 @@ describe('SchemaFormAnswer reactions', () => {
     await user.type(screen.getByRole('textbox'), 'x');
 
     // The reaction's choice list REPLACES the send's: Green in, Red gone.
-    await waitFor(() => expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument();
+    });
     expect(screen.queryByRole('radio', { name: 'Red' })).not.toBeInTheDocument();
   });
 
@@ -178,19 +192,25 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('radio', { name: 'Red' }));
     await user.type(screen.getByRole('textbox', { name: 'Qty' }), 'x');
-    await waitFor(() => expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument();
+    });
 
     // Red is gone from the list, so nothing is picked.
     expect(screen.getByRole('radio', { name: 'Green' })).not.toBeChecked();
     await user.click(screen.getByRole('button', { name: 'Answer' }));
-    await waitFor(() => expect(screen.getByText('This field is required')).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByText('This field is required')).toBeInTheDocument();
+    });
     expect(screen.queryByText('must be one of the allowed values')).not.toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole('radio', { name: 'Green' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x', colour: 'g' }));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x', colour: 'g' });
+    });
   });
 
   it("posts a reaction's choice that is outside the schema's own enum", async () => {
@@ -213,11 +233,15 @@ describe('SchemaFormAnswer reactions', () => {
     );
 
     await user.type(screen.getByRole('textbox'), 'x');
-    await waitFor(() => expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument();
+    });
     await user.click(screen.getByRole('radio', { name: 'Green' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x', colour: 'g' }));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x', colour: 'g' });
+    });
   });
 
   it("posts a submit reaction's set value and drops a choice its replaced list no longer offers", async () => {
@@ -255,7 +279,9 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { colour: 'g' }));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', { colour: 'g' });
+    });
   });
 
   it('posts an optional choice a submit reaction no longer offers as unfilled', async () => {
@@ -279,7 +305,9 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x' }));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x' });
+    });
   });
 
   it('holds the form on a required choice a submit reaction no longer offers', async () => {
@@ -301,7 +329,9 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(screen.getByText('This field is required')).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByText('This field is required')).toBeInTheDocument();
+    });
     expect(screen.queryByText('must be one of the allowed values')).not.toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
   });
@@ -344,7 +374,9 @@ describe('SchemaFormAnswer reactions', () => {
     );
 
     await user.type(screen.getByRole('textbox'), 'x');
-    await waitFor(() => expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument();
+    });
     await user.click(screen.getByRole('radio', { name: 'Green' }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
@@ -369,14 +401,18 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
     const body = JSON.parse(
       (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
     ) as {
       event: unknown;
     };
     expect(body.event).toEqual({ kind: 'submitted' });
-    await waitFor(() => expect(screen.getByText('too short')).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByText('too short')).toBeInTheDocument();
+    });
     expect(onAnswer).not.toHaveBeenCalled();
   });
 
@@ -398,7 +434,9 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { note: 'hi' }));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', { note: 'hi' });
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -423,7 +461,9 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledTimes(1);
+    });
     expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x' });
   });
 
@@ -446,7 +486,9 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(screen.getByText('This field is required')).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByText('This field is required')).toBeInTheDocument();
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('textbox')).toHaveValue('');
     expect(onAnswer).not.toHaveBeenCalled();
@@ -487,14 +529,14 @@ describe('SchemaFormAnswer reactions', () => {
     );
 
     await user.click(screen.getByRole('button', { name: 'Next' }));
-    await waitFor(() =>
-      expect(screen.getByText('Step 2 of 2').closest('p')).toHaveTextContent('Step 2 of 2 · Two'),
-    );
+    await waitFor(() => {
+      expect(screen.getByText('Step 2 of 2').closest('p')).toHaveTextContent('Step 2 of 2 · Two');
+    });
     await user.click(screen.getByRole('button', { name: 'Submit' }));
 
-    await waitFor(() =>
-      expect(screen.getByText('Step 1 of 2').closest('p')).toHaveTextContent('Step 1 of 2 · One'),
-    );
+    await waitFor(() => {
+      expect(screen.getByText('Step 1 of 2').closest('p')).toHaveTextContent('Step 1 of 2 · One');
+    });
     expect(screen.getByText('This field is required')).toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
   });
@@ -563,7 +605,9 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledTimes(1);
+    });
     expect(onAnswer).toHaveBeenCalledWith('int-1', { note: 'normalised' });
   });
 
@@ -596,7 +640,9 @@ describe('SchemaFormAnswer reactions', () => {
     await user.type(screen.getByRole('textbox'), 'a');
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
     const body = JSON.parse(
       (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
     ) as {
@@ -604,9 +650,9 @@ describe('SchemaFormAnswer reactions', () => {
     };
     expect(body.event).toEqual({ kind: 'page_advanced', page: 'One' });
     // The step turned, and the reaction's value landed on the next step's field.
-    await waitFor(() =>
-      expect(screen.getByText('Step 2 of 2').closest('p')).toHaveTextContent('Step 2 of 2 · Two'),
-    );
+    await waitFor(() => {
+      expect(screen.getByText('Step 2 of 2').closest('p')).toHaveTextContent('Step 2 of 2 · Two');
+    });
     expect(screen.getByRole('textbox')).toHaveValue('filled');
   });
 
@@ -646,7 +692,9 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
-    await waitFor(() => expect(screen.getByText('This field is required')).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByText('This field is required')).toBeInTheDocument();
+    });
     expect(screen.getByText('Step 1 of 2').closest('p')).toHaveTextContent('Step 1 of 2 · One');
     expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument();
   });
@@ -662,7 +710,9 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.type(screen.getByRole('textbox'), 'x');
 
-    await waitFor(() => expect(screen.getByTestId('form-reaction-error')).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByTestId('form-reaction-error')).toBeInTheDocument();
+    });
   });
 
   it('surfaces a malformed reaction update loudly', async () => {
@@ -676,11 +726,11 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.type(screen.getByRole('textbox'), 'x');
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(screen.getByTestId('form-reaction-error')).toHaveTextContent(
         'Sorry, this form could not be updated right now.',
-      ),
-    );
+      );
+    });
   });
 
   it('surfaces a missing reaction endpoint loudly rather than guessing a door', async () => {
@@ -695,11 +745,11 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.type(screen.getByRole('textbox'), 'x');
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(screen.getByTestId('form-reaction-error')).toHaveTextContent(
         'Sorry, this form could not be updated right now.',
-      ),
-    );
+      );
+    });
   });
 
   it('a static form (no reactions) never calls the reaction door', async () => {
@@ -717,7 +767,9 @@ describe('SchemaFormAnswer reactions', () => {
     await user.type(screen.getByRole('textbox'), 'y');
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalled();
+    });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -762,7 +814,9 @@ describe('SchemaFormAnswer reactions', () => {
     // captures the older sequence, the second the newer.
     await user.type(screen.getByRole('textbox'), 'a');
     await user.type(screen.getByRole('textbox'), 'b');
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
 
     // The NEWER response lands first and its update is applied.
     newer.resolve(
@@ -771,7 +825,9 @@ describe('SchemaFormAnswer reactions', () => {
         options: { colour: [{ value: 'n', label: 'Newer' }] },
       }),
     );
-    await waitFor(() => expect(screen.getByTestId('form-slot-total')).toHaveTextContent('newer'));
+    await waitFor(() => {
+      expect(screen.getByTestId('form-slot-total')).toHaveTextContent('newer');
+    });
     expect(screen.getByRole('radio', { name: 'Newer' })).toBeInTheDocument();
 
     // The OLDER response lands LATER and must be DISCARDED — a superseded round-trip
@@ -882,7 +938,9 @@ describe('SchemaFormAnswer display + review', () => {
 
     expect(screen.queryByText('Dependent')).not.toBeInTheDocument();
     await user.type(screen.getByRole('textbox', { name: 'Trigger' }), 'go');
-    await waitFor(() => expect(screen.getByText('Dependent')).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByText('Dependent')).toBeInTheDocument();
+    });
   });
 
   it('hides a field with its controller, on its page and in the review', async () => {
@@ -1008,12 +1066,12 @@ describe('SchemaFormAnswer image slots', () => {
 
     await user.type(screen.getByRole('textbox'), 'x');
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute(
         'src',
         'https://a.example/2.png',
-      ),
-    );
+      );
+    });
     expect(screen.getByTestId('form-slot-chart')).toBe(screen.getByRole('img', { name: 'Chart' }));
   });
 
@@ -1029,12 +1087,12 @@ describe('SchemaFormAnswer image slots', () => {
 
     await user.type(screen.getByRole('textbox'), 'x');
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute(
         'src',
         `/platform${reacted}`,
-      ),
-    );
+      );
+    });
   });
 
   it('turns a source-less slot from its alt text into the picture, and back on null', async () => {
@@ -1045,15 +1103,17 @@ describe('SchemaFormAnswer image slots', () => {
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
 
     await user.type(screen.getByRole('textbox'), 'x');
-    await waitFor(() =>
+    await waitFor(() => {
       expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute(
         'src',
         'https://a.example/2.png',
-      ),
-    );
+      );
+    });
 
     await user.type(screen.getByRole('textbox'), 'y');
-    await waitFor(() => expect(screen.queryByRole('img')).not.toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    });
     expect(screen.getByText('Chart')).toBeInTheDocument();
   });
 
@@ -1071,11 +1131,11 @@ describe('SchemaFormAnswer image slots', () => {
 
     await user.type(screen.getByRole('textbox'), 'x');
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(screen.getByTestId('form-reaction-error')).toHaveTextContent(
         'Sorry, this form could not be updated right now. Please try again.',
-      ),
-    );
+      );
+    });
     expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute(
       'src',
       'https://a.example/1.png',

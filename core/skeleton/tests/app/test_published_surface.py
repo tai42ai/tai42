@@ -410,6 +410,14 @@ class _Platform:
         self.scopes.append(scope)
 
 
+class _WrappedPlatform(_Platform):
+    """A platform app wrapped around the one whose lifespan runs it."""
+
+    def __init__(self, inner: object) -> None:
+        super().__init__()
+        self.mcp_lifespan_app = inner
+
+
 async def _never(*_message: Message) -> Any:
     raise AssertionError("the surface used the channel")
 
@@ -427,9 +435,7 @@ def test_the_surface_names_the_app_whose_lifespan_runs_the_platform() -> None:
     bare = _Platform()
     assert PublishedSurface(bare).mcp_lifespan_app is bare
     inner = SimpleNamespace()
-    wrapped = _Platform()
-    wrapped.mcp_lifespan_app = inner  # type: ignore[attr-defined]
-    assert PublishedSurface(wrapped).mcp_lifespan_app is inner
+    assert PublishedSurface(_WrappedPlatform(inner)).mcp_lifespan_app is inner
 
 
 @pytest.mark.parametrize(("transport", "stateless"), [("http", False), ("http", True), ("sse", False)])

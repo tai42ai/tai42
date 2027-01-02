@@ -135,7 +135,7 @@ def cli(
     manager driving the ASGI factory with its own --workers counts each process as
     one worker for the workers bus and store rules, so set TAI_BUS_REDIS_URL,
     SUB_MCP_REDIS_URL and HOOKS_REDIS_URL in any multi-process deployment.
-    """  # noqa: D301 - a plain backslash-b is Click's no-rewrap marker
+    """  # noqa: D301 - Click keeps the examples' lines after a real backspace, which a raw text would not hold
     from tai42_kit.utils.runtime.uvicorn_util import parse_and_validate_uvicorn_args
 
     from tai42_skeleton.authz.refusals import IdentityBindError

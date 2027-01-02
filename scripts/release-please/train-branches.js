@@ -11,57 +11,64 @@
 // a package, or a config with a single package); separate pull requests are
 // refused, since the release-label check gates the combined one.
 
-const {Manifest, setLogger} = require('release-please');
-const {LocalGitHub} = require('release-please/build/src/local-github');
-const {BranchName} = require('release-please/build/src/util/branch-name');
-const {registerPythonWorkspace} = require('./python-workspace');
+import { Manifest, registerPlugin, setLogger } from 'release-please';
+import { GitHubApi } from 'release-please/build/src/github-api.js';
+import { LocalGitHub } from 'release-please/build/src/local-github.js';
+import { ManifestPlugin } from 'release-please/build/src/plugin.js';
+import { BranchName } from 'release-please/build/src/util/branch-name.js';
 
-const logger = {
-  error: (...args) => console.error('release-please:', ...args),
-  warn: (...args) => console.error('release-please:', ...args),
-  info: () => {},
-  debug: () => {},
-  trace: () => {},
-};
+import { answerRequest } from './json-request.js';
+import { warningsLogger as logger } from './warnings-logger.js';
 
-async function trainBranches({repo, base, baseBranch}) {
+const PLUGIN_TYPE = 'separate-pull-requests-reader';
+
+// Changes no release: a Manifest tells the builder of each of its plugins
+// whether it opens separate pull requests.
+class SeparatePullRequestsReader extends ManifestPlugin {}
+
+/**
+ * The config at `base`, and whether release-please opens separate pull requests for it.
+ *
+ * @param {string} repo
+ * @param {string} base
+ */
+async function readConfig(repo, base) {
+  const api = await GitHubApi.create({ owner: 'local', repo: 'projection', defaultBranch: base });
+  const scm = new LocalGitHub(api.repository, api, repo, { logger });
+  let separatePullRequests = false;
+  registerPlugin(PLUGIN_TYPE, (options) => {
+    separatePullRequests = Boolean(options.separatePullRequests);
+    return new SeparatePullRequestsReader(
+      options.github,
+      options.targetBranch,
+      options.repositoryConfig,
+      logger,
+    );
+  });
+  // The reader stands in for the config's own plugins, which reading branch names does not run.
+  const { repositoryConfig } = await Manifest.fromManifest(scm, base, undefined, undefined, {
+    logger,
+    plugins: [PLUGIN_TYPE],
+  });
+  return { repositoryConfig, separatePullRequests };
+}
+
+/** @param {{repo: string, base: string, baseBranch: string}} request */
+async function trainBranches({ repo, base, baseBranch }) {
   if (!baseBranch) throw new Error('release-label-check: baseBranch is required');
   setLogger(logger);
-  // The config names the `python-workspace` plugin, which a Manifest builds as
-  // it loads; reading branch names runs no query.
-  registerPythonWorkspace({root: repo});
-  const scm = new LocalGitHub({owner: 'local', repo: 'projection', defaultBranch: base}, {}, repo, {logger});
-  const manifest = await Manifest.fromManifest(scm, base, undefined, undefined, {logger});
-  const separate = Object.keys(manifest.repositoryConfig).filter(
-    path => manifest.repositoryConfig[path].separatePullRequests,
-  );
-  if (manifest.separatePullRequests || separate.length) {
+  const { repositoryConfig, separatePullRequests } = await readConfig(repo, base);
+  const separate = Object.entries(repositoryConfig)
+    .filter(([, config]) => config.separatePullRequests)
+    .map(([path]) => path);
+  if (separatePullRequests || separate.length) {
     const which = separate.length ? ` (${separate.join(', ')})` : '';
     throw new Error(
       `release-label-check: the release-please config opens separate release pull requests${which}; ` +
         'this check gates the one combined release pull request only',
     );
   }
-  return {branches: [BranchName.ofTargetBranch(baseBranch).toString()]};
+  return { branches: [BranchName.ofTargetBranch(baseBranch).toString()] };
 }
 
-function readStdin() {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    process.stdin.on('data', chunk => chunks.push(chunk));
-    process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    process.stdin.on('error', reject);
-  });
-}
-
-if (require.main === module) {
-  readStdin()
-    .then(text => trainBranches(JSON.parse(text)))
-    .then(result => process.stdout.write(`${JSON.stringify(result)}\n`))
-    .catch(error => {
-      console.error(error.stack || String(error));
-      process.exitCode = 1;
-    });
-}
-
-module.exports = {trainBranches};
+await answerRequest(trainBranches);

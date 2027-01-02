@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, override
 
 import httpx
 import pytest
@@ -22,7 +22,7 @@ from tai42_kit.llm.call_model import chat_model_for_call
 from tai42_kit.llm.loop import LoopThread, ModelLoop, build_model_loop
 from tai42_kit.llm.monitoring_callbacks import MonitoringCallbackHandler
 from tai42_kit.llm.platform_tools import platform_tool_handle
-from tai42_kit.llm.request_end import AnswerEndedInErrorError, RequestTotalTimeoutError
+from tai42_kit.llm.request_end import AnswerEndedInErrorError, RequestTotalTimeoutError, _RequestEndMixin
 from tai42_kit.llm.run_trace import bind_run_trace
 from tai42_kit.llm.settings import (
     context_overflow_settings,
@@ -343,6 +343,7 @@ class _Ends(BaseCallbackHandler):
     def __init__(self) -> None:
         self.errors: list[BaseException] = []
 
+    @override
     def on_llm_error(self, error: BaseException, **_: Any) -> None:
         self.errors.append(error)
 
@@ -412,4 +413,5 @@ async def test_a_calls_own_total_time_stands_before_the_installations(
     given: dict[str, Any], seconds: int | None
 ) -> None:
     _, llm = await chat_model_for_call("openai", given)
-    assert getattr(llm, "_total_timeout") == seconds  # noqa: B009 no public name
+    assert isinstance(llm, _RequestEndMixin)
+    assert llm._total_timeout == seconds

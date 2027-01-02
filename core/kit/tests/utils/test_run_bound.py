@@ -56,11 +56,17 @@ async def test_a_scope_inside_a_bounded_run_that_ends_sooner_has_its_own_tighter
 
 
 async def test_the_cut_of_a_tighter_inner_scope_leaves_the_run_around_it_uncut() -> None:
+    inner: list[RunBound] = []
+
+    async def tighter_run() -> None:
+        async with bounded_run(0.05) as bound:
+            inner.append(bound)
+            await _sleep_past_every_clock()
+
     async with bounded_run(30) as outer:
         with pytest.raises(TimeoutError):
-            async with bounded_run(0.05) as inner:
-                await _sleep_past_every_clock()
-        assert inner.timed_out() is True
+            await tighter_run()
+        assert inner[0].timed_out() is True
         assert outer.timed_out() is False
         assert outer.seconds_left() > 1
 
@@ -306,13 +312,18 @@ async def test_a_cancel_from_outside_is_not_the_bound_s_cut() -> None:
 
 async def test_a_run_s_own_timeout_error_before_the_cut_is_not_the_bound_s_cut() -> None:
     own = TimeoutError("the run's own")
+    bounds: list[RunBound] = []
 
-    with pytest.raises(TimeoutError) as raised:
+    async def raising_run() -> None:
         async with bounded_run(30) as bound:
+            bounds.append(bound)
             raise own
 
+    with pytest.raises(TimeoutError) as raised:
+        await raising_run()
+
     assert raised.value is own
-    assert bound.timed_out() is False
+    assert bounds[0].timed_out() is False
 
 
 async def test_the_cut_of_a_bounded_run_reaches_a_scope_inside_it() -> None:

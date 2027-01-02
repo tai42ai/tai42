@@ -133,7 +133,7 @@ class _FakeRouteManager(FakeManager):
         self.route = route
         self.target_configs = cast(ConversationTargetConfigStore, NoTargetConfigs())
 
-    async def get_route(self, name: str) -> ConversationRoute | None:
+    async def get_route(self, route_name: str) -> ConversationRoute | None:
         return self.route
 
 
@@ -492,7 +492,7 @@ async def test_a_refusal_notice_falls_back_and_logs_when_the_route_lookup_faults
     class _BrokenManager(_FakeRouteManager):
         lookups = 0
 
-        async def get_route(self, name: str):
+        async def get_route(self, route_name: str):
             self.lookups += 1
             if self.lookups == 2:  # the delivery reads the route first, for its connection
                 raise RuntimeError("route store unavailable")

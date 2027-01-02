@@ -96,12 +96,12 @@ async def test_the_current_epoch_cancels_the_sweep_it_registered(monkeypatch: py
 
 
 def test_a_sweep_task_that_died_is_logged(caplog: pytest.LogCaptureFixture) -> None:
-    died = SimpleNamespace(cancelled=lambda: False, exception=lambda: RuntimeError("boom"))
-    cancelled = SimpleNamespace(cancelled=lambda: True, exception=lambda: None)
+    died: Any = SimpleNamespace(cancelled=lambda: False, exception=lambda: RuntimeError("boom"))
+    cancelled: Any = SimpleNamespace(cancelled=lambda: True, exception=lambda: None)
     with caplog.at_level(logging.ERROR, logger=sweep_mod.__name__):
-        sweep_mod._on_sweep_done(cancelled)  # type: ignore[arg-type]
+        sweep_mod._on_sweep_done(cancelled)
         assert "died" not in caplog.text
-        sweep_mod._on_sweep_done(died)  # type: ignore[arg-type]
+        sweep_mod._on_sweep_done(died)
     assert "the sweep task died unexpectedly" in caplog.text
 
 

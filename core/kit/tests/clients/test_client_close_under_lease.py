@@ -12,6 +12,7 @@ closed without a live server.
 """
 
 import asyncio
+from typing import Any
 
 import pytest
 from tai42_contract.errors import ClientDisconnectedError
@@ -178,7 +179,7 @@ def _fake_postgres_cls():
     class _FakePostgresClient(PostgresClient):
         # Only _create is faked; the real PostgresClient._close (-> pool.close())
         # is exercised against the fake pool.
-        async def _create(self, **kwargs):
+        async def _create(self, **kwargs) -> Any:
             return _FakePgPool()
 
     return _FakePostgresClient
@@ -245,7 +246,7 @@ def _fake_mcp_cls():
     class _FakeFastMCPClient(FastMCPClient):
         # Only _create is faked; the real FastMCPClient._close (-> __aexit__, transport.close) is
         # exercised against the fake client.
-        async def _create(self, **kwargs):
+        async def _create(self, **kwargs) -> Any:
             return _FakeMCPClient()
 
     return _FakeFastMCPClient

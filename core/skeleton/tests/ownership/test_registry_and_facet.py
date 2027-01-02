@@ -179,6 +179,6 @@ async def test_a_start_empties_the_registry_its_modules_fill_again():
     app = TaiMCP(name="ownership-facet")
     app.ownership.register(_registration(WIDGETS))
 
-    app._reset_declaration_registries()  # pyright: ignore[reportPrivateUsage]
+    app._reset_declaration_registries()
 
-    assert app._ownership_registry.registrations() == []  # pyright: ignore[reportPrivateUsage]
+    assert app._ownership_registry.registrations() == []

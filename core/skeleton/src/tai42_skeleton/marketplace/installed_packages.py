@@ -230,12 +230,10 @@ def _metadata_location(dist: metadata.Distribution) -> str:
 
 
 def distribution_name(dist: metadata.Distribution) -> str:
-    """``dist``'s ``Name`` header, which the core-metadata standard requires.
+    """``dist``'s ``Name`` header; one that records none raises :class:`InstalledMetadataError`.
 
     Read with ``.get``: an absent header through ``[]`` or ``Distribution.name`` takes the
-    deprecated implicit-``None`` path. A distribution recording no ``Name`` (no metadata
-    file, or one without the header) is a loud :class:`InstalledMetadataError` naming where
-    its metadata lives.
+    deprecated implicit-``None`` path.
     """
     name = dist.metadata.get("Name")
     if not name:

@@ -7,26 +7,23 @@ server is no recycle target and stays unwatched."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+from dataclasses import replace
 
 import pytest
 
+from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.supervisor import RespawnSupervisor
-from tai42_e2e.variants.backends import BACKENDS
+
+from ._unbooted_stack import StandingProcess, UnbootedStack, unbooted_config
 
 pytestmark = pytest.mark.needs("no-stack")
 
 
 def _stack(names: list[str], *, queue_workers: tuple[str, ...]) -> TaiStack:
     """A bare supervised stack whose processes are ``names`` (no live process behind any)."""
-    stack = object.__new__(TaiStack)
-    stack.procs = dict.fromkeys(names)  # type: ignore[attr-defined]
-    stack.config = SimpleNamespace(  # type: ignore[attr-defined]
-        supervised=True, run_backend=True, queue_workers=queue_workers, green_pool_workers=False, name="watch"
-    )
-    stack.infra = SimpleNamespace(variants=SimpleNamespace(backend=BACKENDS["rq"]))  # type: ignore[assignment]
-    stack.supervisor = RespawnSupervisor(stack)
+    config = replace(unbooted_config(name="watch", run_backend=True), supervised=True, queue_workers=queue_workers)
+    stack = UnbootedStack(config, HarnessSettings(backend="rq"))
+    stack.procs = {name: StandingProcess(name, pid) for pid, name in enumerate(names, start=1)}
     return stack
 
 

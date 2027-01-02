@@ -18,7 +18,7 @@ import sys
 import threading
 from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import contextmanager
-from typing import Any, cast
+from typing import Any, cast, override
 
 import httpx
 import pytest
@@ -36,8 +36,7 @@ from tai42_kit.time_testing import poll_until_blocking
 
 from .conftest import UNPACKED_BYTES, EncodedServer, enable_url_guard, peak_memory_of
 
-# The package re-exports the ``fetch_media`` function under the module's own name.
-fetch_media_module = importlib.import_module("tai42_kit.net.fetch_media")
+# The package re-exports the ``fetch_url`` function under the module's own name.
 fetch_url_module = importlib.import_module("tai42_kit.net.fetch_url")
 
 
@@ -75,7 +74,8 @@ class _MediaHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *args: Any) -> None:  # silence per-request logging
+    @override
+    def log_message(self, format: str, *args: Any) -> None:  # silence per-request logging
         pass
 
 
@@ -399,7 +399,8 @@ class _DroppedAnswerHandler(http.server.BaseHTTPRequestHandler):
         # Half a status line, then the connection closes: an answer dropped mid-header.
         self.wfile.write(b"HTTP/1.1 200 O")
 
-    def log_message(self, *args: Any) -> None:  # silence per-request logging
+    @override
+    def log_message(self, format: str, *args: Any) -> None:  # silence per-request logging
         pass
 
 

@@ -5,19 +5,20 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from tai42_contract.monitoring import Monitoring
 from tai42_kit.monitoring.otel import OtelWriter
 
-from tai42_skeleton.monitoring import NoOpMonitoring, NoOpReader
+from tai42_skeleton.monitoring import NoOpReader
 
 
-class OtelWriterMonitoring(NoOpMonitoring):
+class OtelWriterMonitoring(Monitoring):
     def __init__(self, writer: OtelWriter) -> None:
-        super().__init__()
-        self._otel_writer = writer
+        self._writer = writer
+        self._reader = NoOpReader()
 
     @property
     def writer(self) -> OtelWriter:
-        return self._otel_writer
+        return self._writer
 
     @property
     def reader(self) -> NoOpReader:

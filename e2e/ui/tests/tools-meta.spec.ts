@@ -22,8 +22,9 @@
  * The edit control is gated on the caller's access to the overlay write route: an editor
  * session reaches "Edit" on every tool row and its save lands in the overlay store.
  */
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { type APIRequestContext, expect, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { apiHeaders, createMemberSession, seedCredential, uniq } from './helpers';
 
 const declared = needs('kind:tool_meta', 'probe-tools', 'mutable', 'setting:tool:generate_uuid');
@@ -38,8 +39,10 @@ test.describe('', { tag: declared }, () => {
       await request.delete(`/api/tool-meta/tools/${name}`, { headers: apiHeaders() });
     }
     // Drop every folder — leaves are safe to delete, and the tree is shallow here.
-    const meta = (await (await request.get('/api/tool-meta', { headers: apiHeaders() })).json()) as {
-      data: { folders: Array<{ id: string; parent_id: string | null }> };
+    const meta = (await (
+      await request.get('/api/tool-meta', { headers: apiHeaders() })
+    ).json()) as {
+      data: { folders: { id: string; parent_id: string | null }[] };
     };
     // Delete deepest-first so a parent is never blocked by a child: a >=2-level
     // nested folder must lose its leaf before its parent, or the parent delete 409s.
@@ -63,13 +66,23 @@ test.describe('', { tag: declared }, () => {
     }
   }
 
-  async function upsert(request: APIRequestContext, tool: string, patch: Record<string, unknown>): Promise<void> {
-    const res = await request.patch(`/api/tool-meta/tools/${tool}`, { headers: apiHeaders(), data: patch });
+  async function upsert(
+    request: APIRequestContext,
+    tool: string,
+    patch: Record<string, unknown>,
+  ): Promise<void> {
+    const res = await request.patch(`/api/tool-meta/tools/${tool}`, {
+      headers: apiHeaders(),
+      data: patch,
+    });
     expect(res.status(), await res.text()).toBe(200);
   }
 
   async function createFolder(request: APIRequestContext, name: string): Promise<string> {
-    const res = await request.post('/api/tool-meta/folders', { headers: apiHeaders(), data: { name } });
+    const res = await request.post('/api/tool-meta/folders', {
+      headers: apiHeaders(),
+      data: { name },
+    });
     expect(res.status(), await res.text()).toBe(200);
     return ((await res.json()) as { data: { id: string } }).data.id;
   }
@@ -152,8 +165,10 @@ test.describe('', { tag: declared }, () => {
 
     await expect
       .poll(async () => {
-        const meta = (await (await request.get('/api/tool-meta', { headers: apiHeaders() })).json()) as {
-          data: { meta: Array<{ tool_name: string; display_name: string | null }> };
+        const meta = (await (
+          await request.get('/api/tool-meta', { headers: apiHeaders() })
+        ).json()) as {
+          data: { meta: { tool_name: string; display_name: string | null }[] };
         };
         return meta.data.meta.find((row) => row.tool_name === 'e2e_echo')?.display_name ?? null;
       })
@@ -186,9 +201,15 @@ test.describe('', { tag: declared }, () => {
     await expect(dialog).toBeVisible();
 
     await expect(dialog.getByLabel('Display name')).toHaveValue(displayName);
-    await expect(dialog.getByRole('button', { name: `Remove tag ${tag}`, exact: true })).toBeVisible();
-    await expect(dialog.getByRole('button', { name: `Remove badge ${badge}`, exact: true })).toBeVisible();
-    await expect(dialog.getByRole('combobox', { name: 'Folder', exact: true })).toHaveText(folderName);
+    await expect(
+      dialog.getByRole('button', { name: `Remove tag ${tag}`, exact: true }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole('button', { name: `Remove badge ${badge}`, exact: true }),
+    ).toBeVisible();
+    await expect(dialog.getByRole('combobox', { name: 'Folder', exact: true })).toHaveText(
+      folderName,
+    );
     await expect(dialog.getByRole('radio', { name: 'Shown', exact: true })).toBeChecked();
 
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -220,10 +241,12 @@ test.describe('', { tag: declared }, () => {
     // API: the folder exists at the root and the tool's row points at it.
     await expect
       .poll(async () => {
-        const meta = (await (await request.get('/api/tool-meta', { headers: apiHeaders() })).json()) as {
+        const meta = (await (
+          await request.get('/api/tool-meta', { headers: apiHeaders() })
+        ).json()) as {
           data: {
-            meta: Array<{ tool_name: string; folder_id: string | null }>;
-            folders: Array<{ id: string; parent_id: string | null; name: string }>;
+            meta: { tool_name: string; folder_id: string | null }[];
+            folders: { id: string; parent_id: string | null; name: string }[];
           };
         };
         const folder = meta.data.folders.find((f) => f.name === folderName);
@@ -266,10 +289,11 @@ test.describe('', { tag: declared }, () => {
     // appears in the folder's flat list.
     await folderButton.click();
     const breadcrumb = page.getByRole('navigation', { name: 'Folder path' });
-    await expect(breadcrumb.getByRole('button', { name: folderName, exact: true })).toHaveAttribute('aria-current', 'page');
-    await expect(
-      page.getByRole('link', { name: `Open tool e2e_echo`, exact: true }),
-    ).toBeVisible();
+    await expect(breadcrumb.getByRole('button', { name: folderName, exact: true })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await expect(page.getByRole('link', { name: `Open tool e2e_echo`, exact: true })).toBeVisible();
 
     // The root crumb navigates back out.
     await breadcrumb.getByRole('button', { name: 'All tools' }).click();
@@ -309,7 +333,10 @@ test.describe('', { tag: declared }, () => {
 
   const editorSession = needs('kind:identity', 'kind:accounts');
   test.describe('an editor session edits the overlay', { tag: editorSession }, () => {
-    test('every tool row offers Edit and a save round-trips through the API', async ({ page, request }) => {
+    test('every tool row offers Edit and a save round-trips through the API', async ({
+      page,
+      request,
+    }) => {
       await seedCredential(page, await createMemberSession(request, 'editor'));
       // The edit gate reads the caller's capability projection; the list and its side
       // reads settle before the per-row controls are counted.
@@ -337,8 +364,10 @@ test.describe('', { tag: declared }, () => {
 
       await expect
         .poll(async () => {
-          const meta = (await (await request.get('/api/tool-meta', { headers: apiHeaders() })).json()) as {
-            data: { meta: Array<{ tool_name: string; display_name: string | null }> };
+          const meta = (await (
+            await request.get('/api/tool-meta', { headers: apiHeaders() })
+          ).json()) as {
+            data: { meta: { tool_name: string; display_name: string | null }[] };
           };
           return meta.data.meta.find((r) => r.tool_name === 'e2e_echo')?.display_name ?? null;
         })

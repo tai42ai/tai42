@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Any
+from typing import Any, override
 
 from tai42_contract.monitoring import (
     DEFAULT_LEVEL,
@@ -24,7 +24,9 @@ from tai42_contract.monitoring import (
     MonitoringFilter,
     MonitoringLevel,
     MonitoringObservation,
+    MonitoringReader,
     MonitoringTrace,
+    MonitoringWriter,
     OrderBy,
     RecordId,
     Span,
@@ -36,14 +38,16 @@ from tai42_contract.monitoring import (
 )
 
 
-class NoOpSpan:
+class NoOpSpan(Span):
     """A span handle that records nothing."""
 
     @property
+    @override
     def id(self) -> str:
         """The span id; always empty for a no-op span."""
         return ""
 
+    @override
     def update(
         self,
         *,
@@ -56,6 +60,7 @@ class NoOpSpan:
     ) -> None:
         """Record nothing for a span update."""
 
+    @override
     def set_trace_metadata(
         self,
         *,
@@ -64,17 +69,19 @@ class NoOpSpan:
     ) -> None:
         """Record nothing for trace metadata."""
 
+    @override
     def end(self, *, end_time: datetime | None = None) -> None:
         """Record nothing for the span's end."""
 
 
-class NoOpWriter:
+class NoOpWriter(MonitoringWriter):
     """A writer that emits nothing; it declares itself not recording so producers skip all recording work."""
 
     def __init__(self) -> None:
         """Hold no health listener."""
         self._listener: Callable[[MonitoringExportHealth], None] | None = None
 
+    @override
     def open_span(
         self,
         *,
@@ -91,6 +98,7 @@ class NoOpWriter:
         """Return a no-op span; records nothing."""
         return NoOpSpan()
 
+    @override
     @contextmanager
     def start_span(
         self,
@@ -106,6 +114,7 @@ class NoOpWriter:
         """Yield a no-op span; records nothing."""
         yield NoOpSpan()
 
+    @override
     def record_span(
         self,
         *,
@@ -124,6 +133,7 @@ class NoOpWriter:
     ) -> None:
         """Discard a completed span."""
 
+    @override
     def create_event(
         self,
         *,
@@ -138,6 +148,7 @@ class NoOpWriter:
         """Discard an event; no record exists, so no id."""
         return None
 
+    @override
     def update_current_span(
         self,
         *,
@@ -149,16 +160,19 @@ class NoOpWriter:
     ) -> None:
         """Record nothing for the current span."""
 
+    @override
     @contextmanager
     def use_span(self, span: Span) -> Iterator[None]:
         """Change nothing; a no-op writer has no current span."""
         yield
 
+    @override
     @contextmanager
     def use_trace_context(self, trace_context: TraceContext) -> Iterator[None]:
         """Change nothing; a no-op writer has no current span."""
         yield
 
+    @override
     @contextmanager
     def trace_attributes(
         self,
@@ -172,49 +186,60 @@ class NoOpWriter:
         """Enter a no-op trace-attributes scope."""
         yield
 
+    @override
     def current_trace_id(self) -> str | None:
         """The current trace id; always ``None`` for a no-op writer."""
         return None
 
+    @override
     def current_span_id(self) -> str | None:
         """The current span id; always ``None`` for a no-op writer."""
         return None
 
+    @override
     def is_recording(self) -> bool:
         """A no-op writer records nothing."""
         return False
 
+    @override
     def export_health(self) -> MonitoringExportHealth:
         """Nothing is delivered, so nothing can fail."""
         return MonitoringExportHealth()
 
+    @override
     def set_health_listener(self, listener: Callable[[MonitoringExportHealth], None] | None) -> None:
         """Store the listener; a writer that records nothing never calls it."""
         self._listener = listener
 
+    @override
     @contextmanager
     def disable(self) -> Iterator[None]:
         """Enter a no-op disable scope."""
         yield
 
+    @override
     def flush(self) -> None:
         """Flush nothing."""
 
+    @override
     def shutdown(self) -> None:
         """Shut down nothing."""
 
 
-class NoOpReader:
+class NoOpReader(MonitoringReader):
     """A reader that returns empty results."""
 
+    @override
     def metrics_capability(self) -> MetricsCapability:
         """Declare the full neutral vocabulary; the disabled backend serves it as empty data, not an error."""
         return MetricsCapability(measures=frozenset(Measure), dimensions=frozenset(Dimension))
 
+    @override
     async def query_metrics(self, query: MetricsQuery) -> MetricsResult:
         """Return an empty metrics result."""
         return MetricsResult()
 
+    @override
     async def list_spans_in_window(
         self,
         t0: datetime,
@@ -228,12 +253,14 @@ class NoOpReader:
         """Return no spans."""
         return []
 
+    @override
     async def get_trace(self, trace_id: str, *, with_payloads: bool = True) -> MonitoringTrace:
         """Raise :class:`TraceNotFoundError`; a no-op reader holds no traces."""
         # No data in the double, so every trace is absent — raise rather than
         # return None (the contract's ``get_trace`` is non-optional).
         raise TraceNotFoundError(f"trace {trace_id!r} not found (no-op reader)")
 
+    @override
     async def get_observation(self, trace_id: str, observation_id: str) -> MonitoringObservation:
         """Raise :class:`TraceNotFoundError`; a no-op reader holds no traces."""
         raise TraceNotFoundError(f"trace {trace_id!r} not found (no-op reader)")

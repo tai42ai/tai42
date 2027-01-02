@@ -26,6 +26,8 @@ from tai42_contract.states import (
 )
 from tai42_contract.tools import RetryLevel
 
+from .._refusals import assert_frozen
+
 _SUBJECT = StateSubject(target_kind="tool", target_name="probe", kind="thread", key="t-1")
 
 
@@ -52,15 +54,14 @@ def test_a_commit_result_carries_the_provisional_results_and_the_pending_save():
 
 def test_a_commit_result_refuses_an_unknown_key():
     with pytest.raises(ValidationError):
-        UnitCommitResult(surprise=True)  # type: ignore[call-arg]
+        UnitCommitResult.model_validate({"surprise": True})
 
 
 def test_a_held_pending_save_is_frozen_and_forbids_extra_keys():
     held = HeldPendingSave(save_id="18", held_by="17", subjects=[_SUBJECT])
+    assert_frozen(held)
     with pytest.raises(ValidationError):
-        held.save_id = "19"  # type: ignore[misc]
-    with pytest.raises(ValidationError):
-        HeldPendingSave(save_id="18", held_by="17", subjects=[], extra=1)  # type: ignore[call-arg]
+        HeldPendingSave.model_validate({"save_id": "18", "held_by": "17", "subjects": [], "extra": 1})
 
 
 def test_a_prune_result_defaults_to_no_held_saves():
@@ -77,8 +78,7 @@ def test_a_saved_declaration_carries_the_declaration_and_its_held_saves():
     assert saved.declaration.name == "notes"
     assert saved.version == 3
     assert saved.migrated is None
-    with pytest.raises(ValidationError):
-        saved.held = []  # type: ignore[misc]
+    assert_frozen(saved)
 
 
 @pytest.mark.parametrize(
@@ -96,8 +96,10 @@ def test_the_pending_save_errors_stamp_their_kind(exc: Exception, kind: ErrorKin
 
 
 @pytest.mark.parametrize("cls", [StatePendingSaveFailedError, StatePendingSaveTimeoutError])
-def test_a_pending_save_error_names_its_save_on_extra(cls: type[StatesError]):
-    exc = cls("subject x has a failed pending save 17", save_id="17")  # type: ignore[call-arg]
+def test_a_pending_save_error_names_its_save_on_extra(
+    cls: type[StatePendingSaveFailedError] | type[StatePendingSaveTimeoutError],
+):
+    exc = cls("subject x has a failed pending save 17", save_id="17")
     assert exc.extra == {"save_id": "17"}
     assert str(exc) == "subject x has a failed pending save 17"
 

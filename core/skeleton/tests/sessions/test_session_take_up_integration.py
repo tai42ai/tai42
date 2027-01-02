@@ -85,7 +85,7 @@ async def test_an_input_turn_taken_up_mid_turn_hands_the_kind_the_input_s_record
         world.kind.calls.append("attach")
         return "mid_turn"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     await taken_by_the_next_holder(session_id)
     (ended,) = await world.until_event(session_id, "turn.ended")
     assert ended.turn == 1
@@ -107,15 +107,15 @@ async def test_an_input_turn_taken_up_mid_turn_keeps_the_usage_its_lost_holder_l
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         return "mid_turn"
 
-    world.kind.turn = reports_then_holds  # type: ignore[method-assign]
+    world.kind.turn = reports_then_holds
     session_id, _, task = await turn_held_open(world, "deploy")
     await world.until_event(session_id, "usage")
     await holder_lost(session_id)
     world.kind.hold_turn.set()
     await hold_ended(task)
 
-    world.kind.turn = ends_reporting_nothing_new  # type: ignore[method-assign]
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.turn = ends_reporting_nothing_new
+    world.kind.attach = attach
     await taken_by_the_next_holder(session_id)
     await world.until_event(session_id, "turn.ended")
     row = await turn_row(session_id, 1)
@@ -170,8 +170,8 @@ async def test_an_input_turn_another_holder_ends_writes_its_updates_in_the_view_
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         return "mid_turn"
 
-    world.kind.turn = holds  # type: ignore[method-assign]
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.turn = holds
+    world.kind.attach = attach
     session_id = await world.opened()
     replies.session_id = session_id
     world.kind.hold_turn.clear()
@@ -258,7 +258,7 @@ async def _taken_over_with_work_open(
     assert world.kind.credentials_seen == [["acme"]]
 
     handed.append(handed_to_the_next)
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     await taken_by_the_next_holder(session_id)
     return session_id
 

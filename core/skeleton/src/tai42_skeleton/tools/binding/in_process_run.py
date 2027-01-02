@@ -83,7 +83,7 @@ def in_process_body(name: str, tool: Tool, fastmcp: FastMCP) -> InProcessBody:
     if isinstance(tool, PresetTool):
         return _preset_body(tool, in_process_body(name, tool.parent_tool, fastmcp))
     if not isinstance(tool, FunctionTool):
-        raise RuntimeError(f"Tool {name!r} has no callable body and cannot be run directly.")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise RuntimeError(f"Tool {name!r} has no callable body and cannot be run directly.")  # noqa: TRY004 - the tool is of a right type and only cannot run here, a state callers meet as RuntimeError
     return _function_body(name, tool, fastmcp)
 
 

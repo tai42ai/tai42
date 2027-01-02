@@ -82,12 +82,17 @@ async def execute_open(holder: Holder, command: Command) -> None:
     if record.keep_running and not await start_engine(held, holder.runtime, done):
         return
     async with held.fenced() as write:
-        await write.set(held.session_id, state="idle")
-        opened = await held.reread(write)
-        await write.append(held.session_id, 0, "session.opened", opened.model_dump(mode="json"))
-        await keep_tool_reach(write, held.session_id, reach)
+        await write_opened(held, write, reach)
         await done(write)
     await held.reread()
+
+
+async def write_opened(held: HeldSession, write: SessionWrite, reach: list[str]) -> None:
+    """Write the session idle, its ``session.opened`` and the tool ``reach`` the open keeps."""
+    await write.set(held.session_id, state="idle")
+    opened = await held.reread(write)
+    await write.append(held.session_id, 0, "session.opened", opened.model_dump(mode="json"))
+    await keep_tool_reach(write, held.session_id, reach)
 
 
 async def open_reach(held: HeldSession) -> list[str]:

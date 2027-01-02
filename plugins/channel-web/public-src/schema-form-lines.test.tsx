@@ -51,7 +51,7 @@ const REACTS = { fieldChanged: ['qty'], pageAdvanced: [], submitted: false, choi
 
 beforeEach(() => {
   mountPageRoot({ reactionEndpoint: REACTION_ENDPOINT });
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 
 afterEach(() => {
@@ -73,9 +73,9 @@ describe('the line of a form that could not update', () => {
 
     await user.type(screen.getByRole('textbox'), 'x');
 
-    await waitFor(() =>
-      expect(screen.getByTestId('form-reaction-error')).toHaveTextContent('No update (qty is odd)'),
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('form-reaction-error')).toHaveTextContent('No update (qty is odd)');
+    });
   });
 
   it('fills {reason} with nothing when the door gave none', async () => {
@@ -89,9 +89,9 @@ describe('the line of a form that could not update', () => {
 
     await user.type(screen.getByRole('textbox'), 'x');
 
-    await waitFor(() =>
-      expect(screen.getByTestId('form-reaction-error')).toHaveTextContent(/^No update\.$/),
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('form-reaction-error')).toHaveTextContent(/^No update\.$/);
+    });
   });
 
   it('draws the built-in line when neither the route nor the door gave one', async () => {
@@ -101,11 +101,11 @@ describe('the line of a form that could not update', () => {
 
     await user.type(screen.getByRole('textbox'), 'x');
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(screen.getByTestId('form-reaction-error')).toHaveTextContent(
         'Sorry, this form could not be updated right now. Please try again.',
-      ),
-    );
+      );
+    });
   });
 });
 

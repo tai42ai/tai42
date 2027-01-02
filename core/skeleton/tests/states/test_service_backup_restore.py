@@ -8,7 +8,7 @@ from tai42_contract.states.errors import SubjectRefusedError
 
 from tai42_skeleton.states.service import StatesService
 
-from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore
+from .fake_service_store import _ORIGIN, _STATE, fake_store_of
 
 
 async def test_restore_records_refuses_a_malformed_subject(svc: StatesService) -> None:
@@ -39,5 +39,5 @@ async def test_restore_aliases_delegates(svc: StatesService) -> None:
         "alerts", [{"alias_kind": "thread", "alias_key": "o"}], origin=_ORIGIN, overwrite=True
     )
     assert (outcome.skipped, outcome.refused) == (0, [])
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     assert store.restored_aliases == [{"alias_kind": "thread", "alias_key": "o"}]

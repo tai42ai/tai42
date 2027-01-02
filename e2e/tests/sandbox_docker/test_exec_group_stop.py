@@ -25,7 +25,7 @@ from tai42_contract.sandbox import (
 )
 from tai42_kit.sandbox.exec_kill import KILL_TIMEOUT_SECONDS
 
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._support import TEST_HOME, TEST_IMAGE, open_sandbox
 

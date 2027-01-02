@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from tai42_contract.media_formats import MediaConversionDeclare, MediaConversionRecord
 
+from tai42_skeleton.db import owned_rows
 from tai42_skeleton.media_formats import store
 from tai42_skeleton.media_formats.store import DefaultConversions
 from tai42_skeleton.operations.errors import NotSupportedError
@@ -34,8 +35,8 @@ def test_a_pair_neither_list_has_has_no_default() -> None:
 
 
 async def test_with_no_database_the_reads_are_empty_and_a_write_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(store, "component_store_configured", lambda _component: False)
-    monkeypatch.setattr("tai42_skeleton.db.owned_rows.component_store_configured", lambda _component: False)
+    monkeypatch.setattr(owned_rows, "component_store_configured", lambda _component: False)
+    monkeypatch.setattr(store, "read_owned_rows", owned_rows.read_owned_rows)
     assert await store.list_conversions("alice") == []
     assert await store.every_conversion() == []
     assert await store.conversions_naming(["scan"]) == []

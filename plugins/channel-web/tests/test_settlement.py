@@ -12,6 +12,7 @@ import json
 from dataclasses import replace
 
 import pytest
+from tai42_contract.channels import SettlementEnd
 
 from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store import settlement as settlement_module
@@ -60,11 +61,11 @@ async def test_a_restore_with_no_end_puts_the_record_back_counted_with_its_remai
 
 @pytest.mark.parametrize("end", ["answered", "withdrawn"])
 async def test_a_restore_after_a_settle_that_found_nothing_held_settles_the_card_with_its_end(
-    fake_redis: FakeRedis, end: str
+    fake_redis: FakeRedis, end: SettlementEnd
 ):
     claimed = await _claimed(_record())
     # The platform's settle runs while the answer holds the record: nothing is held, the end is left.
-    assert await settle_question("int-1", end, claimed.timeout_at) is None  # type: ignore[arg-type]
+    assert await settle_question("int-1", end, claimed.timeout_at) is None
     assert _settled_frames(fake_redis) == []
 
     assert await restore_question("int-1", claimed, web_settings()) == end

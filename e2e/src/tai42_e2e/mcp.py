@@ -39,7 +39,7 @@ from mcp.types import Tool
 
 from tai42_e2e.httpapi import RELOAD_GATE_DEADLINE
 from tai42_e2e.httpapi import _is_reloading as _response_is_reloading
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 # The substring the server stamps on a tool call it rejects while the reload gate is
 # held (a worker's boot-time self-resync, a sibling's deployment-keys join being applied,

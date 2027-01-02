@@ -22,7 +22,7 @@ from tai42_e2e.fresh_digits import as_typed, fresh_digits
 from tai42_e2e.manifests import BRIDGE_WHATSAPP_PHONE_ID
 from tai42_e2e.pending_asks import pending_items
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import BridgeHarness, post_whatsapp_text, route_thread_id, tool_text, transcript_path
 

@@ -41,8 +41,9 @@ pytestmark = [
 ]
 
 
+@pytest.mark.usefixtures("mu_nu_catalog")
 async def test_an_update_that_drops_a_dependency_removes_it_from_the_layer(
-    mu_nu_catalog: None, marketplace_stack: TaiStack, market_installer: MarketInstaller
+    marketplace_stack: TaiStack, market_installer: MarketInstaller
 ) -> None:
     stack = marketplace_stack
 

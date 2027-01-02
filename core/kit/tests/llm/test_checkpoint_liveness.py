@@ -58,7 +58,7 @@ def test_the_registered_filters_are_a_read_only_view():
     view = live_thread_filters()
     assert dict(view) == {"probe-a_1": fn}
     with pytest.raises(TypeError):
-        view["other"] = fn  # type: ignore[index]
+        view["other"] = fn  # pyright: ignore[reportIndexIssue] - the write its type already refuses is refused at run time too
 
 
 async def test_every_filter_is_asked_and_each_claim_maps_to_its_owner():

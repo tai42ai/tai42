@@ -9,8 +9,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, LiteralString
 
+from psycopg import sql
+from psycopg.abc import QueryNoTemplate
 from tai42_contract.agent_kinds import KIND_EVENT_NAMES
 from tai42_kit.clients.impl.postgres import Json
 
@@ -30,98 +32,100 @@ _INSERT_SQL: Final = (
     "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING at"
 )
 
-_COLUMNS: Final = "session_id, seq, turn, at, event, data, frame_id, work_id"
+_COLUMNS: Final = sql.SQL("session_id, seq, turn, at, event, data, frame_id, work_id")
 
-_AFTER_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND seq > %s "  # noqa: S608 -- constant fragment
-    "ORDER BY seq LIMIT %s"
-)
+_AFTER_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM session_events WHERE session_id = %s AND seq > %s ORDER BY seq LIMIT %s"
+).format(columns=_COLUMNS)
 
 # An input's events and, once its turn is known, that turn's: the input's own carry its id, as its turn's start does.
-_INPUT_AFTER_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND seq > %s "  # noqa: S608 -- constant fragment
+_INPUT_AFTER_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM session_events WHERE session_id = %s AND seq > %s "
     "AND (turn = %s OR data ->> 'input_id' = %s) ORDER BY seq LIMIT %s"
-)
+).format(columns=_COLUMNS)
 
 _HOLDS_SQL: Final = "SELECT 1 FROM session_events WHERE session_id = %s AND seq = %s"
 
-_NEWEST_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = %s "  # noqa: S608 -- constant fragment
+_NEWEST_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM session_events WHERE session_id = %s AND event = %s "
     "AND (%s::text IS NULL OR frame_id = %s) AND (%s::int IS NULL OR (turn = %s AND work_id IS NULL)) "
     "ORDER BY seq DESC LIMIT 1"
-)
+).format(columns=_COLUMNS)
 
 # A turn's own newest ``error`` that fails it: none of its works'.
-_TURN_FAILURE_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = 'error' "  # noqa: S608
+_TURN_FAILURE_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM session_events WHERE session_id = %s AND event = 'error' "
     "AND turn = %s AND work_id IS NULL AND data -> 'fails_turn' = 'true'::jsonb ORDER BY seq DESC LIMIT 1"
-)
+).format(columns=_COLUMNS)
 
 # A turn's own ``message.final`` events, oldest first: none of its works'.
-_TURN_FINALS_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = 'message.final' "  # noqa: S608
+_TURN_FINALS_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM session_events WHERE session_id = %s AND event = 'message.final' "
     "AND turn = %s AND work_id IS NULL ORDER BY seq"
-)
+).format(columns=_COLUMNS)
 
 # The ``input.dropped`` of one input.
-_INPUT_DROPPED_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = 'input.dropped' "  # noqa: S608
+_INPUT_DROPPED_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM session_events WHERE session_id = %s AND event = 'input.dropped' "
     "AND data ->> 'input_id' = %s ORDER BY seq LIMIT 1"
-)
+).format(columns=_COLUMNS)
 
 # The newest ``turn.started`` where no ``turn.ended`` of its turn follows it.
-_OPEN_TURN_SQL: Final = (
-    f"WITH started AS (SELECT {_COLUMNS} FROM session_events "  # noqa: S608 -- constant fragment
+_OPEN_TURN_SQL: Final = sql.SQL(
+    "WITH started AS (SELECT {columns} FROM session_events "
     "WHERE session_id = %s AND event = 'turn.started' ORDER BY seq DESC LIMIT 1) "
-    f"SELECT {_COLUMNS} FROM started WHERE NOT EXISTS (SELECT 1 FROM session_events ended "
+    "SELECT {columns} FROM started WHERE NOT EXISTS (SELECT 1 FROM session_events ended "
     "WHERE ended.session_id = started.session_id AND ended.event = 'turn.ended' AND ended.turn = started.turn "
     "AND ended.seq > started.seq)"
-)
+).format(columns=_COLUMNS)
 
-_KIND_EVENTS: Final = "(" + ", ".join(f"'{name}'" for name in sorted(KIND_EVENT_NAMES)) + ")"
+_KIND_EVENTS: Final = sql.SQL("({names})").format(names=sql.SQL(", ").join(map(sql.Literal, sorted(KIND_EVENT_NAMES))))
 
-_NEWEST_FRAME_SQL: Final = (
-    "SELECT frame_id FROM session_events WHERE session_id = %s AND frame_id IS NOT NULL "  # noqa: S608 -- constant fragment
-    f"AND event IN {_KIND_EVENTS} ORDER BY seq DESC LIMIT 1"
-)
+_NEWEST_FRAME_SQL: Final = sql.SQL(
+    "SELECT frame_id FROM session_events WHERE session_id = %s AND frame_id IS NOT NULL "
+    "AND event IN {events} ORDER BY seq DESC LIMIT 1"
+).format(events=_KIND_EVENTS)
 
-_BRIDGE_RESULT_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s "  # noqa: S608 -- constant fragment
+_BRIDGE_RESULT_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM session_events WHERE session_id = %s "
     "AND event = 'bridge.result' AND data ->> 'call_id' = %s ORDER BY seq DESC LIMIT 1"
-)
+).format(columns=_COLUMNS)
 
-_UNANSWERED_CALLS_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events made "  # noqa: S608 -- constant fragment
+_UNANSWERED_CALLS_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM session_events made "
     "WHERE session_id = %s AND event = 'bridge.call' AND NOT EXISTS (SELECT 1 FROM session_events answered "
     "WHERE answered.session_id = made.session_id AND answered.event = 'bridge.result' "
     "AND answered.data ->> 'call_id' = made.data ->> 'call_id') ORDER BY seq"
-)
+).format(columns=_COLUMNS)
 
 # An ask's end: answered, expired or withdrawn. It is logged under the ask's own turn, so it is read from that turn's
 # events alone.
-_ASK_ENDS: Final = "(" + ", ".join(f"'{name}'" for name in ASK_END_EVENTS) + ")"
+_ASK_ENDS: Final = sql.SQL("({names})").format(names=sql.SQL(", ").join(map(sql.Literal, ASK_END_EVENTS)))
 
-_ASK_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s "  # noqa: S608 -- constant fragment
+_ASK_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM session_events WHERE session_id = %s "
     "AND event = 'ask' AND data ->> 'ask_id' = %s ORDER BY seq LIMIT 1"
-)
+).format(columns=_COLUMNS)
 
-_ASK_END_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND turn = %s "  # noqa: S608 -- constant fragment
-    f"AND event IN {_ASK_ENDS} AND data ->> 'ask_id' = %s ORDER BY seq LIMIT 1"
-)
+_ASK_END_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM session_events WHERE session_id = %s AND turn = %s "
+    "AND event IN {ends} AND data ->> 'ask_id' = %s ORDER BY seq LIMIT 1"
+).format(columns=_COLUMNS, ends=_ASK_ENDS)
 
-# A pending ask: an ``ask`` event of the scope with no end of its ``ask_id``.
-_PENDING_ASKS_OF: Final = (
-    f"SELECT {_COLUMNS} FROM session_events asked "  # noqa: S608 -- constant fragment
-    "WHERE {scope} AND event = 'ask' AND NOT EXISTS (SELECT 1 FROM session_events ended "
-    f"WHERE ended.session_id = asked.session_id AND ended.turn = asked.turn AND ended.event IN {_ASK_ENDS} "
-    "AND ended.data ->> 'ask_id' = asked.data ->> 'ask_id') ORDER BY seq"
-)
 
-_PENDING_ASKS_SQL: Final = _PENDING_ASKS_OF.format(scope="session_id = %s")
+def _pending_asks_of(scope: LiteralString) -> sql.Composed:
+    """Every pending ask of ``scope``: an ``ask`` event of it with no end of its ``ask_id``."""
+    return sql.SQL(
+        "SELECT {columns} FROM session_events asked "
+        "WHERE {scope} AND event = 'ask' AND NOT EXISTS (SELECT 1 FROM session_events ended "
+        "WHERE ended.session_id = asked.session_id AND ended.turn = asked.turn AND ended.event IN {ends} "
+        "AND ended.data ->> 'ask_id' = asked.data ->> 'ask_id') ORDER BY seq"
+    ).format(columns=_COLUMNS, scope=sql.SQL(scope), ends=_ASK_ENDS)
 
-_PENDING_TURN_ASKS_SQL: Final = _PENDING_ASKS_OF.format(scope="session_id = %s AND turn = %s")
+
+_PENDING_ASKS_SQL: Final = _pending_asks_of("session_id = %s")
+
+_PENDING_TURN_ASKS_SQL: Final = _pending_asks_of("session_id = %s AND turn = %s")
 
 # The asks whose end the log holds and whose ``answer`` command is taken and not done: written, not yet handed.
 _UNHANDED_ASKS_SQL: Final = (
@@ -132,10 +136,10 @@ _UNHANDED_ASKS_SQL: Final = (
     "WHERE asked.session_id = %s AND asked.event = 'ask' ORDER BY asked.seq"
 )
 
-_REWIND_DROPPING_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s "  # noqa: S608 -- constant fragment
+_REWIND_DROPPING_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM session_events WHERE session_id = %s "
     "AND event = 'session.rewound' AND seq > %s AND (data ->> 'turn')::int <= %s ORDER BY seq LIMIT 1"
-)
+).format(columns=_COLUMNS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,14 +220,14 @@ async def read_input_events_after(
         return [_event_of(row) for row in await cursor.fetchall()]
 
 
-async def _first(sql: str, params: Sequence[Any]) -> Sequence[Any] | None:
+async def _first(statement: QueryNoTemplate, params: Sequence[Any]) -> Sequence[Any] | None:
     async with sessions_read() as conn:
-        cursor = await conn.execute(sql, params)
+        cursor = await conn.execute(statement, params)
         return await cursor.fetchone()
 
 
-async def _first_event(sql: str, params: Sequence[Any]) -> LoggedEvent | None:
-    row = await _first(sql, params)
+async def _first_event(statement: QueryNoTemplate, params: Sequence[Any]) -> LoggedEvent | None:
+    row = await _first(statement, params)
     return None if row is None else _event_of(row)
 
 
@@ -269,13 +273,13 @@ async def unanswered_bridge_calls(session_id: str) -> list[LoggedEvent]:
         return [_event_of(row) for row in await cursor.fetchall()]
 
 
-async def _events(sql: str, params: Sequence[Any], conn: Any | None) -> list[LoggedEvent]:
-    """The events ``sql`` selects, read in ``conn``'s transaction where one is given."""
+async def _events(statement: QueryNoTemplate, params: Sequence[Any], conn: Any | None) -> list[LoggedEvent]:
+    """The events ``statement`` selects, read in ``conn``'s transaction where one is given."""
     if conn is not None:
-        cursor = await conn.execute(sql, params)
+        cursor = await conn.execute(statement, params)
         return [_event_of(row) for row in await cursor.fetchall()]
     async with sessions_read() as read:
-        cursor = await read.execute(sql, params)
+        cursor = await read.execute(statement, params)
         return [_event_of(row) for row in await cursor.fetchall()]
 
 

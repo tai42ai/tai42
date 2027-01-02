@@ -96,7 +96,9 @@ from .._fakes.template_holders import (
 from .._fakes.template_store import RecordingTemplateStore
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, tm: RecordingTemplateStore, bus: FakeBus | None = None) -> FakeBus:
+def _install(
+    monkeypatch: pytest.MonkeyPatch, tm: RecordingTemplateStore | ResourceManager, bus: FakeBus | None = None
+) -> FakeBus:
     """Point the op module's ``tai42_app`` at ``tm`` and install a recording bus so the
     fleet ``evict_template`` / ``clear_template_cache`` broadcast is assertable."""
     fake_app = SimpleNamespace(storage=SimpleNamespace(resource_manager=tm))
@@ -186,7 +188,7 @@ async def test_upload_template_of_a_key_the_provider_refuses_is_bad_request_writ
 
 async def test_upload_template_rejects_non_string_content(manager: RecordingTemplateStore) -> None:
     with pytest.raises(BadRequestError, match="content must be a string"):
-        await upload_template("ok.j2", 123)  # type: ignore[arg-type]
+        await upload_template("ok.j2", 123)  # pyright: ignore[reportArgumentType] - the number a body can hold is what the upload refuses as a template
     assert manager.uploaded == {}
 
 
@@ -502,7 +504,7 @@ async def test_delete_template_dir_partial_failure_still_broadcasts_evict(
             deployment_media_id=no_media_of_this_deployment,
             load_served_media=unread_served_media,
             stored_ids_starting_with=stored_ids_starting_with,
-        ),  # type: ignore[arg-type]
+        ),
         FakeBus(remotes=["serve-w1"]),
     )
 
@@ -547,7 +549,7 @@ async def test_each_template_door_broadcasts_its_eviction_after_the_owner_share_
         load_served_media=unread_served_media,
         stored_ids_starting_with=stored_ids_starting_with,
     )
-    bus = _install(monkeypatch, manager, FakeBus(remotes=["serve-w1"]))  # type: ignore[arg-type]
+    bus = _install(monkeypatch, manager, FakeBus(remotes=["serve-w1"]))
     events = record_share_and_publish(monkeypatch, bus)
     record_held_checks(monkeypatch, manager, events)
 
@@ -579,7 +581,7 @@ async def test_a_partial_template_directory_delete_broadcasts_after_the_owner_sh
         load_served_media=unread_served_media,
         stored_ids_starting_with=stored_ids_starting_with,
     )
-    bus = _install(monkeypatch, manager, FakeBus(remotes=["serve-w1"]))  # type: ignore[arg-type]
+    bus = _install(monkeypatch, manager, FakeBus(remotes=["serve-w1"]))
     events = record_share_and_publish(monkeypatch, bus)
     record_held_checks(monkeypatch, manager, events)
 
@@ -610,7 +612,7 @@ def fork_child(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
             deployment_media_id=no_media_of_this_deployment,
             load_served_media=unread_served_media,
             stored_ids_starting_with=stored_ids_starting_with,
-        ),  # type: ignore[arg-type]
+        ),
         fork_child_bus(),
     )
     return SimpleNamespace(provider=provider, bus=bus)
@@ -684,7 +686,7 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             deployment_media_id=no_media_of_this_deployment,
             load_served_media=unread_served_media,
             stored_ids_starting_with=stored_ids_starting_with,
-        ),  # type: ignore[arg-type]
+        ),
         FakeBus(remotes=["serve-w1"]),
     )
     return SimpleNamespace(provider=provider, records=records, evicted=evicted, bus=bus)
@@ -873,7 +875,7 @@ async def test_without_a_storage_provider_a_projected_template_tool_raises_the_s
         deployment_media_id=no_media_of_this_deployment,
         load_served_media=unread_served_media,
     )
-    _install(monkeypatch, tm)  # type: ignore[arg-type]
+    _install(monkeypatch, tm)
     monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
     reg = OperationRegistry()
     reg.register(operation_metadata_of(list_templates))

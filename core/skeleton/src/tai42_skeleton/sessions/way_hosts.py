@@ -25,12 +25,16 @@ def _non_secret_keys(way: ConnectorWay) -> set[str]:
     return {field.key for field in way.credential.fields if not field.secret}
 
 
-def _connection_way_hosts(record: ConnectionRecord, connector: ConnectorDescriptor) -> list[str]:
-    way = connector.way(record.way)
+def _way_of(connector: ConnectorDescriptor, way_id: str, credential: str) -> ConnectorWay:
+    """``connector``'s way ``way_id``; one it lacks raises ``ValueError`` naming ``credential``."""
+    way = connector.way(way_id)
     if way is None:
-        raise ValueError(
-            f"connection {record.connection_id}: way {record.way} is not a way of connector {connector.id}"
-        )
+        raise ValueError(f"{credential}: way {way_id} is not a way of connector {connector.id}")
+    return way
+
+
+def _connection_way_hosts(record: ConnectionRecord, connector: ConnectorDescriptor) -> list[str]:
+    way = _way_of(connector, record.way, f"connection {record.connection_id}")
     stored = record.config_values
     values = {key: stored[key].get_secret_value() for key in _non_secret_keys(way) if key in stored}
     return expand_way_hosts(way.hosts, values)
@@ -38,8 +42,7 @@ def _connection_way_hosts(record: ConnectionRecord, connector: ConnectorDescript
 
 def _fallback_way_hosts(fallback: SigninFallback, connector: ConnectorDescriptor) -> list[str]:
     credential = fallback.credential
-    way = connector.way(credential.way)
-    assert way is not None  # noqa: S101 (the order reads the value as a credential of this installed connector)
+    way = _way_of(connector, credential.way, fallback.setting)
     non_secret = _non_secret_keys(way)
     return expand_way_hosts(way.hosts, {key: held for key, held in credential.fields.items() if key in non_secret})
 

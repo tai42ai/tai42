@@ -2,8 +2,8 @@
 and past the bound its task ended, the session's queue left as it was for the next holder once the lease lapses.
 
 The worker is stopped as a process manager stops it (a SIGTERM) on the take-over stack, whose leases lapse and whose
-stop is bounded within seconds; what the stopped holder left is read from the stack's Postgres while no worker serves,
-its stop's one line from the worker's log, then the worker is respawned. The fake kind holds its first ``start`` until
+stop is bounded within seconds; what the stopped holder left is read from the stack's Postgres once its worker ended,
+its stop's one line from that worker's log, then the worker is respawned. The fake kind holds its first ``start`` until
 the test releases it once the app began its stop (``tai42_e2e.session_holds``), or writes its ``fail`` first and
 outlasts the bound; a held turn ended with its hold has the fake kind call ``fail``, ``open_turn`` and ``engine_gone``
 and write what each raised to the test's directory, its engine then found ``gone`` by the next holder's ``attach``.
@@ -21,7 +21,7 @@ import pytest
 from tai42_e2e.holding_worker import (
     TAKE_OVER_DEADLINE,
     begin_the_worker_s_stop,
-    respawn_the_worker,
+    holding_process,
     send_abandoned,
     wait_for_the_app_s_stop,
     worker_log_since,
@@ -33,12 +33,16 @@ from tai42_e2e.session_files import attach_acknowledged
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
 from tai42_e2e.session_log import event, events, turn_reply
 from tai42_e2e.session_setup import close, opened, person, template
-from tai42_e2e.session_store import hold_released, pending_commands, stored_events, written_commands
+from tai42_e2e.session_store import pending_commands, start_the_first_turn, stored_events, written_commands
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for
 from tai42_e2e_kinds.host_signals import read_after_hold
+from tai42_e2e_waiting import wait_for
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind", "store:postgres")
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [
+    pytest.mark.backendless,
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind", "store:postgres"),
+]
 
 _FAILURE = {"code": "engine_lost", "message": "the engine was lost"}
 
@@ -57,7 +61,8 @@ def _ended_past_the_bound(session_id: str) -> str:
 async def _input_held_in_its_start(
     stack: TaiStack, api: ApiClient, session_id: str, signal_dir: Path
 ) -> asyncio.Future[Any]:
-    """The session's input written, its holder held in the fake kind's ``start``; the send, still waiting."""
+    """The session's input written, its holder held in the fake kind's ``start``; the send, which waits
+    with it where the worker it reached holds the session."""
     sending = asyncio.ensure_future(api.post(f"/api/sessions/{session_id}/input", json={"text": "hello"}))
     await asyncio.to_thread(wait_for_held_call, signal_dir, "start")
     assert pending_commands(stack, session_id)[0][0] == "input"
@@ -78,20 +83,21 @@ async def test_a_stop_while_the_kind_s_start_runs_ends_the_hold_at_its_return_wi
     session_id = await opened(api, await template(api, uniq, kind_settings=held_call_script(tmp_path, "start")))
     sending = await _input_held_in_its_start(stack, api, session_id, tmp_path)
     await send_abandoned(sending)
-    offset = worker_log_size(stack)
-    stopping = begin_the_worker_s_stop(stack)
-    await wait_for_the_app_s_stop(stack, offset)
+    holder = await holding_process(stack, session_id)
+    offset = worker_log_size(stack, holder)
+    stopping = begin_the_worker_s_stop(stack, holder)
+    await wait_for_the_app_s_stop(stack, holder, offset)
     release_held_call(tmp_path)
     await stopping
 
-    log = worker_log_since(stack, offset)
+    log = worker_log_since(stack, holder, offset)
     assert _ended_on_its_word(session_id) in log
     assert _ended_past_the_bound(session_id) not in log
     names = stored_events(stack, session_id)
     assert not {"turn.started", "input.dropped", "session.failed"} & set(names), names
     assert [kind for kind, _ in pending_commands(stack, session_id)] == ["input"]
 
-    respawn_the_worker(stack)
+    stack.restart(holder)
     assert (await attach_acknowledged(api, session_id))["turn"] is None
     logged = await _runs_its_turn(api, session_id)
     names = [frame["event"] for frame in logged]
@@ -116,10 +122,11 @@ async def test_a_start_that_outlasts_the_bound_has_its_task_ended_and_its_fail_k
     session_id = await opened(api, await template(api, uniq, kind_settings=script))
     sending = await _input_held_in_its_start(stack, api, session_id, tmp_path)
     await send_abandoned(sending)
-    offset = worker_log_size(stack)
-    await begin_the_worker_s_stop(stack)
+    holder = await holding_process(stack, session_id)
+    offset = worker_log_size(stack, holder)
+    await begin_the_worker_s_stop(stack, holder)
 
-    log = worker_log_since(stack, offset)
+    log = worker_log_since(stack, holder, offset)
     assert _ended_past_the_bound(session_id) in log
     assert _ended_on_its_word(session_id) not in log
     names = stored_events(stack, session_id)
@@ -128,7 +135,7 @@ async def test_a_start_that_outlasts_the_bound_has_its_task_ended_and_its_fail_k
     assert [kind for kind, _ in pending] == ["input", "fail"]
     assert pending[1][1] == _FAILURE
 
-    respawn_the_worker(stack)
+    stack.restart(holder)
     failed = await event(api, session_id, "session.failed", deadline=TAKE_OVER_DEADLINE)
     assert failed["data"] == _FAILURE
     logged = await _runs_its_turn(api, session_id)
@@ -145,19 +152,18 @@ async def test_a_stop_while_a_turn_runs_ends_the_hold_between_its_acts_and_the_n
     api = person(stack, uniq)
     script = {"hold": True, "attach_state": "mid_turn"}
     session_id = await opened(api, await template(api, uniq, kind_settings=script))
-    await hold_released(stack, session_id)
-    assert (await api.post(f"/api/sessions/{session_id}/input", json={"text": "long"}))["turn"] == 1
-    await event(api, session_id, "turn.started")
-    offset = worker_log_size(stack)
-    await begin_the_worker_s_stop(stack)
+    await start_the_first_turn(stack, api, session_id, "long")
+    holder = await holding_process(stack, session_id)
+    offset = worker_log_size(stack, holder)
+    await begin_the_worker_s_stop(stack, holder)
 
-    log = worker_log_since(stack, offset)
+    log = worker_log_since(stack, holder, offset)
     assert _ended_on_its_word(session_id) in log
     assert _ended_past_the_bound(session_id) not in log
     names = stored_events(stack, session_id)
     assert (names.count("turn.started"), "turn.ended" in names) == (1, False)
 
-    respawn_the_worker(stack)
+    stack.restart(holder)
     assert (await attach_acknowledged(api, session_id))["turn"] == {"turn": 1, "frame_id": None}
     assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": 1}
     ended = await event(api, session_id, "turn.ended")
@@ -176,10 +182,9 @@ async def test_a_fail_an_open_turn_or_an_engine_s_end_the_kind_calls_after_its_h
     api = person(stack, uniq)
     script = {"hold": True, "act_after_hold": True, "signal_dir": str(tmp_path), "attach_state": "gone"}
     session_id = await opened(api, await template(api, uniq, kind_settings=script))
-    await hold_released(stack, session_id)
-    assert (await api.post(f"/api/sessions/{session_id}/input", json={"text": "long"}))["turn"] == 1
-    await event(api, session_id, "turn.started")
-    await begin_the_worker_s_stop(stack)
+    await start_the_first_turn(stack, api, session_id, "long")
+    holder = await holding_process(stack, session_id)
+    await begin_the_worker_s_stop(stack, holder)
 
     raised = wait_for(
         lambda: read_after_hold(str(tmp_path)), deadline=30.0, message="the fake kind never acted after its hold"
@@ -190,7 +195,7 @@ async def test_a_fail_an_open_turn_or_an_engine_s_end_the_kind_calls_after_its_h
     assert not {"fail", "engine_turn"} & set(written_commands(stack, session_id))
     assert not {"session.failed", "error"} & set(stored_events(stack, session_id))
 
-    respawn_the_worker(stack)
+    stack.restart(holder)
     ended = await event(api, session_id, "turn.ended", deadline=TAKE_OVER_DEADLINE)
     assert (ended["data"]["stopped"], ended["data"]["cause"]) == (True, "worker lost")
     await close(api, session_id)

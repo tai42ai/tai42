@@ -12,7 +12,7 @@ import base64
 import mimetypes
 from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, cast, override
 from urllib.parse import urlsplit
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
@@ -98,7 +98,11 @@ class _ImageBlocksMixin(_ChatModel):
         ):
             yield chunk
 
-    def _in_form(self, messages: list[BaseMessage], given: Mapping[str, Any]) -> list[BaseMessage]:
+    def _in_form(
+        self,
+        messages: list[BaseMessage],
+        given: Mapping[str, Any],  # noqa: ARG002 - a provider of two APIs tells by these keywords which one is called
+    ) -> list[BaseMessage]:
         """``messages`` as the API takes them; ``given`` is every keyword the call carries beside ``stop``."""
         return [
             message.model_copy(
@@ -115,6 +119,7 @@ class _ImageBlocksMixin(_ChatModel):
 class _OpenAIBlocks(_ImageBlocksMixin):
     """A tool message of the chat-completions call holds text alone; the responses call takes a tool's image in it."""
 
+    @override
     def _in_form(self, messages: list[BaseMessage], given: Mapping[str, Any]) -> list[BaseMessage]:
         model = cast("Any", self)
         if model._use_responses_api({**model._default_params, **given}):

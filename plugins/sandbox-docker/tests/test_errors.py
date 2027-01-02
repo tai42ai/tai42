@@ -12,10 +12,10 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-import aiohttp  # pyright: ignore[reportMissingImports]
+import aiohttp
 import pytest
 import trustme
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from aiodocker.exceptions import DockerError
 from tai42_contract.sandbox import (
     SandboxActsFailedError,
     SandboxError,
@@ -277,33 +277,33 @@ async def test_the_disks_that_stand_are_adopted(fake_docker: FakeDocker) -> None
     assert fake_docker.store_volumes == standing
 
 
-async def test_a_failed_read_of_a_disk_is_loud(fake_docker: FakeDocker) -> None:
+async def test_a_failed_read_of_a_disk_is_loud(fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch) -> None:
     async def _boom(name):
         raise DockerError(500, "volume backend down")
 
     fake_docker.seed_image("img:1")
-    fake_docker.volumes.get = _boom  # type: ignore[method-assign]
+    monkeypatch.setattr(fake_docker.volumes, "get", _boom)
     sandbox = docker_sandbox(fake_docker)
     with pytest.raises(SandboxError, match="docker engine error"):
         await sandbox._ensure_disks("wsVe", session_spec(workspace_key="wsVe", durability="persistent"))
     assert fake_docker.store_volumes == {}
 
 
-async def test_ensure_image_reraises_non_404(fake_docker: FakeDocker) -> None:
+async def test_ensure_image_reraises_non_404(fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch) -> None:
     async def _boom(name):
         raise DockerError(500, "registry error")
 
-    fake_docker.images.inspect = _boom  # type: ignore[method-assign]
+    monkeypatch.setattr(fake_docker.images, "inspect", _boom)
     sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
     with pytest.raises(SandboxError, match="docker engine error"):
         await sandbox._ensure_image(fake_docker, "img:1", "missing")
 
 
-async def test_ensure_image_pull_error_is_loud(fake_docker: FakeDocker) -> None:
+async def test_ensure_image_pull_error_is_loud(fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch) -> None:
     async def _boom(*, from_image, **_):
         raise DockerError(500, "registry unreachable")
 
-    fake_docker.images.pull = _boom  # type: ignore[method-assign]
+    monkeypatch.setattr(fake_docker.images, "pull", _boom)
     sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
     # Image absent and pull_policy allows pulling: a pull engine error is surfaced loudly.
     with pytest.raises(SandboxError, match="docker engine error"):
@@ -369,35 +369,39 @@ async def test_a_tier_network_the_engine_fails_to_read_or_make_is_loud(
 # -- connection loudness on the primitives --------------------------------------
 
 
-async def test_create_session_connection_failure_is_loud(fake_docker: FakeDocker) -> None:
+async def test_create_session_connection_failure_is_loud(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
     fake_docker.seed_image("img:1")
 
     async def _refuse(config, *, name=None):
         raise OSError("connection reset")
 
-    fake_docker.containers.create = _refuse  # type: ignore[method-assign]
+    monkeypatch.setattr(fake_docker.containers, "create", _refuse)
     sandbox = docker_sandbox(fake_docker)
     with pytest.raises(SandboxError, match="SANDBOX_DOCKER_HOST"):
         await sandbox.create_session(session_spec(workspace_key="wsC"))
 
 
-async def test_create_session_engine_error_is_typed(fake_docker: FakeDocker) -> None:
+async def test_create_session_engine_error_is_typed(fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch) -> None:
     fake_docker.seed_image("img:1")
 
     async def _fail(config, *, name=None):
         raise DockerError(500, "daemon error creating container")
 
-    fake_docker.containers.create = _fail  # type: ignore[method-assign]
+    monkeypatch.setattr(fake_docker.containers, "create", _fail)
     sandbox = docker_sandbox(fake_docker)
     with pytest.raises(SandboxError, match="docker engine error"):
         await sandbox.create_session(session_spec(workspace_key="wsErr"))
 
 
-async def test_orphan_sweep_connection_failure_is_loud(fake_docker: FakeDocker) -> None:
+async def test_orphan_sweep_connection_failure_is_loud(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async def _refuse(**_):
         raise OSError("connection reset")
 
-    fake_docker.containers.list = _refuse  # type: ignore[method-assign]
+    monkeypatch.setattr(fake_docker.containers, "list", _refuse)
     sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
     with pytest.raises(SandboxError, match="SANDBOX_DOCKER_HOST"):
         await sandbox.recover_orphans()
@@ -416,7 +420,7 @@ async def test_a_recovery_settles_every_dead_session_though_the_engine_refuses_t
         container.stopped = True
         if containers[container.id] is stuck:
             container.delete_error = 500
-            refusing = container
+    [refusing] = [container for container in fake_docker.store_containers if container.delete_error is not None]
 
     with pytest.raises(SandboxActsFailedError) as raised:
         await sandbox.recover_orphans()
@@ -478,7 +482,9 @@ async def test_destroy_reraises_non_404_container_error(fake_docker: FakeDocker)
         await sandbox.destroy_session(session.id)
 
 
-async def test_destroy_reraises_non_404_volume_get_error(fake_docker: FakeDocker) -> None:
+async def test_destroy_reraises_non_404_volume_get_error(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
     fake_docker.seed_image("img:1")
     sandbox = docker_sandbox(fake_docker)
     session = await sandbox.create_session(session_spec(workspace_key="wsVg", durability="persistent"))
@@ -488,7 +494,7 @@ async def test_destroy_reraises_non_404_volume_get_error(fake_docker: FakeDocker
 
     # The container tears down cleanly; a non-404 failure looking up the durable volume
     # for removal is surfaced loudly, never swallowed.
-    fake_docker.volumes.get = _boom  # type: ignore[method-assign]
+    monkeypatch.setattr(fake_docker.volumes, "get", _boom)
     with pytest.raises(SandboxError, match="docker engine error"):
         await sandbox.destroy_session(session.id)
 

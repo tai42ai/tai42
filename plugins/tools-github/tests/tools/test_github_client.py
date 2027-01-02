@@ -1,7 +1,7 @@
 """Tests for the shared GitHub client module: repo-shape validation, per-segment path encoding
 (observed at the seam), Link ``rel="next"`` parsing, and the list page ceiling.
 
-The path-encoding and ceiling tests replace the ``_http_request`` seam with an async fake so the
+The path-encoding and ceiling tests replace the ``request_once`` seam with an async fake so the
 exact URL and the loop bound are asserted without the network; the curl transport itself is
 exercised by the tool suites against a loopback stub."""
 
@@ -78,7 +78,7 @@ def test_delete_url_uses_encoded_segments(github_env: Callable[..., None], monke
         captured["url"] = url
         return 204, {}, ""
 
-    monkeypatch.setattr(github_client, "_http_request", fake)
+    monkeypatch.setattr(github_client, "request_once", fake)
     asyncio.run(delete_webhook(call_connection(), "own#er/re?po", 7))
     assert captured["method"] == "DELETE"
     assert captured["url"] == "https://api.github.test/repos/own%23er/re%3Fpo/hooks/7"
@@ -92,7 +92,7 @@ def test_create_url_uses_encoded_segments(github_env: Callable[..., None], monke
         captured["url"] = url
         return 201, {}, '{"id": 1, "config": {"url": "u"}, "events": [], "active": true}'
 
-    monkeypatch.setattr(github_client, "_http_request", fake)
+    monkeypatch.setattr(github_client, "request_once", fake)
     asyncio.run(create_webhook(call_connection(), "own#er/re?po", "https://h", ["push"], "s"))
     assert captured["url"] == "https://api.github.test/repos/own%23er/re%3Fpo/hooks"
 
@@ -110,7 +110,7 @@ def test_every_call_says_who_is_calling(github_env: Callable[..., None], monkeyp
             return 204, {}, ""
         return 200, {}, "[]" if method == "GET" else '{"id": 1, "config": {"url": "u"}, "events": [], "active": true}'
 
-    monkeypatch.setattr(github_client, "_http_request", fake)
+    monkeypatch.setattr(github_client, "request_once", fake)
     asyncio.run(create_webhook(call_connection(), "octo/hello", "https://h", ["push"], "s"))
     asyncio.run(list_webhooks(call_connection(), "octo/hello"))
     asyncio.run(delete_webhook(call_connection(), "octo/hello", 7))
@@ -146,7 +146,7 @@ def test_list_page_ceiling_raises(github_env: Callable[..., None], monkeypatch: 
         # Always name a next page: a self-referential Link header must hit the ceiling, not loop.
         return 200, {"link": f'<https://api.github.test/x?page={calls["n"] + 1}>; rel="next"'}, "[]"
 
-    monkeypatch.setattr(github_client, "_http_request", fake)
+    monkeypatch.setattr(github_client, "request_once", fake)
     with pytest.raises(ValueError, match="page ceiling"):
         asyncio.run(list_webhooks(call_connection(), "octo/hello"))
     assert calls["n"] == _LIST_PAGE_CEILING

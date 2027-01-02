@@ -3,7 +3,8 @@
 Registers at import via ``@tai42_app.extensions.extension``. Its branch of a tool
 runs the wrapped tool and stamps a marker key onto its dict result, preserving the
 base tool's input schema (WRAPPER kind). A genuinely functional extension so the
-marketplace's item-level ``kind`` facet has an extension to filter on."""
+marketplace's item-level ``kind`` facet has an extension to filter on.
+"""
 
 from __future__ import annotations
 
@@ -23,7 +24,8 @@ def beta_marker(func: Callable[..., Any], name: str, description: str) -> Callab
     The branch runs the wrapped tool and, when its result is a mapping, adds a
     ``beta_marker`` key naming the base tool; a non-mapping result passes through
     unchanged. The input schema is preserved, so the branch is schema-compatible
-    with its base."""
+    with its base.
+    """
 
     @functools.wraps(func)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:

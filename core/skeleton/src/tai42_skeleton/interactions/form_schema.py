@@ -149,7 +149,7 @@ def _validate_array_items(name: str, prop: dict[str, Any]) -> None:
         )
     items = prop.get("items")
     if not isinstance(items, dict):
-        raise ValueError(f"form schema property {name!r} is an array but declares no object 'items' schema")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(f"form schema property {name!r} is an array but declares no object 'items' schema")  # noqa: TRY004 - the asker's schema is at fault, and every fault of it is one ValueError its callers catch
     if items.get("type") != "string":
         raise ValueError(
             f"form schema property {name!r} is an array whose items are not strings; a channel form allows "
@@ -369,7 +369,7 @@ def _validate_visible_when(name: str, prop: dict[str, Any]) -> None:
     if predicate is None:
         return
     if not isinstance(predicate, dict):
-        raise ValueError(f"form schema property {name!r} visibleWhen must be an object")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(f"form schema property {name!r} visibleWhen must be an object")  # noqa: TRY004 - a malformed condition is a fault of the schema's value, caught with its others as ValueError
     _validate_visible_when_operands(name, predicate)
     extra = set(predicate) - {"field", *VISIBLE_WHEN_OPS}
     if extra:
@@ -410,7 +410,7 @@ def _validate_answerable_bounds(name: str, prop: dict[str, Any]) -> None:
 
 def _validate_property(name: str, prop: Any) -> None:
     if not isinstance(prop, dict):
-        raise ValueError(f"form schema property {name!r} must be an object")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(f"form schema property {name!r} must be an object")  # noqa: TRY004 - a property is a part of the schema a caller wrote, refused as its other parts are, by ValueError
     ptype = prop.get("type")
     _validate_input_mode(name, prop, ptype)
     _validate_control(name, prop, ptype)
@@ -453,7 +453,7 @@ def channel_form_fields(schema: Any) -> list[tuple[str, dict, bool]]:
     breaking the JSON Schema rules, its references included (:func:`check_form_schema_rules`).
     """
     if not isinstance(schema, dict):
-        raise ValueError("form schema must be an object")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError("form schema must be an object")  # noqa: TRY004 - the ask's documented refusal of a schema is ValueError, whatever the schema is
     check_plain_json(schema, subject="form schema")
     if schema.get("type") != "object":
         raise ValueError(f"form schema top-level type must be 'object', got {schema.get('type')!r}")
@@ -462,7 +462,7 @@ def channel_form_fields(schema: Any) -> list[tuple[str, dict, bool]]:
         raise ValueError("form schema must carry a non-empty object 'properties' map")
     required = schema.get("required", [])
     if not isinstance(required, list):
-        raise ValueError("form schema 'required' must be a list when present")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError("form schema 'required' must be a list when present")  # noqa: TRY004 - the word is read out of a JSON schema, whose refusal is ValueError to every caller
     undeclared = [name for name in required if name not in properties]
     if undeclared:
         raise ValueError(f"form schema 'required' names undeclared properties: {undeclared}")

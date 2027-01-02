@@ -122,7 +122,7 @@ def test_answer_part_is_strict_from_birth_unknown_key_refused():
     # extra="forbid": a NEW authoring surface never silently drops an unknown key.
     with pytest.raises(ValidationError):
         # recipient is per-delivery, not per-part
-        AnswerPart(message="hi", recipient="+15550001111")  # pyright: ignore[reportCallIssue]
+        AnswerPart.model_validate({"message": "hi", "recipient": "+15550001111"})
 
 
 def test_answer_part_takes_a_handed_on_file_without_its_conversion():
@@ -262,11 +262,13 @@ def test_answer_part_data_and_pages_still_forbid_unknown_keys():
     from tai42_contract.interactions.models import FormData
 
     with pytest.raises(ValidationError):
-        AnswerPart(
-            message="tell us your size",
-            schema=_part_form_schema(),
-            data=FormData(values={"size": "M"}),
-            surprise="nope",  # pyright: ignore[reportCallIssue]
+        AnswerPart.model_validate(
+            {
+                "message": "tell us your size",
+                "schema": _part_form_schema(),
+                "data": FormData(values={"size": "M"}),
+                "surprise": "nope",
+            }
         )
 
 

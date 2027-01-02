@@ -11,8 +11,8 @@ from typing import Any
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_INBOUND_PATH, recording_key
+from tai42_e2e_waiting import wait_for_async
 
 #: How long an act of a recording channel is waited for.
 CHANNEL_ACT_DEADLINE = 30.0

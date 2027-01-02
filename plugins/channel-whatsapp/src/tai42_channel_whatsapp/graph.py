@@ -8,7 +8,6 @@ and Meta's ``Retry-After``. It never retries; the central caller decides.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import httpx
@@ -16,6 +15,7 @@ from pydantic import SecretStr
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_kit.clients.impl.http import HttpxClient
+from tai42_kit.net import error_fields_text
 from tai42_kit.net.transient_http import is_transient_status, retry_after_seconds
 
 from tai42_channel_whatsapp.settings import whatsapp_settings
@@ -136,27 +136,10 @@ def _error_object(payload: Any) -> dict[str, Any]:
 
 
 def _error_detail(response: httpx.Response, error: dict[str, Any]) -> str:
-    """Meta's full documented ``error`` object, else the raw response text.
-
-    Each present field renders as a ``name=<render>`` token in the vendor's fixed
-    order — ``repr(value)`` for a scalar, compact sorted JSON for ``error_data`` —
-    joined by one space; the whole is bounded to 500 chars so an HTML error page
-    cannot flood the exception. An empty ``error`` falls back to the raw response text
-    (also bounded).
-    """
+    """Meta's documented fields of ``error``, or the raw response text, cut to 500 characters, where it is empty."""
     if not error:
         return response.text[:500]
-    tokens: list[str] = []
-    for name in _ERROR_FIELDS:
-        if name not in error:
-            continue
-        value = error[name]
-        if isinstance(value, (list, dict)):
-            render = json.dumps(value, sort_keys=True, separators=(",", ":"))
-        else:
-            render = repr(value)
-        tokens.append(f"{name}={render}")
-    return " ".join(tokens)[:500]
+    return error_fields_text(error, _ERROR_FIELDS)
 
 
 def _retry_after(response: httpx.Response) -> float | None:

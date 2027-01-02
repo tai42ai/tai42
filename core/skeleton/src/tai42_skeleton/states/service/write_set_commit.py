@@ -56,6 +56,7 @@ class _WriteSetCommitMixin(_StatesServiceBase):
         asked = list(dict.fromkeys((w.state, w.principal) for w in writes))
         return await self._after_pending_saves(keys, lambda own: self._write_batch(own, writes), asked=asked)
 
+    # jscpd:ignore-start — the signature the service's base declares for its other parts to call
     async def _after_pending_saves[T](
         self,
         keys: list[str],
@@ -63,6 +64,7 @@ class _WriteSetCommitMixin(_StatesServiceBase):
         *,
         asked: Sequence[tuple[str, PrincipalId | None]],
     ) -> T:
+        # jscpd:ignore-end — of the declared signature
         """What ``write`` gives in one transaction of its own, after the pending saves on the records ``keys``.
 
         ``write`` asks what it writes. Where a pending save holds it up, the use of each state of ``asked`` is asked

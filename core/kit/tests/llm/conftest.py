@@ -13,6 +13,7 @@ what it recorded.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,8 +24,11 @@ from tai42_contract.monitoring import MonitoringObservation
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.testing import span_to_observation
 
-from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
+from ..bound_monitoring import bound_monitoring_writer
 from ._provider_stub import ProviderStub, running_provider_stub
+
+# The probe checkpoint stores register at import, so every registry-wide parametrisation sees them.
+import_module(".probe_store", __package__)
 
 
 class _NoopSpan:
@@ -89,11 +93,12 @@ def restored_checkpoint_providers() -> Iterator[None]:
 
 
 class NodeFailureError(Exception):
-    """A step's failure carrying the id of the step that raised it."""
+    """A step's failure carrying the id of the step that raised it and whatever else is ``held`` by name."""
 
-    def __init__(self, message: str, node_id: str) -> None:
+    def __init__(self, message: str, node_id: str, **held: Any) -> None:
         super().__init__(message)
         self.node_id = node_id
+        vars(self).update(held)
 
 
 def install_counting_encode(monkeypatch: pytest.MonkeyPatch) -> list[int]:
@@ -234,10 +239,6 @@ def install_fake_named_pool(monkeypatch) -> tuple[dict[str, Any], list[bool]]:
     monkeypatch.setattr(pg.AsyncConnection, "connect", _fake_connect)
     monkeypatch.setattr(pg, "_CancelSurfacingPool", _FakePool)
     return captured, closed
-
-
-# The probe checkpoint stores register at import, so every registry-wide parametrisation sees them.
-from . import probe_store  # noqa: E402,F401
 
 
 def install_refusing_probe(monkeypatch, refusals: int) -> list[str]:

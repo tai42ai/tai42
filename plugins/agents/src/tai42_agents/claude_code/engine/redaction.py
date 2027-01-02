@@ -33,7 +33,7 @@ _PRIVATE_KEY: Final = re.compile("-----BEGIN PRIVATE KEY-----(.*?)-----END PRIVA
 _PRIVATE_KEY_LINE: Final = re.compile("^[A-Za-z0-9+/]+", re.MULTILINE)
 
 
-class RedactionFailed(Exception):  # noqa: N818 - the word of the code it carries
+class RedactionFailed(Exception):  # noqa: N818 - the fatal frame shows this name to a person as the engine's end
     """A file could not be redacted, or the record not be read or written; the text names the cause and the file."""
 
     def __init__(self, cause: Exception, path: Path) -> None:
@@ -153,7 +153,7 @@ def _redact_regular_file(path: Path, search: TextSearch) -> None:
 def _read_value(line: str) -> str:
     value = json.loads(line)
     if not isinstance(value, str):
-        raise ValueError("a line is no JSON string")  # noqa: TRY004 - a malformed line, as one that does not parse
+        raise ValueError("a line is no JSON string")  # noqa: TRY004 - malformed like a line that does not parse
     return value
 
 

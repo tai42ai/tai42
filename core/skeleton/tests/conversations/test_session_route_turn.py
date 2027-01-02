@@ -18,7 +18,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from tai42_contract.conversations import AnswerPart
+from tai42_contract.conversations import AnswerPart, ConversationTargetKind
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 from tai42_contract.media_formats import ConversionLine
 from tai42_contract.states import StateBinding, StateInjection, StateUpdate
@@ -639,7 +639,7 @@ async def test_a_failed_injection_fails_the_opening(conversations_env, monkeypat
 _SENT, _INJECTED = (f"{name}{'a' * (43 - len(name))}" for name in ("sent-1", "injected-1"))
 
 
-def _injecting_files(monkeypatch, target_kind: str, files: list[str]) -> None:
+def _injecting_files(monkeypatch, target_kind: ConversationTargetKind, files: list[str]) -> None:
     wire_session_route(
         monkeypatch,
         session_route(target_kind),
@@ -743,9 +743,9 @@ class _ContextStates(TurnStates):
         super().__init__(**kwargs)
         self.applied_under: list[Any] = []
 
-    async def apply(self, state, subject, ops, *, op_id, origin):
+    async def apply(self, state, subject, ops, *, op_id, origin, conn=None):
         self.applied_under.append(current_state_context())
-        return await super().apply(state, subject, ops, op_id=op_id, origin=origin)
+        return await super().apply(state, subject, ops, op_id=op_id, origin=origin, conn=conn)
 
 
 async def test_updates_apply_over_the_turn_s_value_on_the_address_s_thread(conversations_env, monkeypatch, target_kind):

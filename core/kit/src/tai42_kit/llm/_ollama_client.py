@@ -59,7 +59,7 @@ def _address_authorization(kwargs: Mapping[str, Any]) -> str | None:
 
     The address is read with the library's own ``parse_url_with_auth``.
     """
-    from langchain_ollama._utils import parse_url_with_auth  # pyright: ignore[reportMissingImports]
+    from langchain_ollama._utils import parse_url_with_auth
 
     _, url_auth = parse_url_with_auth(kwargs.get("base_url"))
     return url_auth["Authorization"] if url_auth else None

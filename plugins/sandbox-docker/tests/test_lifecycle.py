@@ -12,7 +12,7 @@ from unittest.mock import ANY
 
 import aiohttp
 import pytest
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from aiodocker.exceptions import DockerError
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,

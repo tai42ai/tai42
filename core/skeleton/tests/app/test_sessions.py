@@ -12,9 +12,11 @@ import contextvars
 import gc
 import logging
 import weakref
+from unittest.mock import AsyncMock, Mock
 
 import anyio
 import pytest
+from fastmcp.server.middleware import MiddlewareContext
 from mcp.server.models import InitializationOptions
 from mcp.server.session import ServerSession
 from mcp.shared.message import SessionMessage
@@ -175,25 +177,10 @@ def test_tracking_middleware_registers_the_session():
     mw = SessionTrackingMiddleware(reg)
     session = _FakeSession()
 
-    class _Ctx:
-        pass
+    context = MiddlewareContext(message=None, fastmcp_context=Mock(spec_set=["session"], session=session))
+    call_next = AsyncMock(return_value="result")
 
-    fastmcp_ctx = _Ctx()
-    fastmcp_ctx.session = session  # type: ignore[attr-defined]
-
-    class _MwCtx:
-        fastmcp_context = fastmcp_ctx
-
-    seen: list[str] = []
-
-    async def call_next(_ctx):
-        seen.append("next")
-        return "result"
-
-    async def go():
-        return await mw.on_message(_MwCtx(), call_next)  # type: ignore[arg-type]
-
-    result = asyncio.run(go())
+    result = asyncio.run(mw.on_message(context, call_next))
     assert result == "result"
-    assert seen == ["next"]
+    call_next.assert_awaited_once_with(context)
     assert reg.active_count() == 1

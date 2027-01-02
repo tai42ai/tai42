@@ -17,7 +17,7 @@ import pytest
 from tai42_kit.sandbox import MARKER_WORKSPACE
 from tai42_kit.sandbox.conformance_harness import overridden_settings
 
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._support import (
     ALLOW_HOST,

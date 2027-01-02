@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from importlib import import_module
 from typing import Any
 
 import pytest
@@ -36,20 +37,24 @@ from .._fakes.bus import FakeBus, OutageBus
 from .._fakes.combo_check_app import CHECK_DOCUMENT, booted_check_app
 from .._fakes.mcp_surface import clean_server
 from .._fakes.memory_versioned_store import MemoryVersionedStore
-from .._fakes.write_span import ExclusiveWriteStore
-from ..config.fake_pipeline import FakeLiveSurfaceChecks
+from ..config.fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
 
 
-class _FakeManager:
-    """The config-manager surface ``_validate_replace`` reads — an empty deployment
-    (no stored env, no manifest) so a clean profile validates and an X-band / dangling
-    payload is the only thing that can be refused."""
-
-    def read_env(self) -> dict[str, str]:
-        return {}
-
-    def read_manifest_preserved(self) -> dict[str, Any]:
-        return {}
+def _serve_config(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    store: FakeConfigStore | None = None,
+    bus: FakeBus | None = None,
+    live_surface_checks: FakeLiveSurfaceChecks | ServingSideChecks | None = None,
+) -> None:
+    """Serve the config service over ``store``, by default an empty deployment's: no stored env, no manifest."""
+    service = ConfigService(
+        config_manager=store or FakeConfigStore(),
+        admin=FakeReloadAdmin(),
+        bus=bus or FakeBus(),
+        live_surface_checks=live_surface_checks or FakeLiveSurfaceChecks(),
+    )
+    monkeypatch.setattr(profile_ops.ConfigService, "from_app", classmethod(lambda cls: service))
 
 
 @pytest.fixture
@@ -66,18 +71,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, view: SettingsProfileStoreView) -> No
     # a one-worker fleet, so only an X-band, deployment-set or dangling payload is refused.
     bus = FakeBus()
     monkeypatch.setattr(instance.app, "_bus", bus)
-    monkeypatch.setattr(
-        profile_ops.ConfigService,
-        "from_app",
-        classmethod(
-            lambda cls: ConfigService(
-                config_manager=_FakeManager(),  # type: ignore[arg-type]
-                admin=None,  # type: ignore[arg-type]
-                bus=bus,
-                live_surface_checks=FakeLiveSurfaceChecks(),
-            )
-        ),
-    )
+    _serve_config(monkeypatch, bus=bus)
 
 
 def _body(*, description: str = "d", env: dict[str, str] | None = None, secret_keys=None) -> dict[str, Any]:
@@ -141,22 +135,7 @@ async def test_put_refuses_an_x_band_key_naming_it() -> None:
 async def test_put_refuses_a_dangling_env_marker(monkeypatch: pytest.MonkeyPatch) -> None:
     # A manifest !ENV marker referencing a key the profile does not carry dangles: the
     # replace deletes every non-carried stored key, so dropping ${NEEDED} is refused.
-    class _Manager(_FakeManager):
-        def read_manifest_preserved(self) -> dict[str, Any]:
-            return {"mcp": {"url": "!ENV ${NEEDED}"}}
-
-    monkeypatch.setattr(
-        profile_ops.ConfigService,
-        "from_app",
-        classmethod(
-            lambda cls: ConfigService(
-                config_manager=_Manager(),  # type: ignore[arg-type]
-                admin=None,  # type: ignore[arg-type]
-                bus=FakeBus(),
-                live_surface_checks=FakeLiveSurfaceChecks(),
-            )
-        ),
-    )
+    _serve_config(monkeypatch, store=FakeConfigStore(manifest={"mcp": {"url": "!ENV ${NEEDED}"}}))
     with pytest.raises(BadRequestError, match="NEEDED"):
         await profile_ops.put_profile("p", **_body(env={"OTHER": "1"}, secret_keys=[]))
 
@@ -192,7 +171,7 @@ async def test_put_refuses_marks_the_apply_could_never_write(
 async def test_put_judges_a_blank_value_as_not_set(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("BLANK_TOKEN", raising=False)
     entry = {"title": "a", "config": {"url": "http://a", "headers": {"Authorization": "!ENV ${BLANK_TOKEN}"}}}
-    monkeypatch.setattr(_FakeManager, "read_manifest_preserved", lambda _self: {"mcp": [entry]})
+    _serve_config(monkeypatch, store=FakeConfigStore(manifest={"mcp": [entry]}))
     with pytest.raises(BadRequestError, match="BLANK_TOKEN"):
         await profile_ops.put_profile("p", **_body(env={"BLANK_TOKEN": ""}, secret_keys=[]))
 
@@ -280,7 +259,7 @@ async def test_diff_classifies_a_key_under_any_spelling_the_settings_layer_reads
 ) -> None:
     # The settings layer reads env names case-insensitively, and a nested group under its JSON
     # name: each is the same setting as its upper-case field name.
-    import tai42_skeleton.app.bus_settings  # noqa: F401  — registers the bus settings groups
+    import_module("tai42_skeleton.app.bus_settings")  # registers the bus settings groups
 
     await view.create_profile(
         "p",
@@ -424,7 +403,7 @@ def _stub_apply_service(monkeypatch: pytest.MonkeyPatch, outcome: ProfileApplyOu
     seen: dict[str, Any] = {}
 
     class _Svc:
-        async def apply_replace_env(self, env, *, save_previous, puts_back_what_stood):  # type: ignore[no-untyped-def]
+        async def apply_replace_env(self, env, *, save_previous, puts_back_what_stood):
             seen["env"] = env
             seen["save_previous"] = save_previous
             if outcome.self_exit_armed:
@@ -586,7 +565,7 @@ async def test_apply_maps_refusal_to_400(monkeypatch: pytest.MonkeyPatch, view: 
     await view.create_profile("p", SettingsProfileBody(**_body(env={"A": "1"}, secret_keys=[])))
 
     class _Svc:
-        async def apply_replace_env(self, env, *, save_previous, puts_back_what_stood):  # type: ignore[no-untyped-def]
+        async def apply_replace_env(self, env, *, save_previous, puts_back_what_stood):
             raise ValueError("Refusing to apply: SUB_MCP_REDIS_URL is set by the deployment.")
 
     monkeypatch.setattr(profile_ops.ConfigService, "from_app", classmethod(lambda cls: _Svc()))
@@ -638,16 +617,11 @@ async def test_apply_without_marks_writes_no_marks_variable(
 _REFUSAL = "tools[a].extensions[echo][0]: extension 'refusing' on tool 'echo' cannot bind: bad label"
 
 
-class _MarkedManager(ExclusiveWriteStore):
+def _marked_store() -> FakeConfigStore:
     """A deployment whose manifest binds ``refusing`` on ``echo`` with its setting behind ``!ENV ${EXT_L}``."""
-
-    def read_env(self) -> dict[str, str]:
-        return {"EXT_L": "ok"}
-
-    def read_manifest_preserved(self) -> dict[str, Any]:
-        document = copy.deepcopy(CHECK_DOCUMENT)
-        document["tools"][0]["extensions"] = {"echo": [[{"name": "refusing", "config": {"label": "!ENV ${EXT_L}"}}]]}
-        return document
+    document = copy.deepcopy(CHECK_DOCUMENT)
+    document["tools"][0]["extensions"] = {"echo": [[{"name": "refusing", "config": {"label": "!ENV ${EXT_L}"}}]]}
+    return FakeConfigStore(manifest=document, env={"EXT_L": "ok"})
 
 
 def _live_check_service(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -656,18 +630,7 @@ def _live_check_service(monkeypatch: pytest.MonkeyPatch) -> None:
     The booted app joins the bus its boot builds; the service judges ownership over its own.
     """
     monkeypatch.setattr(instance.app, "_bus", None)
-    monkeypatch.setattr(
-        profile_ops.ConfigService,
-        "from_app",
-        classmethod(
-            lambda cls: ConfigService(
-                config_manager=_MarkedManager(),  # type: ignore[arg-type]
-                admin=None,  # type: ignore[arg-type]
-                bus=FakeBus(),  # type: ignore[arg-type]
-                live_surface_checks=ServingSideChecks(instance.app),
-            )
-        ),
-    )
+    _serve_config(monkeypatch, store=_marked_store(), live_surface_checks=ServingSideChecks(instance.app))
 
 
 @pytest.mark.usefixtures(clean_server.__name__)
@@ -704,18 +667,7 @@ async def _sibling_read_then_outage(monkeypatch: pytest.MonkeyPatch, key: str) -
     await fleet_deployment_ownership(bus)
     bus.down = True
     monkeypatch.setattr(instance.app, "_bus", bus)
-    monkeypatch.setattr(
-        profile_ops.ConfigService,
-        "from_app",
-        classmethod(
-            lambda cls: ConfigService(
-                config_manager=_FakeManager(),  # type: ignore[arg-type]
-                admin=None,  # type: ignore[arg-type]
-                bus=bus,
-                live_surface_checks=FakeLiveSurfaceChecks(),
-            )
-        ),
-    )
+    _serve_config(monkeypatch, bus=bus)
 
 
 async def test_diff_during_an_outage_recycles_no_key_last_read_as_a_sibling_s(

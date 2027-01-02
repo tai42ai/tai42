@@ -4,8 +4,9 @@
  * administrator moved holds no value until its new owner enters one. A sharee and a viewer read the
  * table and are offered no act on what is not theirs.
  */
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import {
   API_KEY,
   apiHeaders,
@@ -155,7 +156,9 @@ test.describe('', { tag: declared }, () => {
         await openVariables(page, member);
         await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
         await expect(page.getByText(EMPTY)).toBeVisible();
-        await expect(page.getByRole('main').getByText('Capabilities', { exact: true })).toBeVisible();
+        await expect(
+          page.getByRole('main').getByText('Capabilities', { exact: true }),
+        ).toBeVisible();
 
         await addButton(page).click();
         const dialog = page.getByRole('dialog');

@@ -31,9 +31,9 @@ def test_addresses_are_bounded_and_non_blank(model_name: str, field: str):
     from tai42_contract.channels import NOTIFICATION_ADDRESS_MAX_CHARS
 
     model = getattr(channels, model_name)
-    base = {"our_identity": "bot-1", "address": "12345"}
+    base: dict[str, object] = {"our_identity": "bot-1", "address": "12345"}
     if model_name == "SendOutcome":
-        base["message_ids"] = []  # type: ignore[assignment]
+        base["message_ids"] = []
     with pytest.raises(ValidationError, match="at most"):
         model(**{**base, field: "x" * (NOTIFICATION_ADDRESS_MAX_CHARS + 1)})
     with pytest.raises(ValidationError, match="non-empty"):

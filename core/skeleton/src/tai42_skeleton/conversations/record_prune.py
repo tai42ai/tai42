@@ -17,10 +17,11 @@ from redis.asyncio import Redis as AsyncRedis
 from tai42_contract.conversations import ConversationRoute
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_skeleton.conversations.models import TERMINAL_STATUSES
 from tai42_skeleton.conversations.person_thread import person_routes
-from tai42_skeleton.conversations.record_keys import _member, _resume_at
+from tai42_skeleton.conversations.record_keys import _resume_at
 from tai42_skeleton.conversations.record_scripts import (
     _DELETE_LUA,
     _DROP_ROUTE_THREADS_LUA,
@@ -211,7 +212,7 @@ class RecordPruneMixin(RecordStoreBase):
             if not members:
                 return spent, None
             for member in members:
-                thread_id = _member(member)
+                thread_id = redis_text(member)
                 if thread_id != resume_thread:
                     # Not the thread the member offset was measured in: start it from rank 0.
                     resume_member, resume_thread = 0, thread_id
@@ -270,7 +271,7 @@ class RecordPruneMixin(RecordStoreBase):
         rank = start_rank
         while True:
             candidates = [
-                _member(member)
+                redis_text(member)
                 for member in await awaited(
                     r.zrangebyscore(thread_key, "-inf", expired_before, start=rank, num=_PRUNE_MEMBERS_PER_BATCH)
                 )
@@ -309,7 +310,7 @@ class RecordPruneMixin(RecordStoreBase):
         """
         async with client_ctx(RedisClient, self.settings.redis) as r:
             key = self.settings.keyspace.route_threads_key(route_name)
-            return [_member(member) for member in await awaited(r.zrange(key, 0, -1))]
+            return [redis_text(member) for member in await awaited(r.zrange(key, 0, -1))]
 
     async def drop_route_threads(self, route_name: str) -> None:
         """Delete a route's thread indexes, only while no row stands under its name.
@@ -341,7 +342,8 @@ class RecordPruneMixin(RecordStoreBase):
         async with client_ctx(RedisClient, self.settings.redis) as r:
             while True:
                 window = [
-                    _member(member) for member in await awaited(r.zrange(threads_key, 0, _PRUNE_THREADS_PER_BATCH - 1))
+                    redis_text(member)
+                    for member in await awaited(r.zrange(threads_key, 0, _PRUNE_THREADS_PER_BATCH - 1))
                 ]
                 if not window:
                     return
@@ -365,7 +367,7 @@ class RecordPruneMixin(RecordStoreBase):
         marked = 0
         async with client_ctx(RedisClient, self.settings.redis) as r:
             for member in await awaited(r.smembers(inflight)):
-                message_id = _member(member)
+                message_id = redis_text(member)
                 marked += int(
                     await eval_script(
                         r,
@@ -391,7 +393,7 @@ class RecordPruneMixin(RecordStoreBase):
             members = await awaited(r.smembers(self.settings.keyspace.thread_memories_key(thread_id)))
         memories: list[tuple[str, str]] = []
         for member in members:
-            provider, checkpoint_thread_id = json.loads(_member(member))
+            provider, checkpoint_thread_id = json.loads(redis_text(member))
             memories.append((provider, checkpoint_thread_id))
         return sorted(memories)
 
@@ -427,7 +429,8 @@ class RecordPruneMixin(RecordStoreBase):
         async with client_ctx(RedisClient, self.settings.redis) as r:
             while True:
                 members = [
-                    _member(member) for member in await awaited(r.zrange(thread_key, 0, _PRUNE_MEMBERS_PER_BATCH - 1))
+                    redis_text(member)
+                    for member in await awaited(r.zrange(thread_key, 0, _PRUNE_MEMBERS_PER_BATCH - 1))
                 ]
                 if not members:
                     break

@@ -7,7 +7,7 @@ import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 from weakref import WeakKeyDictionary
 
 from fastmcp import FastMCP
@@ -20,6 +20,7 @@ from starlette.middleware import Middleware
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.plugins import PATH_SEGMENT_SLUG_RE
 from tai42_contract.sub_mcp import RouteConfig
+from tai42_contract.sub_mcp import SubMcpAppRouter as SubMcpAppRouterContract
 
 from tai42_skeleton.access_control.path_canon import decoded_request_path, sent_path_is_canonical
 from tai42_skeleton.app.boot_rules import serve_workers
@@ -171,7 +172,7 @@ class _Mounts:
     open_apps: set[OpenSubApp] = field(default_factory=set)
 
 
-class SubMcpAppRouter:
+class SubMcpAppRouter(SubMcpAppRouterContract):
     """Per-worker router of the sub-MCP mounts, one set of them per serving generation.
 
     The store (``tai42_skeleton.sub_mcp.store``) is the source of truth for every
@@ -400,6 +401,7 @@ class SubMcpAppRouter:
         elif held is not None and held.stored:
             self._drop(mounts, slug)
 
+    @override
     @asynccontextmanager
     async def lifespan(self, app: Starlette) -> AsyncIterator[None]:
         """Close every sub-app opened for the generation that enters it, on exit.
@@ -463,7 +465,7 @@ class SubMcpAppRouter:
 
         # The sub-app is mounted at "<root_path>/<slug>" and serves the remainder; an
         # ``/app/{slug}`` request itself is the sub-app's root.
-        sub_scope = scope.copy()
+        sub_scope = dict(scope)
         sub_scope["path"] = f"/{rest}" if separator else "/"
         sub_scope["root_path"] = f"{scope.get('root_path', '').rstrip('/')}/{slug}"
 

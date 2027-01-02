@@ -19,7 +19,7 @@ _CANONICAL_BY_ID = {"id": "quota", "kwargs": {"tier": "pro"}}
 _CANONICAL_INLINE = {"content": ".subject_id"}
 
 
-def _hook_params(**over: object) -> HookParams:
+def _hook_params(*, condition: TemplatedText, start_expr: TemplatedText) -> HookParams:
     return HookParams(
         owner="key-user",
         name="on-alert",
@@ -28,7 +28,8 @@ def _hook_params(**over: object) -> HookParams:
         target_name="notify",
         runs_as="key-user",
         runs_as_fingerprint="fp-1",
-        **over,  # type: ignore[arg-type]
+        condition=condition,
+        start_expr=start_expr,
     )
 
 

@@ -6,6 +6,7 @@ streams, and a session with a server on a real socket.
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -64,8 +65,8 @@ async def test_a_server_with_the_sdks_default_host_check_connects_and_its_client
     clients: list[httpx.AsyncClient] = []
     socket_factory = base.BaseUDSTransport._socket_factory
 
-    def recorded(self: base.BaseUDSTransport, *args: object, **kwargs: object) -> httpx.AsyncClient:
-        clients.append(socket_factory(self, *args, **kwargs))  # type: ignore[arg-type]
+    def recorded(self: base.BaseUDSTransport, *args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        clients.append(socket_factory(self, *args, **kwargs))
         return clients[-1]
 
     monkeypatch.setattr(base.BaseUDSTransport, "_socket_factory", recorded)

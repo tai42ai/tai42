@@ -20,6 +20,7 @@ from unittest.mock import patch
 import mcp.types
 import pytest
 from langchain_core.tools import BaseTool
+from langchain_core.tools.base import ArgsSchema
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -565,7 +566,7 @@ class _EchoArgs(BaseModel):
 class _EchoTool(BaseTool):
     name: str = "echo"
     description: str = "echo args"
-    args_schema: type = _EchoArgs
+    args_schema: ArgsSchema | None = _EchoArgs
 
     def _run(self, x: int, y: str = "hi", tags=()):
         return {"x": x, "y": y, "tags": list(tags)}
@@ -613,7 +614,7 @@ def test_lc_tool_rejects_dict_args_schema():
     class _DictSchemaTool(BaseTool):
         name: str = "bad"
         description: str = "dict schema not supported"
-        args_schema: dict = {"type": "object", "properties": {}}  # noqa: RUF012
+        args_schema: ArgsSchema | None = Field(default_factory=lambda: {"type": "object", "properties": {}})
 
         def _run(self, **kw):
             return kw
@@ -629,7 +630,7 @@ class _AliasArgs(BaseModel):
 class _AliasTool(BaseTool):
     name: str = "aliased"
     description: str = "echo the aliased field"
-    args_schema: type = _AliasArgs
+    args_schema: ArgsSchema | None = _AliasArgs
 
     def _run(self, **kwargs):
         return kwargs
@@ -653,7 +654,7 @@ def test_lc_tool_aliased_field_binds_without_keyerror():
 
 class _OpenArgs(BaseModel):
     model_config = ConfigDict(extra="allow")
-    __pydantic_extra__: dict[str, int] = Field(init=False)
+    __pydantic_extra__: dict[str, int] = Field(init=False)  # pyright: ignore[reportIncompatibleVariableOverride] - pydantic takes the type of undeclared keys from this redeclaration alone
 
     x: int
 
@@ -661,7 +662,7 @@ class _OpenArgs(BaseModel):
 class _OpenTool(BaseTool):
     name: str = "open"
     description: str = "echo every key"
-    args_schema: type = _OpenArgs
+    args_schema: ArgsSchema | None = _OpenArgs
 
     def _run(self, **kwargs):
         return kwargs
@@ -700,7 +701,7 @@ class _NoneArgs(BaseModel):
 class _NoneTool(BaseTool):
     name: str = "noner"
     description: str = "echo n"
-    args_schema: type = _NoneArgs
+    args_schema: ArgsSchema | None = _NoneArgs
 
     def _run(self, n: int | None = 5):
         return {"n": n}
@@ -721,7 +722,7 @@ def _lc_tool(schema: type[BaseModel]) -> BaseTool:
     class _AnswersItsArguments(BaseTool):
         name: str = "answers"
         description: str = "answers its arguments"
-        args_schema: type = schema
+        args_schema: ArgsSchema | None = schema
 
         def _run(self, **kwargs: Any) -> dict[str, Any]:
             return kwargs

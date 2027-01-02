@@ -20,11 +20,11 @@ from typing import Any
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_setup import opened, person, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 from tai42_e2e_fixtures.sandbox_switches import act_held, release_held, switch_image
 from tai42_e2e_kinds.host_signals import CALL_RELEASE_FILE, HELD_CALL_FILE
 from tai42_e2e_kinds.names import FAKE_KIND
+from tai42_e2e_waiting import wait_for
 
 #: How long a hold's mark is waited for.
 HOLD_DEADLINE = 60.0

@@ -29,4 +29,6 @@ form, its ``data_exchange`` step, the values that step carries and the form's sc
 geometry it reads them through.
 """
 
-from tai42_channel_whatsapp.inbound import flow_data, webhook  # noqa: F401  (route registration side-effects)
+from tai42_channel_whatsapp.inbound import flow_data, webhook
+
+__all__ = ["flow_data", "webhook"]

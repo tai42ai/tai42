@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any, cast, override
+from unittest.mock import AsyncMock, MagicMock, patch, sentinel
 
 import fastmcp
 import pytest
@@ -28,6 +29,7 @@ from starlette.routing import Mount
 from starlette.testclient import TestClient
 from starlette.types import ASGIApp
 from tai42_contract.app import tai42_app
+from tai42_contract.backend import Backend
 from tai42_contract.errors import OperationError
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
@@ -190,31 +192,45 @@ def test_run_backend_requires_configured_backend():
 
     launched: list = []
 
-    class _Backend:
-        async def launch(self, args):
+    class _Backend(Backend):
+        @property
+        def drain_timeout(self) -> float:
+            return 30.0
+
+        async def launch(self, args: Sequence[str]) -> None:
             launched.append(args)
 
-    a._backend_holder._backend = _Backend()  # pyright: ignore[reportAttributeAccessIssue]
+    a._backend_holder._backend = _Backend()
     asyncio.run(a.run_backend(["arg"]))
     assert launched == [["arg"]]
+
+
+class _SizedDrainBackend(Backend):
+    """A backend whose drain bound is ``seconds``, as its live settings size it."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+
+    @property
+    def drain_timeout(self) -> float:
+        return self.seconds
 
 
 def test_run_backend_declares_its_backends_drain_as_the_exit_drain():
     a = _fresh()
 
-    class _Backend:
-        drain_timeout = 630.0
-
-        async def launch(self, args):
+    class _Backend(_SizedDrainBackend):
+        @override
+        async def launch(self, args: Sequence[str]) -> None:
             # The drain is declared before the backend runs: a stop may come at any time.
             assert a.exit_drain.seconds() == 630.0
 
-    backend = _Backend()
-    a._backend_holder._backend = backend  # pyright: ignore[reportAttributeAccessIssue]
+    backend = _Backend(630.0)
+    a._backend_holder._backend = backend
     asyncio.run(a.run_backend(["arg"]))
 
     # Read at call time: the drain the backend's live settings size.
-    backend.drain_timeout = 930.0
+    backend.seconds = 930.0
     assert a.exit_drain.seconds() == 930.0
 
 
@@ -222,18 +238,17 @@ def test_run_backend_announces_its_backends_drain_plus_the_apps_shutdown_bounds(
     a = _fresh()
     a.exit_drain.declare_shutdown("module", lambda: 70.0)
 
-    class _Backend:
-        drain_timeout = 630.0
-
-        async def launch(self, args):
+    class _Backend(_SizedDrainBackend):
+        @override
+        async def launch(self, args: Sequence[str]) -> None:
             # The lifespan shutdown runs after the backend's drain, within its declared bounds.
             assert a.exit_drain.seconds() == 700.0
 
-    backend = _Backend()
-    a._backend_holder._backend = backend  # pyright: ignore[reportAttributeAccessIssue]
+    backend = _Backend(630.0)
+    a._backend_holder._backend = backend
     asyncio.run(a.run_backend(["arg"]))
 
-    backend.drain_timeout = 930.0
+    backend.seconds = 930.0
     assert a.exit_drain.seconds() == 1000.0
 
 
@@ -257,7 +272,7 @@ def test_finalize_app_setup_mounts_router_and_applies_middleware():
     a.http.middleware(_PassThrough)
     base = MagicMock()
     base.router.routes = []
-    out = a._http_surface.finalize(base)
+    out = a._http_surface.finalize(base, a._mcp_sub_app_router)
     # The sub-app router is mounted, then the finalize middleware stack wraps the
     # app. finalize applies only the always-on outer RateLimitMiddleware (which
     # rejects before the app is entered); the body-size cap is NOT a finalize
@@ -789,8 +804,8 @@ def test_register_storage_forwards_to_registry():
 def test_register_connector_forwards_to_engine_registry():
     a = _fresh()
     with patch("tai42_skeleton.connectors.providers.registry.register_connector") as reg:
-        a.connectors.register_connector("descriptor")  # pyright: ignore[reportArgumentType]
-    reg.assert_called_once_with("descriptor")
+        a.connectors.register_connector(sentinel.descriptor)
+    reg.assert_called_once_with(sentinel.descriptor)
 
 
 def test_token_store_property_forwards():

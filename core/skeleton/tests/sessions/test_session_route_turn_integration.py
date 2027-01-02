@@ -116,7 +116,7 @@ async def test_the_kind_runs_on_the_input_the_route_left_with_the_lines_it_was_h
         handed_at_the_turn.append(world.route_turns.opened[-1].handed)
         return turn(rt, turn_input)
 
-    world.kind.turn = turn_seeing_the_handing  # type: ignore[method-assign]
+    world.kind.turn = turn_seeing_the_handing
     session_id = await world.opened()
     replies.session_id = session_id
     await _delivered(session_id, "hi")
@@ -169,7 +169,7 @@ async def test_a_turn_s_structured_answer_is_its_value(world: SessionWorld, repl
         yield MessageFinalEvent(frame_id="f1", data=FinalMessage(text="first"))
         yield MessageFinalEvent(frame_id="f2", data=FinalMessage(text="done", structured={"status": "open"}))
 
-    world.kind.turn = turn  # type: ignore[method-assign]
+    world.kind.turn = turn
     world.route_turns.binding = _HELD
     session_id = await world.opened()
     replies.session_id = session_id
@@ -323,7 +323,7 @@ async def test_a_turn_that_fails_applies_no_update_and_settles_what_it_held(
         yield MessageFinalEvent(frame_id="f1", data=FinalMessage(text="partial"))
         raise RuntimeError("the engine broke")
 
-    world.kind.turn = failing_turn  # type: ignore[method-assign]
+    world.kind.turn = failing_turn
     world.route_turns.binding = _HELD
     session_id = await world.opened()
     replies.session_id = session_id
@@ -342,7 +342,7 @@ async def test_a_turn_its_kind_fails_after_its_final_sends_it_and_applies_no_upd
         yield MessageFinalEvent(frame_id="f1", data=FinalMessage(text="partial"))
         yield ErrorEvent(data=KindFailure(code="engine_error", message="the engine broke", fails_turn=True))
 
-    world.kind.turn = failing_turn  # type: ignore[method-assign]
+    world.kind.turn = failing_turn
     world.route_turns.binding = _HELD
     session_id = await world.opened()
     replies.session_id = session_id
@@ -446,7 +446,7 @@ async def test_a_turn_a_take_over_ends_worker_lost_has_its_handing_taken_back(
     world.kind.hold_turn.set()
     await hold_ended(task)
 
-    world.kind.attach = _attached_idle  # type: ignore[method-assign]
+    world.kind.attach = _attached_idle
     await taken_by_the_next_holder(session_id)
     await until_commands_done(world, session_id, "input")
 
@@ -462,7 +462,7 @@ async def test_a_turn_a_take_over_ends_worker_lost_settles_what_it_held_on_its_r
         yield MessageFinalEvent(frame_id="f1", data=FinalMessage(text="the answer"))
         await park_until(world.kind.hold_turn)
 
-    world.kind.turn = turn  # type: ignore[method-assign]
+    world.kind.turn = turn
     world.route_turns.binding = _HELD
     session_id = await world.opened()
     replies.session_id = session_id
@@ -474,7 +474,7 @@ async def test_a_turn_a_take_over_ends_worker_lost_settles_what_it_held_on_its_r
     world.kind.hold_turn.set()
     await hold_ended(task)
 
-    world.kind.attach = _attached_idle  # type: ignore[method-assign]
+    world.kind.attach = _attached_idle
     await taken_by_the_next_holder(session_id)
     await until_commands_done(world, session_id, "input")
 
@@ -499,7 +499,7 @@ async def test_a_turn_another_holder_takes_up_mid_turn_is_handed_the_stored_inpu
             await park_until(world.kind.hold_turn)
         yield MessageFinalEvent(frame_id="f1", data=FinalMessage(text="the answer"))
 
-    world.kind.turn = turn  # type: ignore[method-assign]
+    world.kind.turn = turn
     world.route_turns.injected = ShapedInput(text="hi, with the status", unseen=list(_LINES))
     world.route_turns.binding = _HELD
     session_id = await world.opened()
@@ -514,7 +514,7 @@ async def test_a_turn_another_holder_takes_up_mid_turn_is_handed_the_stored_inpu
     world.route_turns.injected = None
     world.route_turns.binding = None
 
-    world.kind.attach = _attached_mid_turn  # type: ignore[method-assign]
+    world.kind.attach = _attached_mid_turn
     await taken_by_the_next_holder(session_id)
     await _turn_ended(world, session_id)
 
@@ -742,7 +742,7 @@ async def test_a_turn_whose_holder_is_lost_before_its_kind_runs_ends_worker_lost
     await holder_lost(session_id)
     await hold_ended(task)
 
-    world.kind.attach = _attached_idle  # type: ignore[method-assign]
+    world.kind.attach = _attached_idle
     await taken_by_the_next_holder(session_id)
     await until_commands_done(world, session_id, "input")
     released.set()
@@ -775,7 +775,7 @@ async def test_a_turn_whose_holder_is_lost_after_its_handing_and_before_its_kind
     await holder_lost(session_id)
     await hold_ended(task)
 
-    world.kind.attach = _attached_idle  # type: ignore[method-assign]
+    world.kind.attach = _attached_idle
     await taken_by_the_next_holder(session_id)
     await until_commands_done(world, session_id, "input")
     released.set()
@@ -816,7 +816,7 @@ async def test_a_waiting_turn_a_take_over_ends_worker_lost_settles_then_takes_ba
     await hold_ended(task)
     await _record_waiting(session_id)
 
-    world.kind.attach = _attached_idle  # type: ignore[method-assign]
+    world.kind.attach = _attached_idle
     await taken_by_the_next_holder(session_id)
     await until_commands_done(world, session_id, "input")
     world.route_turns.binding = None

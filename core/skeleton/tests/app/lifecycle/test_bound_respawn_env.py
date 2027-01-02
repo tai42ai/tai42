@@ -18,8 +18,6 @@ from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.settings import ReloadClass, TaiBaseSettings, bind_respawn_class_env, reset_all_settings
 from tai42_kit.settings.testing import registrations_kept
 
-# Imported for its registration side effect: the bus group is recycle-class.
-import tai42_skeleton.app.bus_settings  # noqa: F401
 from tai42_skeleton.app import applied_env
 from tai42_skeleton.app.boot_rules import ConfigInvariantError
 from tai42_skeleton.app.bus import WorkerKind

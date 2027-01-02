@@ -13,7 +13,7 @@ to classify and the surface is already reachable by anyone.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from typing import Any, Literal, get_args
 
@@ -36,7 +36,7 @@ from tai42_skeleton.access_control.role_surface import (
 )
 from tai42_skeleton.access_control.roles import RESERVED_ADMIN_ROLE, StoredRole, role_store
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations._authority import Caller, require_admin, resolve_caller
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
@@ -165,6 +165,34 @@ async def create_role(name: str, description: str, base_tier: str, grants: dict[
     return body
 
 
+async def _role_editor(name: str) -> Caller:
+    """The administrator editing the role ``name``; the reserved ``admin`` role is refused."""
+    caller = await resolve_caller()
+    require_admin(caller)
+    if name == RESERVED_ADMIN_ROLE:
+        raise ForbiddenError("the 'admin' role is reserved and permanent; it cannot be edited (block-downgrade)")
+    return caller
+
+
+async def _edit_role(name: str, caller: Caller, edited: Callable[[StoredRole], StoredRole]) -> dict[str, Any]:
+    """Store what ``edited`` makes of the role ``name`` and audit it as ``edit``; the role as served.
+
+    The locking read, the compute, the edit, and the audit append all ride ONE transaction on ONE
+    connection: the ``before`` read row-locks the active role so two concurrent edits serialize (no
+    lost update, and the audit ``before`` is the truly current body), and no role edit holds a second
+    pooled connection. The version bump follows the commit.
+    """
+    async with role_write_transaction() as tx:
+        before = await _locked_active_body(name, tx)
+        existing = StoredRole(**before)
+        if existing.allow_all:
+            raise ForbiddenError("an allow_all role cannot be narrowed (block-downgrade)")
+        body = edited(existing).model_dump()
+        await role_store().update(name, body, tx=tx)
+        await role_audit().record(name, "edit", caller.caller_id, before, body, tx=tx)
+    return served_role_body(body)
+
+
 @operation(
     summary="Edit a role's grant map",
     tags=["access-control"],
@@ -182,35 +210,19 @@ async def update_role(name: str, grants: dict[str, str] | None, description: str
     before persist; LIVE — the edit changes every holder's reach on their next request via the
     policy-version bump. Audits.
     """
-    caller = await resolve_caller()
-    require_admin(caller)
-    if name == RESERVED_ADMIN_ROLE:
-        raise ForbiddenError("the 'admin' role is reserved and permanent; it cannot be edited (block-downgrade)")
+    caller = await _role_editor(name)
     if grants is not None:
         _validate_grants(grants)
-    # The locking read, the compute, the edit, and the audit append all ride ONE
-    # transaction on ONE connection: the ``before`` read row-locks the active role so two
-    # concurrent edits serialize (no lost update, and the audit ``before`` is the truly
-    # current body), and no role edit holds a second pooled connection. The version bump
-    # follows the commit.
-    async with role_write_transaction() as tx:
-        try:
-            before = await role_store().get_active_body(name, tx=tx, for_update=True)
-        except DocumentNotFoundError as exc:
-            raise NotFoundError(f"unknown role: {name!r}") from exc
-        existing = StoredRole(**before)
-        if existing.allow_all:
-            raise ForbiddenError("an allow_all role cannot be narrowed (block-downgrade)")
-        updated = existing.model_copy(
+
+    def edited(existing: StoredRole) -> StoredRole:
+        return existing.model_copy(
             update={
                 "grants": existing.grants if grants is None else dict(grants),
                 "description": existing.description if description is None else description,
             }
         )
-        body = updated.model_dump()
-        await role_store().update(name, body, tx=tx)
-        await role_audit().record(name, "edit", caller.caller_id, before, body, tx=tx)
-    return served_role_body(body)
+
+    return await _edit_role(name, caller, edited)
 
 
 @operation(
@@ -239,21 +251,9 @@ async def modify_role_grants(
     overlap = sorted(tag for tag in remove if tag in upsert)
     if overlap:
         raise BadRequestError(f"tag(s) cannot be in both upsert and remove: {overlap}")
-    caller = await resolve_caller()
-    require_admin(caller)
-    if name == RESERVED_ADMIN_ROLE:
-        raise ForbiddenError("the 'admin' role is reserved and permanent; it cannot be edited (block-downgrade)")
-    # One transaction on one connection, exactly as ``update_role``: the ``before`` read
-    # row-locks the active role (concurrent edits serialize, the audit ``before`` is the truly
-    # current body), and no mutation holds a second pooled connection. The bump follows commit.
-    async with role_write_transaction() as tx:
-        try:
-            before = await role_store().get_active_body(name, tx=tx, for_update=True)
-        except DocumentNotFoundError as exc:
-            raise NotFoundError(f"unknown role: {name!r}") from exc
-        existing = StoredRole(**before)
-        if existing.allow_all:
-            raise ForbiddenError("an allow_all role cannot be narrowed (block-downgrade)")
+    caller = await _role_editor(name)
+
+    def edited(existing: StoredRole) -> StoredRole:
         merged = dict(served_grants(existing))
         absent = sorted(tag for tag in remove if tag not in merged)
         if absent:
@@ -262,11 +262,9 @@ async def modify_role_grants(
             del merged[tag]
         merged.update(upsert)
         _validate_grants(merged)
-        updated = existing.model_copy(update={"grants": merged})
-        body = updated.model_dump()
-        await role_store().update(name, body, tx=tx)
-        await role_audit().record(name, "edit", caller.caller_id, before, body, tx=tx)
-    return served_role_body(body)
+        return existing.model_copy(update={"grants": merged})
+
+    return await _edit_role(name, caller, edited)
 
 
 @operation(
@@ -301,10 +299,7 @@ async def delete_role(name: str) -> dict[str, Any]:
     # truly current body and the delete cannot race a concurrent edit, and the mutation
     # holds no second pooled connection. The version bump follows the commit.
     async with role_write_transaction() as tx:
-        try:
-            before = await role_store().get_active_body(name, tx=tx, for_update=True)
-        except DocumentNotFoundError as exc:
-            raise NotFoundError(f"unknown role: {name!r}") from exc
+        before = await _locked_active_body(name, tx)
         await role_store().delete(name, tx=tx)
         await role_audit().record(name, "delete", caller.caller_id, before, None, tx=tx)
     return {"name": name, "deleted": True}

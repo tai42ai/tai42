@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterable, AsyncIterator, Iterator
 from contextlib import AbstractAsyncContextManager, aclosing, contextmanager
 from http.cookiejar import CookieJar, DefaultCookiePolicy
-from typing import Any, Final, cast
+from typing import Any, Final, cast, override
 
 import httpcore
 import httpx
@@ -213,7 +213,10 @@ class _GuardedFetchClient(PooledClient[httpx.AsyncClient]):
     which every fetch reads its body.
     """
 
-    async def _create(self, *, pinned: bool, trust_env: bool) -> httpx.AsyncClient:
+    @override
+    async def _create(self, **kwargs: Any) -> httpx.AsyncClient:
+        pinned: bool = kwargs["pinned"]
+        trust_env: bool = kwargs["trust_env"]
         headers = {"Accept-Encoding": ACCEPT_ENCODING}
         no_cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
         if pinned:
@@ -308,8 +311,8 @@ async def fetch_url(url: str) -> tuple[bytes, str | None]:
                             url_guard.enforce_size(len(buffer))
                     return bytes(buffer), response.headers.get("Content-Type")
             if not pinned:
-                raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)  # noqa: TRY301 -- httpx's own error for its own bound
-            raise UrlGuardError(  # noqa: TRY301 -- must pass through the except unwrap so it surfaces as the guard's rejection
+                raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)  # noqa: TRY301 - httpx's own error for its own bound, which the handler raises on as it is
+            raise UrlGuardError(  # noqa: TRY301 - the handler unwraps every rejection of the guard, this one too
                 f"SSRF guard: exceeded max_redirects={max_redirects} fetching {url!r}."
             )
     except Exception as exc:

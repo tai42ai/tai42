@@ -44,8 +44,6 @@ RUN_VERSION = "tai42.run.version"
 USER_ID = "user.id"
 SESSION_ID = "session.id"
 
-DEPLOYMENT_ENVIRONMENT_NAME = "deployment.environment.name"
-
 _INPUT_ATTRIBUTE: dict[SpanKind, str] = {
     SpanKind.LLM: GEN_AI_INPUT_MESSAGES,
     SpanKind.TOOL: GEN_AI_TOOL_CALL_ARGUMENTS,

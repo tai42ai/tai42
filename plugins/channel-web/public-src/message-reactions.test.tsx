@@ -28,8 +28,8 @@ function own(overrides: Partial<OwnReactionsProps> = {}) {
 
 /** A reaction door a case answers by hand. */
 function heldDoor() {
-  let accept = (): void => {};
-  let reject = (_error: Error): void => {};
+  let accept = (): void => undefined;
+  let reject = (_error: Error): void => undefined;
   const onReact = vi.fn<SendReaction>(
     () =>
       new Promise<void>((resolve, refuse) => {
@@ -39,15 +39,22 @@ function heldDoor() {
   );
   return {
     onReact,
-    accept: () => act(async () => accept()),
-    refuse: (message: string) => act(async () => reject(new ChatApiError(message, 503, null))),
+    accept: () =>
+      act(async () => {
+        accept();
+      }),
+    refuse: (message: string) =>
+      act(async () => {
+        reject(new ChatApiError(message, 503, null));
+      }),
   };
 }
 
 const action = () => screen.getByRole('button', { name: 'React' });
 const row = () => screen.queryByRole('group', { name: 'React to this message' });
-const chip = (emoji: string) =>
-  screen.queryByRole('button', { name: `Remove your reaction ${emoji}` });
+const chipName = (emoji: string) => `Remove your reaction ${emoji}`;
+const chip = (emoji: string) => screen.queryByRole('button', { name: chipName(emoji) });
+const drawnChip = (emoji: string) => screen.getByRole('button', { name: chipName(emoji) });
 
 describe('the React action', () => {
   it('opens one row of six emoji and closes it on a second tap', async () => {
@@ -138,15 +145,15 @@ describe('the state of a request', () => {
     const { onReact, accept } = heldDoor();
     render(own({ emojis: ['👍', '🙏'], onReact }));
 
-    await user.click(chip('👍') as HTMLElement);
+    await user.click(drawnChip('👍'));
     expect(onReact).toHaveBeenCalledExactlyOnceWith('m1', '👍', true);
     // Never before the frame: the chip stands until the stream takes it off.
     expect(chip('👍')).toHaveFocus();
-    for (const control of [chip('👍'), chip('🙏'), action()]) {
+    for (const control of [drawnChip('👍'), drawnChip('🙏'), action()]) {
       expect(control).toHaveAttribute('aria-disabled', 'true');
       // A browser drops the focus of a natively disabled control, which jsdom does not.
       expect(control).not.toBeDisabled();
-      await user.click(control as HTMLElement);
+      await user.click(control);
     }
     expect(onReact).toHaveBeenCalledTimes(1);
     expect(row()).not.toBeInTheDocument();
@@ -162,7 +169,7 @@ describe('the state of a request', () => {
     render(own({ emojis: ['👍'] }));
 
     await user.click(action());
-    await user.click(chip('👍') as HTMLElement);
+    await user.click(drawnChip('👍'));
 
     expect(row()).not.toBeInTheDocument();
   });
@@ -189,7 +196,7 @@ describe('the focus of a chip its frame takes away', () => {
   it('goes to React', async () => {
     const user = userEvent.setup();
     const { rerender } = render(own({ emojis: ['👍', '🙏'] }));
-    await user.click(chip('👍') as HTMLElement);
+    await user.click(drawnChip('👍'));
 
     rerender(own({ emojis: ['🙏'] }));
 
@@ -200,7 +207,7 @@ describe('the focus of a chip its frame takes away', () => {
   it('stays where the visitor moved it', async () => {
     const user = userEvent.setup();
     const { rerender } = render(own({ emojis: ['👍', '🙏'] }));
-    await user.click(chip('👍') as HTMLElement);
+    await user.click(drawnChip('👍'));
     await user.tab();
     expect(chip('🙏')).toHaveFocus();
 

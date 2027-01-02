@@ -15,7 +15,7 @@ from tai42_kit.backend import BackendDispatchSettings
 from tai42_kit.backend.settings import BackendManifestSettings
 from tai42_kit.settings import registered_settings
 
-from ..registered_groups import registered_fields  # noqa: TID252 shared across the suite's packages
+from ..registered_groups import registered_fields
 
 
 class _HostSettings(BackendManifestSettings):
@@ -48,9 +48,9 @@ def test_boot_pinned_fields_are_recycle_class() -> None:
     # name the producer used, and a worker binds its job budget when it starts, so
     # none converges in-process.
     fields = registered_fields("_AdapterSettings")
-    assert fields["manifest_key"].reload_class == "recycle"  # pyright: ignore[reportAttributeAccessIssue]
-    assert fields["tool_name_arg"].reload_class == "recycle"  # pyright: ignore[reportAttributeAccessIssue]
-    assert fields["task_timeout"].reload_class == "recycle"  # pyright: ignore[reportAttributeAccessIssue]
+    assert fields["manifest_key"].reload_class == "recycle"
+    assert fields["tool_name_arg"].reload_class == "recycle"
+    assert fields["task_timeout"].reload_class == "recycle"
 
 
 def test_the_job_budget_is_positive_and_described() -> None:
@@ -76,4 +76,4 @@ def test_the_host_side_registers_the_manifest_key_alone() -> None:
 def test_a_backend_registers_the_full_field_set() -> None:
     fields = registered_fields("_AdapterSettings")
     assert set(fields) == {"manifest_key", "task_timeout", "tool_name_arg"}
-    assert fields["manifest_key"].env_var == "ADAPTERSIDE_MANIFEST_KEY"  # pyright: ignore[reportAttributeAccessIssue]
+    assert fields["manifest_key"].env_var == "ADAPTERSIDE_MANIFEST_KEY"

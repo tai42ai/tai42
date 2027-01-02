@@ -33,7 +33,7 @@ from tai42_kit.llm.checkpoint.stores.redis import REDIS_VALUE_INDEX_PREFIX, REDI
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import poll_until
 
-from .._nested_values import nested  # noqa: TID252 shared across the suite's packages
+from .._nested_values import nested
 from ._checkpoint_store_params import real_store_conn_string
 from ._delta_reducer import extend_with_writes
 from .conftest import CHECKPOINT_METADATA, install_counting_encode, put_checkpoint

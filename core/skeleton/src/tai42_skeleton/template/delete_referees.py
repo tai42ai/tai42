@@ -12,24 +12,21 @@ registration of one referee raises.
 from __future__ import annotations
 
 from tai42_contract.tools import ReferenceHolder, TemplateDeleteReferee
+from tai42_kit.registry import ProviderRegistry
 
 from tai42_skeleton.template.errors import StoredFileHoldUnreadableError
 from tai42_skeleton.template.referee_answers import checked_held
 
 
-class TemplateDeleteRefereeRegistry:
+class TemplateDeleteRefereeRegistry(ProviderRegistry[TemplateDeleteReferee]):
     """The process-wide registry of template-delete referees, closed until a start opens it."""
+
+    noun = "template delete referee"
 
     def __init__(self) -> None:
         """Start closed, with no registered referees."""
-        self._referees: list[TemplateDeleteReferee] = []
+        super().__init__()
         self._open = False
-
-    def register(self, referee: TemplateDeleteReferee) -> None:
-        """Register ``referee``, raising on a double registration."""
-        if referee in self._referees:
-            raise ValueError("this template delete referee is already registered")
-        self._referees.append(referee)
 
     async def held_templates(self) -> dict[str, list[ReferenceHolder]]:
         """Every stored template id a referee holds, with its holders from every referee.
@@ -43,7 +40,7 @@ class TemplateDeleteRefereeRegistry:
         if not self._open:
             raise StoredFileHoldUnreadableError
         held: dict[str, list[ReferenceHolder]] = {}
-        for referee in list(self._referees):
+        for referee in self.all():
             for template_id, holders in checked_held(referee, await referee()).items():
                 if holders:
                     held.setdefault(template_id, []).extend(holders)
@@ -51,7 +48,7 @@ class TemplateDeleteRefereeRegistry:
 
     def open(self) -> None:
         """Clear every registered referee and open the registry (called on each ``start()``)."""
-        self._referees.clear()
+        self.reset()
         self._open = True
 
 

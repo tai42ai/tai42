@@ -370,7 +370,7 @@ def test_select_proxy_url_treats_empty_list_as_pool_rotation(monkeypatch):
 
 
 def test_select_proxy_url_rotates_over_the_full_candidate_pool(monkeypatch):
-    # Selection hands random.choice the whole candidate list so rotation can reach any entry.
+    # Selection hands secrets.choice the whole candidate list so rotation can reach any entry.
     pool = ["http://a.example:8080", "http://b.example:8080", "http://c.example:8080"]
     settings = ProxySettings(pool=pool)
     seen: dict[str, object] = {}
@@ -379,7 +379,7 @@ def test_select_proxy_url_rotates_over_the_full_candidate_pool(monkeypatch):
         seen["candidates"] = list(candidates)
         return candidates[-1]
 
-    monkeypatch.setattr(proxy_context_module.random, "choice", fake_choice)
+    monkeypatch.setattr(proxy_context_module.secrets, "choice", fake_choice)
 
     chosen = _select_proxy_url(None, settings)
     assert seen["candidates"] == pool

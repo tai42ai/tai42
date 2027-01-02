@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from redbeat.schedulers import get_redis
 from tai42_contract.backend import CallbackSchema
 from tai42_kit.settings import reset_all_settings
 
@@ -128,7 +129,7 @@ async def _cancel(task_id: str, terminate: bool = False) -> str:
 
 
 def _stored_keys() -> list[str]:
-    client: Any = celery_app.redbeat_redis  # type: ignore[attr-defined]
+    client: Any = get_redis(celery_app)
     return client.keys("*")
 
 
@@ -189,8 +190,9 @@ async def test_another_brokers_list_does_not_need_the_schedule_store(
     assert await _scheduled() == {}
 
 
+@pytest.mark.usefixtures("redis_broker")
 async def test_the_cancel_of_a_task_sent_at_once_does_not_need_the_schedule_store(
-    workers: _Workers, redis_broker: None, monkeypatch: pytest.MonkeyPatch
+    workers: _Workers, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(celery_app, "redbeat_redis", object(), raising=False)
 
@@ -358,17 +360,17 @@ async def test_the_jobs_the_workers_hold_and_those_the_store_holds_are_listed_to
     assert await _scheduled() == {"t1": beat.at(5), task_id: beat.at(LIMIT)}
 
 
+@pytest.mark.usefixtures("no_store_address")
 async def test_with_no_store_address_given_the_list_is_the_workers_own(
-    beat: Beat, sends: _Sends, workers: _Workers, no_store_address: None
+    beat: Beat, sends: _Sends, workers: _Workers
 ) -> None:
     workers.held = {"celery@a": [{"eta": _in(5).isoformat(), "request": {"id": "t1"}}]}
 
     assert await _scheduled() == {"t1": beat.at(5)}
 
 
-async def test_with_no_store_address_given_a_job_to_hold_is_refused_naming_the_setting(
-    sends: _Sends, no_store_address: None
-) -> None:
+@pytest.mark.usefixtures("no_store_address")
+async def test_with_no_store_address_given_a_job_to_hold_is_refused_naming_the_setting(sends: _Sends) -> None:
     with pytest.raises(ValueError, match="CELERY_REDBEAT_REDIS_URL"):
         await _submit(countdown=float(LIMIT))
 
@@ -376,7 +378,8 @@ async def test_with_no_store_address_given_a_job_to_hold_is_refused_naming_the_s
     assert await _submit(countdown=LIMIT - 1.0) == "sent-at-once"
 
 
-async def test_with_no_store_address_given_a_cancel_asks_the_workers(workers: _Workers, no_store_address: None) -> None:
+@pytest.mark.usefixtures("no_store_address")
+async def test_with_no_store_address_given_a_cancel_asks_the_workers(workers: _Workers) -> None:
     assert await _cancel("held-1") == "Task held-1 revoke requested but not confirmed (status: PENDING)"
 
 
@@ -396,7 +399,7 @@ async def test_a_held_call_the_beat_cannot_read_stops_no_other_run(
     beat: Beat, sends: _Sends, workers: _Workers, store: CeleryScheduleStore
 ) -> None:
     await store.write(record("hourly", HOURLY))
-    client: Any = celery_app.redbeat_redis  # type: ignore[attr-defined]
+    client: Any = get_redis(celery_app)
     bad = await _submit(countdown=float(LIMIT))
     definition = json.loads(client.hget(f"redbeat::{bad}", "definition"))
     definition["held_call"][2] = "cut short"

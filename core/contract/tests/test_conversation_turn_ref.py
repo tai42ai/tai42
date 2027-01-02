@@ -26,6 +26,8 @@ from tai42_contract.conversations import (
     set_hand_over_receipt,
 )
 
+from ._refusals import assert_frozen
+
 
 def _ref(message_id: str = "m-1") -> ConversationTurnRef:
     return ConversationTurnRef(message_id=message_id, route_name="chat-line")
@@ -84,8 +86,7 @@ def test_deposit_inherited_by_a_task_on_a_copy():
 
 def test_turn_ref_is_frozen():
     ref = _ref()
-    with pytest.raises(ValidationError):
-        ref.message_id = "m-2"  # type: ignore[misc]
+    assert_frozen(ref)
 
 
 def test_turn_ref_round_trips():
@@ -134,8 +135,7 @@ def test_pending_message_carries_the_projection():
 
 def test_pending_message_is_frozen():
     pending = PendingMessage(message_id="m-2", text="hi", accepted_at=1.0)
-    with pytest.raises(ValidationError):
-        pending.text = "changed"  # type: ignore[misc]
+    assert_frozen(pending)
 
 
 def test_pending_message_requires_a_non_blank_id():

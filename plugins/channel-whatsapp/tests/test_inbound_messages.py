@@ -11,7 +11,6 @@ from tai42_contract.channels import InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.clients.testing import queued_response
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
 from tai42_channel_whatsapp.correlation import reserve_pending
 
 from .conftest import (

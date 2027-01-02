@@ -11,7 +11,7 @@ from tai42_contract.states.models import StateContext, StateDeclaration, Subject
 
 from tai42_skeleton.states.service import StatesService, state_context
 
-from .fake_service_store import FakeStatesStore, serve_only_the_known_person
+from .fake_service_store import fake_store_of, serve_only_the_known_person
 
 _PERSON_STATE = StateDeclaration(
     name="alerts",
@@ -30,7 +30,7 @@ async def test_restore_records_refuses_a_bad_person_row_and_writes_nothing(
 ) -> None:
     await unbound_svc.put_declaration(_PERSON_STATE)
     serve_only_the_known_person(monkeypatch)
-    store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
+    store = fake_store_of(unbound_svc)
     rows = [_person_row("known", 1), _person_row("ghost", 2)]
     # the offending row's index AND its subject ride the refusal, and nothing is written
     with pytest.raises(SubjectRefusedError, match="restore row 1"):
@@ -41,7 +41,7 @@ async def test_restore_records_refuses_a_bad_person_row_and_writes_nothing(
 async def test_restore_records_lands_a_clean_batch(unbound_svc: StatesService, monkeypatch: pytest.MonkeyPatch) -> None:
     await unbound_svc.put_declaration(_PERSON_STATE)
     serve_only_the_known_person(monkeypatch)
-    store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
+    store = fake_store_of(unbound_svc)
     ctx = StateContext(
         door="api:tools",
         candidates=SubjectCandidates(target_kind="agent", target_name="a"),

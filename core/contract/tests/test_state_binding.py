@@ -130,6 +130,15 @@ def test_attach_refuses_a_bad_state_name() -> None:
         StateAttach(state="Bad Name", subject_expr=TemplatedText(content=".id"))
 
 
+@pytest.mark.parametrize("field", ["templates", "input_injections", "updates"])
+@pytest.mark.parametrize("value", [{}, "one", None])
+def test_attach_refuses_what_is_no_list_in_the_same_words(field: str, value: object) -> None:
+    with pytest.raises(ValidationError) as refused:
+        StateAttach.model_validate({"state": "status", field: value})
+    (error,) = refused.value.errors()
+    assert (error["loc"], error["msg"]) == ((field,), "Input should be a valid list")
+
+
 def test_attach_with_no_subject_expr_validates() -> None:
     # An omitted subject takes the ambient candidate of the state's declared subject kind at run time.
     attach = StateAttach.model_validate({"state": "status"})

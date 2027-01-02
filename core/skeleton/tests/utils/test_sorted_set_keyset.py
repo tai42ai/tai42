@@ -94,7 +94,7 @@ class _WriteBetweenReads(aioredis.FakeRedis):
     async def zrevrangebyscore(self, *args: Any, **kwargs: Any) -> Any:
         return await self._range_read("zrevrangebyscore", *args, **kwargs)
 
-    def pipeline(self, transaction: bool = True, shard_hint: Any = None) -> CommandPipeline:
+    def pipeline(self, transaction: bool = True, shard_hint: Any = None) -> Any:
         return CommandPipeline(self)
 
 

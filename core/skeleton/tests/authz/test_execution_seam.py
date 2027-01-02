@@ -476,26 +476,26 @@ def test_a_scheduled_preset_is_decided_on_the_arguments_it_makes_before_the_sche
     asyncio.run(run())
 
 
-# -- the reload window: a torn surface must never read as "capability" ---------
+# -- an empty surface must never read as "capability" ---------
 
 
 @contextmanager
-def _rebuilding_operation_surface() -> Iterator[None]:
-    """The window a config reload opens: the operation registry is cleared while dispatch
-    continues, so a tool stays resolvable while the surface cannot say what it is."""
+def _empty_operation_surface() -> Iterator[None]:
+    """The operation registry emptied while dispatch continues, so a tool stays resolvable
+    while the surface cannot say what it is."""
     with operation_registry.registrations_kept():
         operation_registry.clear()
         yield
 
 
-def test_a_fenced_operation_is_refused_while_the_operation_surface_rebuilds(ac) -> None:
-    # Fail-closed: mid-rebuild an absent name must not be classified as a capability tool
+def test_a_fenced_operation_is_refused_while_the_operation_surface_is_empty(ac) -> None:
+    # Fail-closed: on an empty surface an absent name must not be classified as a capability tool
     # and waved through. The refusal is retriable, not a verdict on the key.
     async def run() -> None:
         async with app.app_context(_manifest()):
             from tests.authz._fixtures import execution_probe
 
-            with _rebuilding_operation_surface():
+            with _empty_operation_surface():
                 execution_probe.calls.clear()
                 with pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
                     await _run_as("k-scoped", _FENCED_OP, _FENCED_ARGS)
@@ -509,8 +509,8 @@ def test_a_fenced_operation_is_refused_while_the_operation_surface_rebuilds(ac) 
     asyncio.run(run())
 
 
-def test_the_client_tool_seam_is_refused_while_the_operation_surface_rebuilds(ac) -> None:
-    # A client-tool handle captured its target before the tear, so it never takes ``run_tool``'s
+def test_the_client_tool_seam_is_refused_while_the_operation_surface_is_empty(ac) -> None:
+    # A client-tool handle captured its target before the surface emptied, so it never takes ``run_tool``'s
     # resolution wait — the discriminator itself is what refuses on this path.
     async def run() -> None:
         async with app.app_context(_manifest()):
@@ -518,7 +518,7 @@ def test_the_client_tool_seam_is_refused_while_the_operation_surface_rebuilds(ac
 
             [handle] = await app.tools.get_client_tools([_FENCED_OP])
 
-            with _rebuilding_operation_surface():
+            with _empty_operation_surface():
                 execution_probe.calls.clear()
                 async with bind_execution_identity(
                     "k-scoped", bound_fingerprint="fp-k-scoped", door="schedule", owner=None
@@ -533,13 +533,13 @@ def test_the_client_tool_seam_is_refused_while_the_operation_surface_rebuilds(ac
     asyncio.run(run())
 
 
-def test_a_rebuilding_surface_leaves_an_unbound_dispatch_untouched(ac) -> None:
+def test_an_empty_surface_leaves_an_unbound_dispatch_untouched(ac) -> None:
     # The strict no-op holds through the window for a door that takes no caller; also proves
     # the refusals above come from the discriminator and not from the tool having become
     # unreachable.
     async def run() -> None:
         async with app.app_context(_manifest()):
-            with _rebuilding_operation_surface(), _through_a_door_that_takes_no_caller():
+            with _empty_operation_surface(), _through_a_door_that_takes_no_caller():
                 assert get_execution_identity() is None
                 assert await app.tools.run_tool(_FENCED_OP, _FENCED_ARGS) == "fenced:deploy:m"
                 assert await app.tools.run_tool(_CAPABILITY_TOOL, {"text": "hi"}) == "hi"
@@ -548,11 +548,11 @@ def test_a_rebuilding_surface_leaves_an_unbound_dispatch_untouched(ac) -> None:
 
 
 def test_a_capability_tool_is_refused_only_while_the_surface_is_unsettled(ac) -> None:
-    # While torn, a capability tool is indistinguishable from an unregistered operation, so
+    # On an empty surface a capability tool is indistinguishable from an unregistered operation, so
     # it takes the same retriable refusal — a property of the surface, not the tool or key.
     async def run() -> None:
         async with app.app_context(_manifest()):
-            with _rebuilding_operation_surface(), pytest.raises(OperationSurfaceUnsettledError):
+            with _empty_operation_surface(), pytest.raises(OperationSurfaceUnsettledError):
                 await _run_as("k-scoped", _CAPABILITY_TOOL, {"text": "hi"})
 
             assert await _run_as("k-scoped", _CAPABILITY_TOOL, {"text": "hi"}) == "hi"
@@ -568,7 +568,7 @@ def test_a_fire_waits_out_an_in_flight_reload_instead_of_being_dropped(ac) -> No
 
             async def reload_window() -> None:
                 async with reload_gate.synchronized():
-                    with operation_registry.rebuilding(), operation_registry.registrations_kept():
+                    with operation_registry.registrations_kept():
                         operation_registry.clear()
                         await asyncio.sleep(0.05)
 
@@ -588,7 +588,7 @@ def test_a_fire_still_refuses_when_the_surface_is_unsettled_with_no_reload_to_wa
         async with app.app_context(_manifest()):
             from tests.authz._fixtures import execution_probe
 
-            with _rebuilding_operation_surface():
+            with _empty_operation_surface():
                 execution_probe.calls.clear()
                 with pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
                     await _run_as("k-admin", _FENCED_OP, _FENCED_ARGS)

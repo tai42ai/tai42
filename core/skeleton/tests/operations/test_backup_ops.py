@@ -558,7 +558,7 @@ async def test_a_projected_env_restore_whose_roll_owes_the_writers_exit_runs_it_
     reg = OperationRegistry()
     reg.register(operation_metadata_of(import_backup))
     registered = projected_operation_tools(reg, ApiToolsConfig(include=["import_backup"], expose_destructive=True))
-    reply = await registered["import_backup"](  # type: ignore[operator]
+    reply = await registered["import_backup"](
         document={"version": 1, "sections": {"env": {"BACKEND_MANIFEST_KEY": "NEW"}}}, sections=["env"]
     )
 

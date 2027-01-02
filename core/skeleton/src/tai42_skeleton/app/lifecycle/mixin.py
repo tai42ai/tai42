@@ -12,12 +12,10 @@ from tai42_skeleton.app.lifecycle.mcp_probe import McpProbeMixin
 from tai42_skeleton.app.lifecycle.mcp_reload import McpReloadMixin
 from tai42_skeleton.app.lifecycle.mcp_reprobe import McpReprobeMixin
 from tai42_skeleton.app.lifecycle.router_modules import RouterModulesMixin
-from tai42_skeleton.app.lifecycle.serving_core_access import ServingCoreAccessMixin
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 
 
 class TaiMCPLifecycleMixin(
-    ServingCoreAccessMixin,
     LifecycleHandlersMixin,
     BootManifestMixin,
     LifespanMixin,

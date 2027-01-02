@@ -20,6 +20,8 @@ from tai42_contract.conversations import (
 )
 from tai42_contract.conversations.overlap import SETTLE_SECONDS_MAX
 
+from ._refusals import assert_frozen
+
 # --------------------------------------------------------------------------- defaults
 
 
@@ -36,8 +38,7 @@ def test_default_equality_between_two_default_policies():
 
 def test_policy_is_frozen():
     policy = OverlapPolicy()
-    with pytest.raises(ValidationError):
-        policy.running = "cancel"  # type: ignore[misc]
+    assert_frozen(policy)
 
 
 # ------------------------------------------------------------------------------ bounds
@@ -45,22 +46,22 @@ def test_policy_is_frozen():
 
 @pytest.mark.parametrize("running", ["continue", "cancel"])
 def test_every_running_value_accepted(running: str):
-    assert OverlapPolicy(running=running, deliver="all").running == running  # type: ignore[arg-type]
+    assert OverlapPolicy.model_validate({"running": running, "deliver": "all"}).running == running
 
 
 @pytest.mark.parametrize("deliver", ["one", "all"])
 def test_every_deliver_value_accepted(deliver: str):
-    assert OverlapPolicy(deliver=deliver).deliver == deliver  # type: ignore[arg-type]
+    assert OverlapPolicy.model_validate({"deliver": deliver}).deliver == deliver
 
 
 def test_running_rejects_an_unknown_value():
     with pytest.raises(ValidationError):
-        OverlapPolicy(running="pause")  # type: ignore[arg-type]
+        OverlapPolicy.model_validate({"running": "pause"})
 
 
 def test_deliver_rejects_an_unknown_value():
     with pytest.raises(ValidationError):
-        OverlapPolicy(deliver="some")  # type: ignore[arg-type]
+        OverlapPolicy.model_validate({"deliver": "some"})
 
 
 @pytest.mark.parametrize("settle", [0, 1, 15, SETTLE_SECONDS_MAX])
@@ -137,13 +138,13 @@ def _route_kwargs(**overrides: object) -> dict[str, object]:
 
 
 def test_route_defaults_to_the_default_policy():
-    route = ApiConversationRouteCreate(**_route_kwargs())  # type: ignore[arg-type]
+    route = ApiConversationRouteCreate.model_validate(_route_kwargs())
     assert route.overlap == OverlapPolicy()
 
 
 def test_route_carries_an_explicit_policy_and_round_trips():
     policy = OverlapPolicy(running="cancel", deliver="all", settle_seconds=7)
-    route = ApiConversationRouteCreate(**_route_kwargs(overlap=policy))  # type: ignore[arg-type]
+    route = ApiConversationRouteCreate.model_validate(_route_kwargs(overlap=policy))
     assert route.overlap == policy
     restored = ApiConversationRouteCreate.model_validate_json(route.model_dump_json())
     assert restored.overlap == policy
@@ -158,7 +159,7 @@ def test_route_with_no_overlap_key_validates_to_the_default():
 
 def test_route_rejects_an_invalid_nested_policy():
     with pytest.raises(ValidationError):
-        ApiConversationRouteCreate(**_route_kwargs(overlap={"deliver": "one", "settle_seconds": 5}))  # type: ignore[arg-type]
+        ApiConversationRouteCreate.model_validate(_route_kwargs(overlap={"deliver": "one", "settle_seconds": 5}))
 
 
 # --------------------------------------------------------------------- TurnSupersededError
@@ -207,48 +208,58 @@ def _answer_kwargs(**overrides: object) -> dict[str, object]:
 
 def test_answered_answer_forbids_a_successor_id():
     with pytest.raises(ValidationError, match="successor_id"):
-        ConversationAnswer(**_answer_kwargs(successor_id="m-2"))  # type: ignore[arg-type]
+        ConversationAnswer.model_validate(_answer_kwargs(successor_id="m-2"))
 
 
 def test_silent_answer_forbids_a_successor_id():
     with pytest.raises(ValidationError, match="successor_id"):
-        ConversationAnswer(**_answer_kwargs(status="silent", answer=None, successor_id="m-2"))  # type: ignore[arg-type]
+        ConversationAnswer.model_validate(_answer_kwargs(status="silent", answer=None, successor_id="m-2"))
 
 
 def test_answered_answer_defaults_successor_id_to_none():
-    answer = ConversationAnswer(**_answer_kwargs())  # type: ignore[arg-type]
+    answer = ConversationAnswer.model_validate(_answer_kwargs())
     assert answer.successor_id is None
 
 
 @pytest.mark.parametrize("status", ["merged", "superseded"])
 def test_overlap_outcome_requires_a_non_blank_successor_id(status: str):
     with pytest.raises(ValidationError, match="successor_id"):
-        ConversationAnswer(message_id="m-1", thread_id="t-1", status=status, successor_id=None)  # type: ignore[arg-type]
+        ConversationAnswer.model_validate(
+            {"message_id": "m-1", "thread_id": "t-1", "status": status, "successor_id": None}
+        )
     with pytest.raises(ValidationError, match="successor_id"):
-        ConversationAnswer(message_id="m-1", thread_id="t-1", status=status, successor_id="   ")  # type: ignore[arg-type]
+        ConversationAnswer.model_validate(
+            {"message_id": "m-1", "thread_id": "t-1", "status": status, "successor_id": "   "}
+        )
 
 
 @pytest.mark.parametrize("status", ["merged", "superseded"])
 def test_overlap_outcome_is_answerless(status: str):
     with pytest.raises(ValidationError, match="answer text"):
-        ConversationAnswer(message_id="m-1", thread_id="t-1", status=status, answer="hi", successor_id="m-2")  # type: ignore[arg-type]
+        ConversationAnswer.model_validate(
+            {"message_id": "m-1", "thread_id": "t-1", "status": status, "answer": "hi", "successor_id": "m-2"}
+        )
 
 
 @pytest.mark.parametrize("status", ["merged", "superseded"])
 def test_overlap_outcome_carries_no_parts(status: str):
     with pytest.raises(ValidationError, match="no parts"):
-        ConversationAnswer(
-            message_id="m-1",
-            thread_id="t-1",
-            status=status,  # type: ignore[arg-type]
-            parts=[{"message": "hi"}],  # type: ignore[list-item]
-            successor_id="m-2",
+        ConversationAnswer.model_validate(
+            {
+                "message_id": "m-1",
+                "thread_id": "t-1",
+                "status": status,
+                "parts": [{"message": "hi"}],
+                "successor_id": "m-2",
+            }
         )
 
 
 @pytest.mark.parametrize("status", ["merged", "superseded"])
 def test_overlap_outcome_round_trips(status: str):
-    answer = ConversationAnswer(message_id="m-1", thread_id="t-1", status=status, successor_id="m-2")  # type: ignore[arg-type]
+    answer = ConversationAnswer.model_validate(
+        {"message_id": "m-1", "thread_id": "t-1", "status": status, "successor_id": "m-2"}
+    )
     assert answer.status == status
     assert answer.successor_id == "m-2"
     assert answer.answer is None

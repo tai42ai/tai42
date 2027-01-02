@@ -26,6 +26,7 @@ from tai42_contract.tools import RetryLevel, current_call_chain
 from tai42_kit.interactions import media_ingest_settings
 from tai42_kit.utils.error_text import error_text
 
+from tai42_skeleton.authz import execution
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import (
     CONVERSION_MEDIA_KIND,
@@ -247,15 +248,12 @@ async def _run(tool_name: str, arguments: dict[str, Any], to_format: str) -> byt
     """
     from tai42_skeleton.app import instance
 
-    # Imported here: ``authz`` reaches back into this module.
-    from tai42_skeleton.authz.execution import authorize_bound_dispatch
-
     app = instance.app
     call = _ConversionCall(tool_name, app.fastmcp, to_format)
     own_run = StateContext(door=MEDIA_CONVERSION_DOOR.name, candidates=None, thread=None, actor=acting_principal())
     with state_context(own_run) if outermost_run() else nullcontext():
         await enforce_dispatch_gate(app, tool_name)
-        await authorize_bound_dispatch(tool_name, arguments)
+        await execution.authorize_bound_dispatch(tool_name, arguments)
         await app._tool_binding.run_tool(
             tool_name,
             arguments,

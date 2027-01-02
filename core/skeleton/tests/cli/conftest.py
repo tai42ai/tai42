@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import BaseModel
@@ -186,7 +186,7 @@ class _FakeApp:
         # lifespan reads the epoch and attaches the serving app, and drop it on exit.
         from tai42_skeleton.app import epoch
 
-        epoch.install_boot_core(SimpleNamespace())  # type: ignore[arg-type]
+        epoch.install_boot_core(cast("Any", SimpleNamespace()))
         try:
             yield
         finally:

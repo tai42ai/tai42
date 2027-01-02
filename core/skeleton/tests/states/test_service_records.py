@@ -31,7 +31,7 @@ from tai42_skeleton.states.service import records as records_mod
 
 from .._fakes.states_gate import set_states_service_gate
 from .conftest import FakeStatesPg
-from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _subject, _template_doc, counted_begins
+from .fake_service_store import _ORIGIN, _STATE, _subject, _template_doc, counted_begins, fake_store_of
 
 pytestmark = pytest.mark.usefixtures("door_context")
 
@@ -45,7 +45,7 @@ async def test_replace_writes_and_reads_back(svc: StatesService) -> None:
 async def test_replace_refuses_non_object(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     with pytest.raises(ValueValidationError, match="must be a JSON object"):
-        await svc.replace("alerts", _subject(), ["not", "an", "object"], origin=_ORIGIN)  # type: ignore[arg-type]
+        await svc.replace("alerts", _subject(), ["not", "an", "object"], origin=_ORIGIN)  # pyright: ignore[reportArgumentType] - the list is what the replace refuses as a document
 
 
 async def test_merge_applies_top_level_patch(svc: StatesService) -> None:
@@ -57,7 +57,7 @@ async def test_merge_applies_top_level_patch(svc: StatesService) -> None:
 async def test_merge_refuses_non_object(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     with pytest.raises(ValueValidationError, match="merge patch must be a JSON object"):
-        await svc.merge("alerts", _subject(), [1, 2], origin=_ORIGIN)  # type: ignore[arg-type]
+        await svc.merge("alerts", _subject(), [1, 2], origin=_ORIGIN)  # pyright: ignore[reportArgumentType] - the list is what the merge refuses as a patch
 
 
 async def test_merge_empty_patch_no_record_returns_empty_view(svc: StatesService) -> None:
@@ -70,7 +70,7 @@ async def test_merge_empty_patch_no_record_returns_empty_view(svc: StatesService
 async def test_apply_refuses_non_list_ops(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     with pytest.raises(InvalidPathError, match="ops must be a list"):
-        await svc.apply("alerts", _subject(), "nope", op_id=None, origin=_ORIGIN)  # type: ignore[arg-type]
+        await svc.apply("alerts", _subject(), "nope", op_id=None, origin=_ORIGIN)  # pyright: ignore[reportArgumentType] - the text is what the apply refuses as its ops
 
 
 async def test_apply_empty_ops_is_a_noop_result(svc: StatesService) -> None:
@@ -136,7 +136,7 @@ async def test_fold_refuses_an_unknown_mode(svc: StatesService) -> None:
 
 async def test_list_subjects_pages_with_a_next_cursor(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": 1}
     store.records[("alerts", "agent", "a", "thread", "t2")] = {"n": 2}
     page = await svc.list_subjects("alerts", limit=1)
@@ -151,7 +151,7 @@ async def test_list_subjects_undeclared_raises(svc: StatesService) -> None:
 
 async def test_search_matches_containment(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": 1}
     store.records[("alerts", "agent", "a", "thread", "t2")] = {"n": 2}
     page = await svc.search("alerts", {"n": 1})
@@ -187,7 +187,7 @@ async def test_validate_record_misfit_reports_every_reason(svc: StatesService) -
 async def test_validate_record_refuses_a_non_object(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     with pytest.raises(ValueValidationError, match="must be a JSON object"):
-        await svc.validate_record("alerts", ["not", "an", "object"])  # type: ignore[arg-type]
+        await svc.validate_record("alerts", ["not", "an", "object"])  # pyright: ignore[reportArgumentType] - the list is what the check refuses as a record
 
 
 @pytest.mark.parametrize(
@@ -203,7 +203,7 @@ async def test_validate_record_matches_the_store_free_validator(svc: StatesServi
     await svc.put_declaration(_STATE)
     await svc.put_template(_template_doc("box-mod", trace={"enabled": True}), replace=False)
     await svc.attach("alerts", "box-mod", AttachBody(path=["box"]))
-    offline = RecordValidator(await svc.effective_schema_for("alerts"))
+    offline = RecordValidator((await svc.served_declaration("alerts"))["effective_schema"])
     live = await svc.validate_record("alerts", doc)
     assert live.fits is fits
     assert live == offline.validate(doc)
@@ -222,7 +222,7 @@ async def test_validate_record_matches_the_store_free_validator_after_a_template
     await svc.put_template(_template_doc("box-mod"), replace=False)
     await svc.attach("alerts", "box-mod", AttachBody(path=["box"]))
     await svc.put_template(_template_doc("box-mod", schema=_defs_fragment("string")), replace=True)
-    offline = RecordValidator(await svc.effective_schema_for("alerts"))
+    offline = RecordValidator((await svc.served_declaration("alerts"))["effective_schema"])
     live = await svc.validate_record("alerts", doc)
     assert live.fits is fits
     assert live == offline.validate(doc)
@@ -231,7 +231,7 @@ async def test_validate_record_matches_the_store_free_validator_after_a_template
 
 
 async def test_every_door_stores_an_effective_schema_the_store_free_validator_accepts(svc: StatesService) -> None:
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
 
     def constructs() -> None:
         RecordValidator(store.declarations["alerts"]["effective_schema"])
@@ -268,9 +268,9 @@ async def test_every_door_stores_an_effective_schema_the_store_free_validator_ac
 
 async def test_validate_record_non_object_refusal_matches_the_store_free_validator(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    offline = RecordValidator(await svc.effective_schema_for("alerts"))
+    offline = RecordValidator((await svc.served_declaration("alerts"))["effective_schema"])
     with pytest.raises(ValueValidationError) as live:
-        await svc.validate_record("alerts", ["not", "an", "object"])  # type: ignore[arg-type]
+        await svc.validate_record("alerts", ["not", "an", "object"])  # pyright: ignore[reportArgumentType] - the list is what the check refuses as a record
     with pytest.raises(ValueValidationError) as store_free:
         offline.validate(["not", "an", "object"])
     assert str(live.value) == str(store_free.value)
@@ -289,7 +289,7 @@ async def test_validate_record_501_when_off(svc: StatesService, monkeypatch: pyt
 
 async def test_check_records_returns_only_misfits_with_a_checked_count(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     # Two records seeded directly (bypassing the write-time check): one fits, one does not.
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": 1}
     store.records[("alerts", "agent", "a", "thread", "t2")] = {"n": "bad"}
@@ -309,7 +309,7 @@ async def test_check_records_filters_by_kind(svc: StatesService) -> None:
             default_subject_kind="thread",
         )
     )
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": "bad"}
     store.records[("alerts", "agent", "a", "person", "p1")] = {"n": "bad"}
     page = await svc.check_records("alerts", kind="person")
@@ -319,7 +319,7 @@ async def test_check_records_filters_by_kind(svc: StatesService) -> None:
 
 async def test_check_records_pages_with_a_next_cursor(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": "bad"}
     store.records[("alerts", "agent", "a", "thread", "t2")] = {"n": "bad"}
     page = await svc.check_records("alerts", limit=1)
@@ -340,7 +340,7 @@ async def test_check_records_501_when_off(svc: StatesService, monkeypatch: pytes
 
 async def test_prune_expired_reports_counts(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": 1}
     result = await svc.prune_expired()
     assert result.pruned == {"alerts": 2}
@@ -351,7 +351,7 @@ async def test_prune_expired_also_sweeps_the_op_ledger(svc: StatesService, monke
     from tai42_skeleton.states.service import records as records_mod
 
     monkeypatch.setattr(records_mod, "store_settings_retention", lambda: 30)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     store.op_ledger_stale = 4
     await svc.prune_expired()
     # The state-retention sweep prunes the op ledger by age, with the op window.
@@ -373,7 +373,7 @@ def _set_op(field: str, value: object) -> dict[str, object]:
 
 
 async def test_apply_batch_empty_returns_empty_without_opening_a_transaction(svc: StatesService) -> None:
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     with counted_begins(store) as begins:
         results = await svc.apply_batch([])
     assert results == []
@@ -382,7 +382,7 @@ async def test_apply_batch_empty_returns_empty_without_opening_a_transaction(svc
 
 async def test_apply_batch_applies_every_item_in_one_transaction(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     writes = [
         StateBatchWrite(state="alerts", subject=_subject(key="t1"), ops=[_set_op("n", 1)], origin=_ORIGIN),
         StateBatchWrite(state="alerts", subject=_subject(key="t2"), ops=[_set_op("n", 2)], origin=_ORIGIN),
@@ -399,7 +399,7 @@ async def test_apply_batch_applies_every_item_in_one_transaction(svc: StatesServ
 
 async def test_apply_batch_returns_results_in_input_order_while_applying_sorted(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     first = WriteOrigin(consumer="zzz")
     second = WriteOrigin(consumer="aaa")
     # Input order is (key "zzz", key "aaa"); the (state, subject) sort applies "aaa" FIRST,
@@ -415,7 +415,7 @@ async def test_apply_batch_returns_results_in_input_order_while_applying_sorted(
 
 async def test_apply_batch_rolls_the_whole_batch_back_when_an_item_raises(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     writes = [
         StateBatchWrite(state="alerts", subject=_subject(key="t1"), ops=[_set_op("n", 1)], origin=_ORIGIN),
         StateBatchWrite(
@@ -491,10 +491,10 @@ async def test_check_records_takes_the_schema_standing_after_its_wait(
     async def _redeclared_meanwhile(*args: Any, **kwargs: Any) -> Any:
         held = await drain(*args, **kwargs)
         monkeypatch.setattr(records_mod, "drain_state", drain)
-        row = svc._store.declarations["alerts"]  # type: ignore[attr-defined]
+        row = fake_store_of(svc).declarations["alerts"]
         narrowed = {"type": "object", "properties": {"n": {"type": "string"}}}
         row.update(schema=narrowed, effective_schema=narrowed)
-        svc._store._bump("alerts")  # type: ignore[attr-defined]
+        fake_store_of(svc)._bump("alerts")
         return held
 
     monkeypatch.setattr(records_mod, "drain_state", _redeclared_meanwhile)

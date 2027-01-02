@@ -133,14 +133,14 @@ class PoolTurnover:
             self._mark_worker_ready, weak=False, dispatch_uid=f"tai42-celery-turnover-ready-{id(self)}"
         )
 
-    def _record_worker(self, sender: Any = None, instance: Any = None, **kwargs: Any) -> None:
+    def _record_worker(self, *, instance: Any, **_: Any) -> None:
         """Capture this worker's node name and its pool's kind from the ``celeryd_after_setup`` signal."""
         from celery.concurrency.prefork import TaskPool
 
         self._local_nodename = str(instance.hostname)
         self._forks_children = isinstance(instance.pool, TaskPool)
 
-    def _mark_worker_ready(self, sender: Any = None, **kwargs: Any) -> None:
+    def _mark_worker_ready(self, **_: Any) -> None:
         """Mark the worker ready to answer control commands.
 
         So the turnover only runs once the local pidbox is consuming.
@@ -245,12 +245,11 @@ class PoolTurnover:
                 ).stats()
                 or {}
             )
-        cfg = stats.get(hostname)
-        if not isinstance(cfg, dict):
-            raise RuntimeError(f"worker {hostname} did not answer stats; cannot verify its pool for turnover")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-        pool = cfg.get("pool")
-        if not isinstance(pool, dict):
-            raise RuntimeError(f"worker {hostname} stats carried no pool section; cannot verify turnover")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        if hostname not in stats:
+            raise RuntimeError(f"worker {hostname} did not answer stats; cannot verify its pool for turnover")
+        pool = _pool_section(stats[hostname])
+        if pool is None:
+            raise RuntimeError(f"worker {hostname} stats carried no pool section; cannot verify turnover")
         pids = _pool_pids(pool)
         max_conc = pool.get("max-concurrency")
         return pids, max_conc if isinstance(max_conc, int) and max_conc > 0 else len(pids)
@@ -369,8 +368,9 @@ class PoolTurnover:
                 stats = inspect.stats() or {}
                 cfg = stats.get(hostname)
                 active = inspect.active() if isinstance(cfg, dict) else None
-            if isinstance(cfg, dict) and isinstance(cfg.get("pool"), dict):
-                new_pids = _pool_pids(cfg["pool"])
+            pool = _pool_section(cfg)
+            if pool is not None:
+                new_pids = _pool_pids(pool)
                 surviving = old_pids & new_pids
                 idle_survivors = surviving - _busy_pids(active or {}, hostname)
                 size = len(new_pids)
@@ -407,6 +407,12 @@ def _report_abandoned(hostname: str, reason: str, failure: RuntimeError | None) 
         reason,
         f" ({failure})" if failure is not None else "",
     )
+
+
+def _pool_section(stats: Any) -> dict[str, Any] | None:
+    """The pool section of one worker's ``stats`` answer, ``None`` when it did not answer with one."""
+    pool = stats.get("pool") if isinstance(stats, dict) else None
+    return pool if isinstance(pool, dict) else None
 
 
 def _pool_pids(pool: dict[str, Any]) -> set[int]:

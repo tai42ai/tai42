@@ -65,7 +65,8 @@ def _manifest_loading_accounts() -> Manifest:
     return Manifest.model_validate({"default_routers": "none", "lifecycle_modules": [_ACCOUNTS_IMPORT_PACKAGE]})
 
 
-async def test_the_schema_check_gates_the_accounts_chain_of_a_loaded_provider(scratch_store: None) -> None:
+@pytest.mark.usefixtures("scratch_store")
+async def test_the_schema_check_gates_the_accounts_chain_of_a_loaded_provider() -> None:
     manifest = _manifest_loading_accounts()
     accounts_entry = next(entry for entry in installed_plugin_entries() if entry.component == _ACCOUNTS_DISTRIBUTION)
     assert Path(str(accounts_entry.migrations_dir)) == Path(tai42_accounts_postgres.__file__).parent / "migrations"

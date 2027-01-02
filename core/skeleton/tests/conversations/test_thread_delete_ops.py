@@ -514,9 +514,9 @@ def test_delete_result_models_carry_a_required_states_erased_count():
     # The field is required: a result that omits the count is a loud validation error, never a
     # silent default that would mask a door that forgot to forget state.
     with pytest.raises(ValidationError):
-        ThreadDeleteResult(removed=1, route_name="chat", thread_id="bridge:chat:x")  # type: ignore[call-arg]
+        ThreadDeleteResult.model_validate({"removed": 1, "route_name": "chat", "thread_id": "bridge:chat:x"})
     with pytest.raises(ValidationError):
-        PersonDeleteResult(person_id="p1", removed=1, erased=True)  # type: ignore[call-arg]
+        PersonDeleteResult.model_validate({"person_id": "p1", "removed": 1, "erased": True})
 
 
 async def test_delete_thread_rejects_a_blank_thread_id(wired):

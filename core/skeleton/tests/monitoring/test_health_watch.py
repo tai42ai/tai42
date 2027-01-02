@@ -71,7 +71,7 @@ def _total(field: str) -> int:
 
 
 def _install(writer: Any) -> None:
-    init_monitoring(_Backend(writer))  # type: ignore[arg-type]
+    init_monitoring(_Backend(writer))
 
 
 def _run_poll_loop_here(monkeypatch: pytest.MonkeyPatch, *, polls: int) -> None:
@@ -138,9 +138,14 @@ def test_a_registry_swap_gives_the_new_writer_a_fresh_recorder():
 
 
 def test_the_previous_writer_is_shut_down_and_counted_before_the_swap():
-    first = FakeWriter()
     shutdowns: list[int] = []
-    first.shutdown = lambda: (shutdowns.append(1), first.flush())  # type: ignore[method-assign]
+
+    class _FlushingAtShutdown(FakeWriter):
+        def shutdown(self) -> None:
+            shutdowns.append(1)
+            self.flush()
+
+    first = _FlushingAtShutdown()
     _install(first)
     first.grow(spans_failed=5)
     before = _total("spans_failed")
@@ -151,7 +156,7 @@ def test_the_previous_writer_is_shut_down_and_counted_before_the_swap():
 
 def test_a_writer_a_reload_replaced_is_counted_until_it_is_shut_down():
     first = FakeWriter()
-    first.shutdown = first.flush  # type: ignore[method-assign]
+    first.shutdown = first.flush
     _install(first)
     before = _total("spans_failed")
     registry.begin_staging()

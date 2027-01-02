@@ -33,9 +33,12 @@ _INPUT = json_schema_to_pydantic_model(
 Target = _INPUT.model_fields["target"].annotation
 
 
-async def schema_tool(target: Target) -> str:  # type: ignore[valid-type]
+async def schema_tool(target: Any) -> str:
     """Name the target."""
     return target.label
+
+
+schema_tool.__annotations__["target"] = Target
 
 
 def test_the_worker_runs_the_tool_with_the_schema_built_models_data(app: Any, redis: Any) -> None:

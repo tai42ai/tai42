@@ -226,10 +226,9 @@ def _is_doc_only_call_change(old_expr: str | None, new_expr: str | None) -> bool
     """
     if new_expr is None:
         return False
-    try:
-        old_node = None if old_expr is None else ast.parse(old_expr, mode="eval").body
-        new_node = ast.parse(new_expr, mode="eval").body
-    except (SyntaxError, ValueError):
+    old_node = None if old_expr is None else _parsed_value(old_expr)
+    new_node = _parsed_value(new_expr)
+    if new_node is None or (old_node is None and old_expr is not None):
         return False
     if isinstance(old_node, ast.Subscript) and isinstance(new_node, ast.Subscript):
         return _is_doc_only_annotated_change(old_node, new_node)
@@ -306,15 +305,21 @@ def _dict_is_additive(old_inner: ast.Dict, new_inner: ast.Dict) -> bool:
     return len(new_pairs) > len(old_pairs)
 
 
+def _element_dumps(collection: ast.Set | ast.Tuple | ast.List) -> list[str] | None:
+    """The dump of each element, in order, or ``None`` where one is a ``*`` unpack."""
+    if any(isinstance(element, ast.Starred) for element in collection.elts):
+        return None
+    return [ast.dump(element) for element in collection.elts]
+
+
 def _set_is_additive(old_inner: ast.Set, new_inner: ast.Set) -> bool:
     """True when ``new_inner`` is a strict multiset-superset of ``old_inner`` and grew.
 
     A ``*`` unpack element fails closed.
     """
-    if any(isinstance(e, ast.Starred) for e in (*old_inner.elts, *new_inner.elts)):
+    old_dumps, new_dumps = _element_dumps(old_inner), _element_dumps(new_inner)
+    if old_dumps is None or new_dumps is None:
         return False
-    old_dumps = [ast.dump(e) for e in old_inner.elts]
-    new_dumps = [ast.dump(e) for e in new_inner.elts]
     return Counter(old_dumps) <= Counter(new_dumps) and len(new_dumps) > len(old_dumps)
 
 
@@ -323,11 +328,24 @@ def _sequence_is_additive(old_inner: ast.Tuple | ast.List, new_inner: ast.Tuple 
 
     A ``*`` unpack element fails closed.
     """
-    if any(isinstance(e, ast.Starred) for e in (*old_inner.elts, *new_inner.elts)):
+    old_dumps, new_dumps = _element_dumps(old_inner), _element_dumps(new_inner)
+    if old_dumps is None or new_dumps is None:
         return False
-    old_dumps = [ast.dump(e) for e in old_inner.elts]
-    new_dumps = [ast.dump(e) for e in new_inner.elts]
     return len(new_dumps) > len(old_dumps) and _is_subsequence(old_dumps, new_dumps)
+
+
+def _parsed_value(expr: str) -> ast.expr | None:
+    """The value ``expr`` parsed as an expression, or ``None`` where it does not parse."""
+    try:
+        return ast.parse(expr, mode="eval").body
+    except (SyntaxError, ValueError):
+        return None
+
+
+def _parsed_values(old_expr: str, new_expr: str) -> tuple[ast.expr, ast.expr] | None:
+    """Both values parsed as expressions, or ``None`` where either does not parse."""
+    old, new = _parsed_value(old_expr), _parsed_value(new_expr)
+    return None if old is None or new is None else (old, new)
 
 
 def _is_additive_collection_growth(old_expr: str, new_expr: str) -> bool:
@@ -341,13 +359,10 @@ def _is_additive_collection_growth(old_expr: str, new_expr: str) -> bool:
     purely structural (parse-only, never evaluated); a parse failure or any ambiguity fails
     closed to ``False``.
     """
-    try:
-        old_node = ast.parse(old_expr, mode="eval").body
-        new_node = ast.parse(new_expr, mode="eval").body
-    except (SyntaxError, ValueError):
+    values = _parsed_values(old_expr, new_expr)
+    if values is None:
         return False
-    old_inner, old_chain = _unwrap_collection(old_node)
-    new_inner, new_chain = _unwrap_collection(new_node)
+    (old_inner, old_chain), (new_inner, new_chain) = map(_unwrap_collection, values)
     if old_chain != new_chain:
         return False
     if type(old_inner) is not type(new_inner):
@@ -403,13 +418,10 @@ def _is_additive_literal_growth(old_expr: str, new_expr: str) -> bool:
     identical alias — returns ``False`` so the classification stays breaking. The comparison is
     purely structural (parse-only, never evaluated); a parse failure fails closed to ``False``.
     """
-    try:
-        old_node = ast.parse(old_expr, mode="eval").body
-        new_node = ast.parse(new_expr, mode="eval").body
-    except (SyntaxError, ValueError):
+    values = _parsed_values(old_expr, new_expr)
+    if values is None:
         return False
-    old = _literal_members(old_node)
-    new = _literal_members(new_node)
+    old, new = map(_literal_members, values)
     if old is None or new is None:
         return False
     old_ref, old_members = old

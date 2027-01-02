@@ -1,7 +1,7 @@
 """A LangChain tool whose arguments keep their own names, whatever the names are."""
 
 from collections.abc import Awaitable, Callable
-from typing import Any, cast
+from typing import Any, cast, override
 
 from langchain_core.tools import StructuredTool
 
@@ -13,5 +13,6 @@ class OpenArgumentsTool(StructuredTool):
     one names none, so nothing is kept from the arguments and nothing of the library's is added to them.
     """
 
+    @override
     async def _arun(self, /, *args: Any, **kwargs: Any) -> Any:
         return await cast("Callable[..., Awaitable[Any]]", self.coroutine)(*args, **kwargs)

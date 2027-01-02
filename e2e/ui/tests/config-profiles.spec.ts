@@ -25,8 +25,9 @@
  * (same as `system-fleet.spec.ts`); the observable is the dedicated apply report
  * (`data-testid=apply-report`) with its Hot-swapped section, not a fleet alert.
  */
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { type APIRequestContext, expect, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import {
   apiHeaders,
   awaitMutation,
@@ -123,7 +124,9 @@ test.describe('', { tag: needs('mutable', 'setting:TAI_BUS_HEARTBEAT_TTL=unset')
     // into the masked control.
     await createDialog.getByRole('button', { name: 'Add variable' }).click();
     await createDialog.getByRole('textbox', { name: /^Name of new variable/ }).fill(secretKey);
-    await createDialog.getByRole('textbox', { name: `Value of variable ${secretKey}` }).fill(secretVal);
+    await createDialog
+      .getByRole('textbox', { name: `Value of variable ${secretKey}` })
+      .fill(secretVal);
     await createDialog.getByRole('checkbox', { name: 'Secret' }).check();
 
     // Row 2 — the recycle-class key (drives the diff's recycle callout). Fill the new row's
@@ -186,7 +189,11 @@ test.describe('', { tag: needs('mutable', 'setting:TAI_BUS_HEARTBEAT_TTL=unset')
     expect(baseline[kept]).toBe('kept');
     const put = await request.put(`/api/config/profiles/${name}`, {
       headers: apiHeaders(),
-      data: { description: 'apply e2e', env: { ...baseline, [marker]: markerVal }, secret_keys: [] },
+      data: {
+        description: 'apply e2e',
+        env: { ...baseline, [marker]: markerVal },
+        secret_keys: [],
+      },
     });
     expect(put.status(), await put.text()).toBe(200);
 
@@ -213,7 +220,10 @@ test.describe('', { tag: needs('mutable', 'setting:TAI_BUS_HEARTBEAT_TTL=unset')
     // marker and restores baseline exactly.
     await page.getByRole('button', { name: 'Revert last apply' }).click();
     await applyInDialog(page, 'Revert last apply');
-    await page.getByRole('dialog', { name: 'Revert last apply' }).getByRole('button', { name: 'Close' }).click();
+    await page
+      .getByRole('dialog', { name: 'Revert last apply' })
+      .getByRole('button', { name: 'Close' })
+      .click();
     await waitForReloadSettle(request);
 
     await expect.poll(async () => (await storedEnv(request))[marker]).toBeUndefined();

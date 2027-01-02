@@ -10,6 +10,9 @@ from tai42_skeleton.app.clients import ClientsFacet
 from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 from tai42_skeleton.app.server import ServingCore
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.presets.manager import PresetManager
+
+from .._config_managers import EmptyStoreConfig
 
 
 class _FakeMcpTool:
@@ -24,26 +27,7 @@ class _FakeMcpTool:
         self.name = name
 
 
-class _NoManifestConfig:
-    """Embedded/test runtime with no external manifest file or env store: ``read_manifest``
-    raises ``FileNotFoundError`` so ``_refresh_manifest_mcp`` keeps its in-memory
-    rows, and ``read_env`` raises it so the boot audit sees an empty store."""
-
-    def read_manifest(self):
-        raise FileNotFoundError("no external manifest")
-
-    def read_env(self):
-        raise FileNotFoundError("no stored env")
-
-
-class _EnvConfig:
-    """A config manager whose stored env is one key, so a reload reports ``env_keys`` of 1."""
-
-    def read_env(self) -> dict[str, str]:
-        return {"A": "1"}
-
-
-class _StubPresetManager:
+class _StubPresetManager(PresetManager):
     """A no-op preset manager: the network-free ``_Mixin`` binds no presets, so the
     post-reload/deregister reconciliation has nothing to do. Records the calls so a
     test can assert the reconciliation ran."""
@@ -54,11 +38,11 @@ class _StubPresetManager:
     async def reconcile_bases(self, affected_bases: set[str]) -> None:
         self.reconciled.append(set(affected_bases))
 
-    def preset_origin(self, _name: str) -> str | None:
+    def preset_origin(self, tool_name: str) -> str | None:
         """No bound tool derives from a preset: the network-free mixin binds none."""
         return None
 
-    def is_registered(self, _name: str) -> bool:
+    def is_registered(self, name: str) -> bool:
         """No preset is registered."""
         return False
 
@@ -69,12 +53,21 @@ class _Mixin(TaiMCPLifecycleMixin):
 
     def __init__(self):
         super().__init__()
-        self._config_manager = _NoManifestConfig()  # pyright: ignore[reportAttributeAccessIssue]
-        self.preset_manager = cast("Any", _StubPresetManager())
+        self._config_manager = EmptyStoreConfig()
+        self._presets = _StubPresetManager()
+        self._clients = ClientsFacet()
         # A minimal serving core so the per-epoch forwarding reads (``_fast_mcp`` &c)
         # resolve without a full ``TaiMCP``; the network-free tests only touch its
         # FastMCP surface.
         self._scaffold_core = ServingCore(cast("Any", self), args=(), auth=None, kwargs={"name": "mixin-under-test"})
+
+    @property
+    def preset_manager(self) -> _StubPresetManager:
+        return self._presets
+
+    @property
+    def clients(self) -> ClientsFacet:
+        return self._clients
 
     def _build_serving_core(self) -> ServingCore:
         return ServingCore(cast("Any", self), args=(), auth=None, kwargs={"name": "mixin-under-test"})
@@ -94,8 +87,7 @@ def _failed_row(category: str = "error", message: str = "", http_status: int | N
 
 
 def _mixin(*entries: TaiMCPConfig) -> _Mixin:
-    """A lifecycle mixin with a real clients facet and a manifest of ``entries``."""
+    """A lifecycle mixin over a manifest of ``entries``."""
     m = _Mixin()
-    m.clients = ClientsFacet()
     m._manifest = Manifest.model_validate({"mcp": [e.model_dump() for e in entries]})
     return m

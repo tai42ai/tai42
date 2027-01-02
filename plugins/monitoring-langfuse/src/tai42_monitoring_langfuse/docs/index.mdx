@@ -26,13 +26,13 @@ monitoring_module: tai42_monitoring_langfuse
 Create a project in Langfuse Cloud or a self-hosted instance and copy its key pair
 from the project settings.
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `LANGFUSE_PUBLIC_KEY` | unset | Project public key. Required. |
-| `LANGFUSE_SECRET_KEY` | unset | Project secret key. Required. Secret. |
-| `LANGFUSE_HOST` | unset | Langfuse base URL — the cloud endpoint or your own instance. Required. |
-| `LANGFUSE_TIMEOUT_SECONDS` | `30` | Read request timeout. |
-| `LANGFUSE_TRACING_ENVIRONMENT` | `tai` | Langfuse `environment` stamped on every record (as `deployment.environment.name`), and the scope every read filters by. 1 to 40 characters of `a-z`, `0-9`, `-` and `_`, not beginning with `langfuse`; any other name is refused at startup. |
+| Variable                       | Default | Effect                                                                                                                                                                                                                                        |
+| ------------------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LANGFUSE_PUBLIC_KEY`          | unset   | Project public key. Required.                                                                                                                                                                                                                 |
+| `LANGFUSE_SECRET_KEY`          | unset   | Project secret key. Required. Secret.                                                                                                                                                                                                         |
+| `LANGFUSE_HOST`                | unset   | Langfuse base URL — the cloud endpoint or your own instance. Required.                                                                                                                                                                        |
+| `LANGFUSE_TIMEOUT_SECONDS`     | `30`    | Read request timeout.                                                                                                                                                                                                                         |
+| `LANGFUSE_TRACING_ENVIRONMENT` | `tai`   | Langfuse `environment` stamped on every record (as `deployment.environment.name`), and the scope every read filters by. 1 to 40 characters of `a-z`, `0-9`, `-` and `_`, not beginning with `langfuse`; any other name is refused at startup. |
 
 These five are the only `LANGFUSE_*` names the backend reads, and `LANGFUSE_` is an
 [owned settings prefix](/concepts/config-and-secrets#owned-settings-prefixes)
@@ -43,14 +43,14 @@ is tuned through the `OTEL_*` environment below and the collector.
 
 ### The writer: the standard OpenTelemetry environment
 
-| Variable | Required | Effect |
-| --- | --- | --- |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (or `OTEL_EXPORTER_OTLP_ENDPOINT`) | yes | The collector's OTLP/HTTP endpoint, e.g. `http://otel-collector:4318/v1/traces`. |
-| `OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED` | yes, `true` | Turns on the span processor's own counter, through which records dropped by a full export queue are counted. |
-| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | no | The resource every record carries. |
-| `OTEL_BSP_MAX_QUEUE_SIZE` / `OTEL_BSP_SCHEDULE_DELAY` / `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | no | Export queue and batching (SDK defaults 2048 / 5000 ms / 512). Each must be above 0, and the queue not below the batch: a queue below 512 needs a smaller batch set beside it. A value that breaks this is refused at startup. |
-| `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`, `…_COMPRESSION`, `…_HEADERS` | no | The exporter's request options. |
-| `OTEL_METRIC_EXPORT_INTERVAL` | no | How often the queue-drop count is collected (default 60000 ms); every flush collects it too. |
+| Variable                                                                                 | Required    | Effect                                                                                                                                                                                                                         |
+| ---------------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (or `OTEL_EXPORTER_OTLP_ENDPOINT`)                  | yes         | The collector's OTLP/HTTP endpoint, e.g. `http://otel-collector:4318/v1/traces`.                                                                                                                                               |
+| `OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED`                                               | yes, `true` | Turns on the span processor's own counter, through which records dropped by a full export queue are counted.                                                                                                                   |
+| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`                                          | no          | The resource every record carries.                                                                                                                                                                                             |
+| `OTEL_BSP_MAX_QUEUE_SIZE` / `OTEL_BSP_SCHEDULE_DELAY` / `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | no          | Export queue and batching (SDK defaults 2048 / 5000 ms / 512). Each must be above 0, and the queue not below the batch: a queue below 512 needs a smaller batch set beside it. A value that breaks this is refused at startup. |
+| `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`, `…_COMPRESSION`, `…_HEADERS`                        | no          | The exporter's request options.                                                                                                                                                                                                |
+| `OTEL_METRIC_EXPORT_INTERVAL`                                                            | no          | How often the queue-drop count is collected (default 60000 ms); every flush collects it too.                                                                                                                                   |
 
 `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` and `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`
 have no effect: the writer never truncates a recorded value.
@@ -70,11 +70,11 @@ outputs use the OpenTelemetry names Langfuse reads natively. Its sending queue l
 on a volume and retries until delivered.
 
 <Warning>
-Selecting `monitoring_module` without the three required `LANGFUSE_*` keys, without
-an OTLP endpoint, or without `OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED=true` raises
-at startup, naming what is missing — a monitoring backend that silently drops traces
-is worse than a server that will not boot. To run without monitoring, omit
-`monitoring_module` entirely; the runtime falls back to a built-in no-op.
+  Selecting `monitoring_module` without the three required `LANGFUSE_*` keys, without an OTLP
+  endpoint, or without `OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED=true` raises at startup, naming
+  what is missing — a monitoring backend that silently drops traces is worse than a server that will
+  not boot. To run without monitoring, omit `monitoring_module` entirely; the runtime falls back to
+  a built-in no-op.
 </Warning>
 
 ## Share one project between deployments
@@ -101,12 +101,11 @@ door where no channel exists, the bare `client_address`. Treat these as personal
 data.
 
 <Warning>
-That identity lands in **your** Langfuse project, so it is yours to govern. Set a
-deliberate retention policy — Langfuse keeps traces until you delete them; the
-platform sets none on your behalf. Honour erasure by deleting a subject's traces
-keyed on their `user_id` (the `person_id`, or the raw address for an unlinked
-subject); person-id-first keeps a linked subject's cross-channel history under
-one deletable key.
+  That identity lands in **your** Langfuse project, so it is yours to govern. Set a deliberate
+  retention policy — Langfuse keeps traces until you delete them; the platform sets none on your
+  behalf. Honour erasure by deleting a subject's traces keyed on their `user_id` (the `person_id`,
+  or the raw address for an unlinked subject); person-id-first keeps a linked subject's
+  cross-channel history under one deletable key.
 </Warning>
 
 ## What the reader serves

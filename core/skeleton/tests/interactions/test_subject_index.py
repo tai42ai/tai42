@@ -483,7 +483,7 @@ async def test_pending_and_list_pending_hide_caller_asks(fake_redis):
     )
     pending_ids = [q.request.interaction_id for q in (await store.pending(fake_redis))[0]]
     assert pending_ids == ["u1"]
-    listed, _ = await store.list_pending(fake_redis, now=datetime.now(UTC), readable=_every_park)
+    listed, _ = await store.list_pending(fake_redis, readable=_every_park)
     assert [item["interaction_id"] for item in listed] == ["u1"]
 
 

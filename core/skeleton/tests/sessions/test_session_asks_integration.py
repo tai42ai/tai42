@@ -13,6 +13,7 @@ from tai42_contract.agent_kinds import (
     Acknowledged,
     AskAnswered,
     AskExpired,
+    AskOutcome,
     AskWithdrawn,
     BackgroundFinishedEvent,
     BridgeCallResult,
@@ -346,7 +347,7 @@ async def test_a_take_over_acknowledges_a_works_event_written_beside_an_earlier_
         attached.set_result(acknowledged)
         return "idle"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     await taken_by_the_next_holder(session_id)
 
     acknowledged = await asyncio.wait_for(attached, WAIT_TIMEOUT_S)
@@ -367,11 +368,11 @@ async def test_an_answer_taken_by_a_lost_holder_is_handed_again_and_acknowledged
     ask_id = asked.data["ask_id"]
     handed = asyncio.Event()
 
-    async def lost_before_the_hand_off(rt: Any, handed_id: str, outcome: Any) -> None:
+    async def lost_before_the_hand_off(rt: SessionRuntime, ask_id: str, outcome: AskOutcome) -> None:
         handed.set()
         await asyncio.Event().wait()
 
-    world.kind.answer = lost_before_the_hand_off  # type: ignore[method-assign]
+    world.kind.answer = lost_before_the_hand_off
     await _end_fired(session_id, ask_id, "alice", True)
     await asyncio.wait_for(handed.wait(), WAIT_TIMEOUT_S)
     await world.until_event(session_id, "ask.answered")

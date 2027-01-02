@@ -106,7 +106,7 @@ export async function* readSseFrames(
         return;
       }
       const silentSeconds = (LOST_AFTER_SILENT_INTERVALS * keepaliveMs) / 1000;
-      lost = new Error(`the chat stream carried nothing for ${silentSeconds} s`);
+      lost = new Error(`the chat stream carried nothing for ${String(silentSeconds)} s`);
       // The cancel resolves the pending read as done.
       void reader.cancel();
     }, keepaliveMs);

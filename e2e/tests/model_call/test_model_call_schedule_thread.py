@@ -19,7 +19,7 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.seeding import ROOT_KEY_ID
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._model_call_pause_support import ASK, asking
 from ._model_call_support import MODEL_CALL_TOOL, holds, sent_messages, slug, text_input, tool_messages

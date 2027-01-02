@@ -27,6 +27,7 @@ from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.policy_version_scope import close_policy_version_scope, policy_version_scope
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 
+from ..app._asgi_ends import unread, unsent
 from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, install_access_control_redis
 
 _KEY = "things-key"
@@ -248,13 +249,7 @@ async def test_the_scope_middleware_binds_a_memo_for_http_and_websocket_only(fak
 
     middleware = PolicyVersionScopeMiddleware(app)
 
-    async def receive():  # pragma: no cover - never called by the inner app
-        raise AssertionError("receive")
-
-    async def send(message) -> None:  # pragma: no cover - never called by the inner app
-        raise AssertionError("send")
-
     for scope_type in ("http", "websocket", "lifespan"):
-        await middleware({"type": scope_type}, receive, send)
+        await middleware({"type": scope_type}, unread, unsent)
 
     assert reads == {"http": 1, "websocket": 1, "lifespan": 2}

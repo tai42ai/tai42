@@ -13,7 +13,7 @@ import time
 from collections.abc import AsyncIterator, Iterator, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, override
 
 import httpcore
 import pytest
@@ -26,7 +26,8 @@ from tai42_contract.sandbox import (
     SessionSandbox,
 )
 
-from tai42_kit.process_testing import kill_process, process_exists, process_is_gone
+from tai42_kit.process_existence import process_exists
+from tai42_kit.process_testing import kill_process, process_is_gone
 from tai42_kit.sandbox import HostExecHandle, HostProcess
 from tai42_kit.sandbox.port_stream import PortBackend, PortClosedError
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, poll_until_blocking
@@ -38,7 +39,11 @@ class _App(BaseHTTPRequestHandler):
     """An HTTP/1.1 server that keeps its connections."""
 
     protocol_version = "HTTP/1.1"
-    server: _AppServer
+
+    @property
+    def _app_server(self) -> _AppServer:
+        assert isinstance(self.server, _AppServer)
+        return self.server
 
     def do_GET(self) -> None:
         if self.path == "/stream":
@@ -49,7 +54,7 @@ class _App(BaseHTTPRequestHandler):
             self._answer(b"bye")
             self.close_connection = True
         elif self.path == "/together":
-            self.server.together.wait(WAIT_TIMEOUT_S)
+            self._app_server.together.wait(WAIT_TIMEOUT_S)
             self._answer(b"together")
         else:
             self._answer(f"{self.path} {self.headers['Host']}".encode())
@@ -72,19 +77,20 @@ class _App(BaseHTTPRequestHandler):
         self.end_headers()
         for part in (b"first", b"second", b"third"):
             self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
-            self.server.next_part.acquire()
+            self._app_server.next_part.acquire()
         self.wfile.write(b"0\r\n\r\n")
 
     def _reset(self) -> None:
         self.wfile.write(b"HTTP/1.1 200 Answered\r\n\r\npart")
-        self.server.next_part.acquire()
+        self._app_server.next_part.acquire()
         # A close with no linger resets the connection.
         self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\1\0\0\0\0\0\0\0")
         self.rfile.close()
         self.connection.close()
         self.close_connection = True
 
-    def log_message(self, *args: Any) -> None:
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
         """Keep the per-request log off the test output."""
 
 

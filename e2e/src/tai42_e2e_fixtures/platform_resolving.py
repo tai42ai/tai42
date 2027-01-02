@@ -55,7 +55,8 @@ def _process_answers() -> dict[str, str]:
     """The map the process's lookups answer from, installed over the process's lookups once."""
     answers: dict[str, str] = {}
     for loop_class, lookup in _lookups(answers):
-        setattr(loop_class, "getaddrinfo", lookup)  # noqa: B010
+        # Never stopped: the process keeps it.
+        mock.patch.object(loop_class, "getaddrinfo", lookup).start()
     return answers
 
 

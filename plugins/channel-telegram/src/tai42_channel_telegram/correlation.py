@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import json
 from contextlib import AbstractAsyncContextManager
-from typing import cast
 
 from pydantic import BaseModel, ConfigDict
 from redis.exceptions import RedisError
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_kit.clients.impl.redis import KitAsyncRedis, RedisClient
+from tai42_kit.clients.redis_text import redis_key_text
 from tai42_kit.conversations.inbound_claim import (
     DeliveryClaim,
     claim_inbound_delivery,
@@ -88,8 +88,7 @@ async def get_options(anchor: str) -> list[StoredOption] | None:
     The read leaves the record, so a redelivered tap still resolves the same option.
     """
     async with redis_ctx() as r:
-        # decode_responses=True on this connection, so a hit is always ``str``.
-        raw = cast("str | None", await r.get(f"{_OPTIONS_PREFIX}{anchor}"))
+        raw = await redis_key_text(r, f"{_OPTIONS_PREFIX}{anchor}")
     if raw is None:
         return None
     return [StoredOption.model_validate(item) for item in json.loads(raw)]
@@ -111,7 +110,7 @@ async def release_ask(interaction_id: str) -> None:
     ask_key = f"{_ASK_PREFIX}{interaction_id}"
     try:
         async with redis_ctx() as r:
-            anchor = cast("str | None", await r.get(ask_key))
+            anchor = await redis_key_text(r, ask_key)
             if anchor is None:
                 return
             await telegram_correlation_store.release_for(anchor, interaction_id)

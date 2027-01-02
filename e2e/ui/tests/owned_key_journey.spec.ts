@@ -21,6 +21,8 @@
  */
 import { expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
+import { usesFetchStreams } from './engine-tags';
 import {
   apiHeaders,
   armInboxResynced,
@@ -33,7 +35,6 @@ import {
   submitToolRun,
   uniq,
 } from './helpers';
-import { usesFetchStreams } from './engine-tags';
 
 const declared = needs(
   'kind:identity',
@@ -99,11 +100,15 @@ test.describe('', { tag: declared }, () => {
       await expect(shellNav.getByRole('link', { name: 'Interactions', exact: true })).toBeVisible();
       await expect(shellNav.getByRole('link', { name: 'System', exact: true })).toHaveCount(0);
       // The tools page lists the projected tools (the tool-run door is reachable).
-      await expect(shellPage.getByRole('link', { name: 'Open tool e2e_echo', exact: true })).toBeVisible();
+      await expect(
+        shellPage.getByRole('link', { name: 'Open tool e2e_echo', exact: true }),
+      ).toBeVisible();
       // Deep-linking an uncovered admin route seals the page with the neutral panel
       // (the RouteCapabilityBoundary), never a wall of reads the server would 403.
       await shellPage.goto('/system');
-      await expect(shellPage.getByText("This area isn't available for your session.")).toBeVisible();
+      await expect(
+        shellPage.getByText("This area isn't available for your session."),
+      ).toBeVisible();
       await shellContext.close();
 
       // -- The claim login leg (in-memory session; remember=false) ----------------------

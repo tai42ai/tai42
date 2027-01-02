@@ -25,7 +25,7 @@ from tai42_e2e.engine_code import (
 )
 from tai42_e2e.engine_code import transcript as engine_transcript
 from tai42_e2e.session_deadline import SESSION_DEADLINE
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 
 def engine_home_in(session_home: Path) -> Path:

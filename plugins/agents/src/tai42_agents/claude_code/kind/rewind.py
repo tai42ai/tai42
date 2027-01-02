@@ -71,7 +71,8 @@ async def _request(delivery: Delivery, frame: RewindFrame) -> RewindResultFrame:
         raise RewindRefusedError(
             f"the end of the rewind to turn {frame.turn} is not known: {ended}; {_MAY_HAVE_MOVED}"
         ) from ended
-    assert isinstance(reply, RewindResultFrame)  # noqa: S101 - the one reply to a rewind on a relay
+    if not isinstance(reply, RewindResultFrame):
+        raise TypeError(f"a rewind was answered by {type(reply).__name__}")
     return reply
 
 

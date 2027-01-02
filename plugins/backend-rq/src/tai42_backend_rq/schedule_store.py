@@ -17,7 +17,7 @@ import math
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, cast, override
 
 from rq.exceptions import NoSuchJobError
 from rq.job import validate_job_id
@@ -27,6 +27,7 @@ from tai42_contract.backend import (
     OwnedSchedule,
     ScheduleRecord,
     ScheduleRowError,
+    ScheduleStore,
     StoredSchedule,
 )
 from tai42_kit.backend import (
@@ -115,7 +116,7 @@ def _fetch(scheduler: Any, r: Any, name: str) -> Any | None:
         return None
 
 
-class RqScheduleStore:
+class RqScheduleStore(ScheduleStore):
     """The rq-scheduler store of RQ's schedules."""
 
     def check_name(self, name: str) -> None:
@@ -214,6 +215,7 @@ class RqScheduleStore:
 
             return await asyncio.to_thread(_delete)
 
+    @override
     async def set_paused(self, name: str, paused: bool) -> bool:
         """Never called: the store holds no paused schedule (:attr:`holds_paused`), so it raises."""
         raise UnsupportedBackendTool(RqBackend.label, "a paused schedule")
@@ -262,9 +264,9 @@ class RqScheduleStore:
     async def set_fire_outcome(
         self, name: str, outcome: ScheduleRowError | None, *, read: ScheduleRowError | None
     ) -> bool:
-        """Write ``outcome`` to the job hash's ``fire_error`` unless an error was written there since ``read``.
+        """Decide and write the job hash's ``fire_error`` in one transaction that watches the hash.
 
-        The field is read once the transaction watches the hash, so one written after that decides it again.
+        The field is read once the hash is watched, so an error written after that decides it again.
         """
         key = rq_settings().rq_job_key(name)
 
@@ -305,7 +307,8 @@ class RqScheduleStore:
         alone moves the job's next execution in place (for a crontab, only that one run).
         """
         if cadence is None:
-            assert next_run_at_ts is not None  # noqa: S101 the contract gives at least one change
+            if next_run_at_ts is None:
+                raise ValueError(f"the change of schedule {name!r} gives neither a cadence nor a next run")
             next_run = {name: math.floor(next_run_at_ts)}
             return await self._edited(name, lambda pipe, _job: pipe.zadd(rq_settings().rq_scheduler_zset, next_run))
         first_run_at = None if next_run_at_ts is None else datetime.fromtimestamp(next_run_at_ts, tz=UTC)

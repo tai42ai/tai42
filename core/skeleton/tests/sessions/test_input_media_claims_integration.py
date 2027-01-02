@@ -36,6 +36,7 @@ from tai42_skeleton.states.context import state_context
 
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.template_holders import fresh_referees
+from ._media_claims import claims_of
 from .conftest import SESSIONS_DOOR, SessionWorld, conversations_on_the_real_redis, until_commands_done
 
 pytestmark = pytest.mark.integration
@@ -108,7 +109,7 @@ async def test_an_input_naming_an_expired_upload_is_refused_and_its_other_upload
     with pytest.raises(BadRequestError, match=rf"^media {b} is unknown, expired or not yours$"):
         await _sent(session_id, a, b)
     assert await _owner(media_store, a) == (True, None, None)
-    assert (await media_store.get(a)).claims == ()  # type: ignore[union-attr]
+    assert await claims_of(media_store, a) == ()
 
     answer = await _sent(session_id, a)
     assert await _owner(media_store, a) == (False, "input", answer["input_id"])
@@ -222,7 +223,7 @@ async def test_a_retry_naming_the_upload_a_lost_write_still_claims_is_written_an
 
     assert asked[0] == (lost_input, False)
     assert await _owner(media_store, media_id) == (False, "input", retry["input_id"])
-    assert (await media_store.get(media_id)).claims == ()  # type: ignore[union-attr]
+    assert await claims_of(media_store, media_id) == ()
     assert await media_store.score(media_id) is None
 
 

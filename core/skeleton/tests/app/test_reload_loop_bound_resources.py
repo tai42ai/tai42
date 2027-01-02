@@ -30,7 +30,8 @@ from .._fakes.bus import FakeBus
 from .._writer_exit_edge import admit_change
 from ..config.fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
 from ..connectors.credential_path import bind_as_serving, job_loop, owner_loop
-from .lifecycle._doubles import _EnvConfig, _Mixin
+from ._config_managers import EnvConfig
+from .lifecycle._doubles import _Mixin
 
 # The door's edge settles the writer's exit its change owes; the apply here is driven below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
@@ -109,7 +110,7 @@ async def test_a_reload_a_job_drives_after_its_loop_cached_a_saver_builds_on_the
     monkeypatch.setattr(epoch_build, "build_and_swap_epoch", _build)
     mixin = _Mixin()
     mixin._bus = cast("Any", FakeBus(origin="serve-1"))
-    mixin._config_manager = _EnvConfig()  # pyright: ignore[reportAttributeAccessIssue]
+    mixin._config_manager = EnvConfig({"A": "1"})
     monkeypatch.setattr(instance, "_app", mixin)
 
     async def _job() -> dict[str, Any]:

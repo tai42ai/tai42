@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, override
 
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body
@@ -51,7 +51,7 @@ class DoorCall(Protocol):
         ...
 
 
-class InProcessCall:
+class InProcessCall(DoorCall):
     """The in-process call of ``name``: the resolved tool's body, whose run's value is its answer as it is."""
 
     def __init__(self, name: str, fastmcp: FastMCP) -> None:
@@ -59,20 +59,24 @@ class InProcessCall:
         self._name = name
         self._fastmcp = fastmcp
 
+    @override
     async def target(self, resolved: Tool | None) -> Tool:
         """``resolved``; a name that resolves to no tool raises :class:`UnknownToolError`."""
         if resolved is None:
             raise UnknownToolError(self._name)
         return resolved
 
+    @override
     async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
         """Run ``tool``'s in-process body once."""
         return await in_process_body(self._name, tool, self._fastmcp)(arguments)
 
+    @override
     async def answer(self, tool: Tool, returned: Any) -> Any:
         """``returned`` reduced, then staged."""
         return await in_process_answer(self._name, tool, returned)
 
+    @override
     async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
         """Record the run."""
         scope.observe(returned, value)

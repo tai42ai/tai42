@@ -96,14 +96,12 @@ class _RegistrationMixin(_BranchBindingMixin):
     ) -> Any:
         _refuse_unread_options(kwargs)
         func_to_register = None
-        decorator_args = args
 
         # A prebuilt FastMCP ``Tool`` object (e.g. a preset's baked transform) is
         # registered DIRECTLY, preserving its typed schema — it is not callable, so
         # detect it explicitly alongside the callable/decorator forms.
         if args and (callable(args[0]) or isinstance(args[0], Tool)):
             func_to_register = args[0]
-            decorator_args = args[1:]
 
         def decorator(func):
             if not self._manifest:
@@ -113,7 +111,7 @@ class _RegistrationMixin(_BranchBindingMixin):
             module = "" if isinstance(func, Tool) else func.__module__
             if not (force or self._manifest.should_include_tool(name, module)):
                 return func
-            bound = self.bind_tool_func(*decorator_args, tool_refs=tool_refs, **kwargs)(func)
+            bound = self.bind_tool_func(tool_refs=tool_refs, **kwargs)(func)
             self._register_declarations(
                 name,
                 tool_refs=tool_refs,
@@ -174,11 +172,9 @@ class _RegistrationMixin(_BranchBindingMixin):
     def toolkit(self, *args, **kwargs):
         _refuse_unread_options(kwargs)
         func_to_register = None
-        decorator_args = args
 
         if args and callable(args[0]):
             func_to_register = args[0]
-            decorator_args = args[1:]
 
         def decorator(func):
             if not self._manifest:
@@ -195,7 +191,7 @@ class _RegistrationMixin(_BranchBindingMixin):
 
                 tool_kwargs = kwargs.copy()
                 tool_kwargs["name"] = name
-                self.bind_tool_func(*decorator_args, **tool_kwargs)(adapted_tool)
+                self.bind_tool_func(**tool_kwargs)(adapted_tool)
 
             return func
 

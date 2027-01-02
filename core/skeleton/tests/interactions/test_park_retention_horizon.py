@@ -10,6 +10,7 @@ written keeps the flat ``idle_ttl``.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
@@ -23,7 +24,7 @@ from .._deployment_settings import set_public_base_url
 _IDLE = 100
 
 
-def _request(*, mode: str, expiry_in: float, iid: str = "h1") -> InteractionRequest:
+def _request(*, mode: Literal["sync", "async"], expiry_in: float, iid: str = "h1") -> InteractionRequest:
     now = datetime.now(UTC)
     deadline = now + timedelta(seconds=expiry_in)
     return InteractionRequest(
@@ -34,7 +35,7 @@ def _request(*, mode: str, expiry_in: float, iid: str = "h1") -> InteractionRequ
         reply_to=f"reply:{iid}",
         created_at=now,
         timeout_at=deadline,
-        mode=mode,  # type: ignore[arg-type]
+        mode=mode,
         continuation_tool="resume_tool" if mode == "async" else None,
         continuation_identity="svc-key" if mode == "async" else None,
         expiry_at=deadline if mode == "async" else None,

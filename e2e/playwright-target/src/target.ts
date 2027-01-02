@@ -47,8 +47,9 @@ function parseOrigin(value: string, source: string): string {
 }
 
 function target(url: string, keyEnv: string, provides: readonly string[]): Target {
+  const key = process.env[keyEnv];
   // An empty variable holds no key: the stack is reached without one.
-  return { url, key: process.env[keyEnv] || undefined, keyEnv, provides };
+  return { url, key: key === '' ? undefined : key, keyEnv, provides };
 }
 
 function readKeyEnv(value: unknown, path: string): string {

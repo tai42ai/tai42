@@ -15,11 +15,11 @@ import asyncio
 import base64
 import zlib
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, cast, override
 
 from tai42_contract.byte_text import byte_count_text
 
-from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, CheckpointValueRef, ValueChunker
+from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, CheckpointValueRef, ValueChunker, ValueEncoding
 from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer, _walk
 from tai42_kit.llm.checkpoint.envelope import (
     ZLIB_LEVEL,
@@ -36,6 +36,8 @@ from tai42_kit.utils.data.json_schema_util import MSGPACK_INT_MAX, MSGPACK_INT_M
 from tai42_kit.utils.json_bytes import json_bytes, nested_past
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable
+
     from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.base import ChannelVersions, Checkpoint
 
@@ -51,7 +53,7 @@ COMPRESSED_JSON_BLOB_TYPE: Final = "json+zlib"
 _DEEPEST_STORED: Final = 254
 
 
-class RedisJsonValueEncoding:
+class RedisJsonValueEncoding(ValueEncoding):
     """The Redis checkpoint store's JSON encoding of a faithfully rewritten value, for the chunker and resolver.
 
     A value is encoded once by ``json_bytes`` with the serializer's default handler, which writes the library's
@@ -65,6 +67,7 @@ class RedisJsonValueEncoding:
         self._default = serializer._default_handler
         self.compress_threshold = compress_threshold
 
+    @override
     def with_serializer(self, serde: Any) -> RedisJsonValueEncoding:
         """This encoding itself: it encodes with its own serializer, never the saver's."""
         return self
@@ -218,8 +221,9 @@ async def _parent_channels(
     if not parent_id or parent_id == checkpoint["id"] or not candidates:
         return {}
     key = saver.checkpoint_key(configurable["thread_id"], configurable.get("checkpoint_ns", ""), parent_id)
-    stored = await saver._redis.json().get(  # pyright: ignore[reportGeneralTypeIssues]
-        key, "$.checkpoint.channel_values", "$.checkpoint.channel_versions"
+    stored = await cast(
+        "Awaitable[dict[str, list[Any]] | None]",
+        saver._redis.json().get(key, "$.checkpoint.channel_values", "$.checkpoint.channel_versions"),
     )
     if not stored:
         return {}

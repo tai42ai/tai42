@@ -16,6 +16,7 @@ import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, acting_identity
 from tai42_contract.conversations import ChannelConversationRoute, ConversationRoute
 from tai42_contract.template import TemplatedText
+from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import poll_until
 
@@ -314,7 +315,7 @@ async def test_descoping_the_key_denies_the_next_turn(ac, store, monkeypatch):
         version_key = access_control_settings().policy_version_key
         store_module_redis = policy_module.client_ctx
         # Every version read goes through the policy enforcer's redis; bump the version counter.
-        async with store_module_redis(None) as r:  # type: ignore[misc]
+        async with store_module_redis(RedisClient) as r:
             await r.set(version_key, "2")
 
         answer_status2, _answer2, error2 = await _run_turn_answer(store)

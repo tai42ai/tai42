@@ -40,7 +40,7 @@ def test_encode_rejects_empty_origin():
 
 def test_decode_rejects_non_string():
     with pytest.raises(StateInvalidError):
-        state.decode(None)  # type: ignore[arg-type]
+        state.decode(None)  # pyright: ignore[reportArgumentType] - the absent state is what the decode refuses
 
 
 def test_decode_rejects_empty():

@@ -32,7 +32,7 @@ import zipfile
 import zlib
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import yaml
 from tai42_contract.plugins import PluginSpec
@@ -74,12 +74,15 @@ class _StrictSpecLoader(yaml.SafeLoader):
     Both are refused with a clear message instead of being honored.
     """
 
+    @override
     def fetch_anchor(self) -> None:
         raise _SpecRejection("YAML anchors/aliases are not permitted in tai-plugin.yml")
 
+    @override
     def fetch_alias(self) -> None:
         raise _SpecRejection("YAML anchors/aliases are not permitted in tai-plugin.yml")
 
+    @override
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
         mapping = super().construct_mapping(node, deep=deep)
         # ``super`` collapses repeated keys last-wins; a shorter result than the
@@ -100,7 +103,7 @@ def load_strict_yaml(text: str) -> Any:
     raises ``RecursionError``.
     """
     try:
-        return yaml.load(text, Loader=_StrictSpecLoader)  # noqa: S506 loader subclasses yaml.SafeLoader; no arbitrary object construction
+        return yaml.load(text, Loader=_StrictSpecLoader)  # noqa: S506 - the loader is a yaml.SafeLoader, which builds no arbitrary object
     except (ValueError, LookupError, ArithmeticError, AttributeError) as exc:
         # What PyYAML's constructors and escape reader let through from the conversions they call.
         raise yaml.YAMLError(f"a value cannot be read: {exc}") from exc

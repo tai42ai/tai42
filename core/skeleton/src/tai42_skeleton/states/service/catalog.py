@@ -243,11 +243,6 @@ class CatalogSnapshot:
         with self._lock:
             self._templates.pop(name, None)
 
-    def entry_counts(self) -> tuple[int, int]:
-        """``(state entries, template entries)`` currently held."""
-        with self._lock:
-            return len(self._states), len(self._templates)
-
 
 def served_row(entry: StateEntry) -> dict[str, Any]:
     """A deep copy of the entry's declaration row, so a caller's mutation never reaches the snapshot."""

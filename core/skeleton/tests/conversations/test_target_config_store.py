@@ -16,13 +16,16 @@ from .fake_config_redis import FakeConfigRedis
 
 
 @pytest.fixture
-def store(monkeypatch) -> ConversationTargetConfigStore:
+def fake() -> FakeConfigRedis:
+    """The redis the store under test reads and writes."""
+    return FakeConfigRedis()
+
+
+@pytest.fixture
+def store(monkeypatch, fake: FakeConfigRedis) -> ConversationTargetConfigStore:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
-    fake = FakeConfigRedis()
     monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(fake))
-    built = ConversationTargetConfigStore(ConversationsSettings())
-    built.fake = fake  # type: ignore[attr-defined]
-    return built
+    return ConversationTargetConfigStore(ConversationsSettings())
 
 
 async def test_upsert_creates_then_replaces(store):
@@ -52,23 +55,23 @@ async def test_list_returns_every_config_keyed_by_pair(store):
     assert unreadable == 0
 
 
-async def test_delete_removes_row_and_index_member(store):
+async def test_delete_removes_row_and_index_member(store, fake):
     await store.upsert(TargetConversationConfig(target_kind="agent", target_name="assistant"))
     assert await store.delete("agent", "assistant") is True
     assert await store.get("agent", "assistant") is None
     assert await store.list() == ({}, 0)
     # ``list() == ({}, 0)`` alone passes even on a leaked index member (it orphan-skips an
     # indexed-but-rowless member), so assert the names set itself no longer carries the member.
-    assert await store.fake.smembers(store.settings.keyspace.target_config_names_key) == set()
+    assert await fake.smembers(store.settings.keyspace.target_config_names_key) == set()
     # A second delete of the now-absent key removes nothing.
     assert await store.delete("agent", "assistant") is False
 
 
-async def test_list_skips_an_indexed_member_with_no_row(store):
+async def test_list_skips_an_indexed_member_with_no_row(store, fake):
     await store.upsert(TargetConversationConfig(target_kind="agent", target_name="assistant"))
     # An index member whose row never landed (or was dropped from under it) is logged and
     # skipped, never surfaced as a half-row.
-    store.fake.seed_member(
+    fake.seed_member(
         store.settings.keyspace.target_config_names_key, "tool:ghost", store.settings.keyspace.target_config_version_key
     )
     listed, unreadable = await store.list()
@@ -76,15 +79,15 @@ async def test_list_skips_an_indexed_member_with_no_row(store):
     assert unreadable == 1
 
 
-async def test_list_skips_an_unparseable_row(store):
+async def test_list_skips_an_unparseable_row(store, fake):
     await store.upsert(TargetConversationConfig(target_kind="agent", target_name="assistant"))
     # A row whose bytes are not a valid config payload is logged and skipped, never aborting
     # the whole listing.
     member = "tool:corrupt"
-    store.fake.seed_member(
+    fake.seed_member(
         store.settings.keyspace.target_config_names_key, member, store.settings.keyspace.target_config_version_key
     )
-    store.fake._strings[f"{store.settings.keyspace.target_config_key_prefix}{member}"] = "{not json"
+    fake._strings[f"{store.settings.keyspace.target_config_key_prefix}{member}"] = "{not json"
     listed, unreadable = await store.list()
     assert set(listed) == {("agent", "assistant")}
     assert unreadable == 1

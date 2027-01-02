@@ -7,7 +7,7 @@ import os
 import pytest
 from redbeat.schedulers import RedBeatConfig
 from tai42_kit.backend import BackendDispatchSettings
-from tai42_kit.settings import registered_settings
+from tai42_kit.settings import registered_settings, reset_all_settings
 
 from tai42_backend_celery.core.app import create_celery_app
 from tai42_backend_celery.core.settings import (
@@ -83,7 +83,7 @@ def test_the_names_a_running_process_keeps_are_recycle_class(field: str) -> None
 def test_two_schedule_prefixes_share_no_schedule_and_no_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     def keys(prefix: str) -> set[str]:
         monkeypatch.setenv("CELERY_REDBEAT_KEY_PREFIX", prefix)
-        celery_settings.cache_clear()
+        reset_all_settings()
         settings = CelerySettings()
         conf = RedBeatConfig(create_celery_app())
         assert conf.schedule_key == settings.redbeat_schedule_key
@@ -94,7 +94,7 @@ def test_two_schedule_prefixes_share_no_schedule_and_no_lock(monkeypatch: pytest
     try:
         first, second = keys("stack-1:redbeat:"), keys("stack-2:redbeat:")
     finally:
-        celery_settings.cache_clear()
+        reset_all_settings()
 
     assert len(first) == len(second) == 4
     assert first.isdisjoint(second)
@@ -118,9 +118,9 @@ def test_env_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_accessor_is_cached() -> None:
-    celery_settings.cache_clear()
+    reset_all_settings()
     assert celery_settings() is celery_settings()
-    celery_settings.cache_clear()
+    reset_all_settings()
 
 
 # -- TAI_DEFAULT_* fallback -------------------------------------------------------

@@ -293,9 +293,6 @@ class SpanWindowItem(BaseModel):
     record's producer metadata, the same value ``MonitoringObservation.metadata``
     holds for it (the decoded producer object plus the promoted keys); ``None``
     when it carries none.
-    ``tags_available`` is ``False`` when the parent trace's tags could not be
-    fetched — distinct from an empty ``tags`` meaning the span is genuinely
-    untagged; a reader shows 'unavailable', never 'untagged'.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -304,7 +301,6 @@ class SpanWindowItem(BaseModel):
     parent_id: str | None = None
     name: str | None = None
     tags: list[str] = Field(default_factory=list)
-    tags_available: bool = True
     input: Any = None
     output: Any = None
     metadata: dict[str, Any] | None = None

@@ -612,9 +612,9 @@ async def test_an_event_turn_on_a_cancel_route_arms_no_watcher_and_survives_a_ne
     real_cancel_watch = overlap_module.cancel_watch
 
     @asynccontextmanager
-    async def _recording_cancel_watch(route, batch):
+    async def _recording_cancel_watch(batch):
         watched_leads.append(batch.lead.message_id)
-        async with real_cancel_watch(route, batch):
+        async with real_cancel_watch(batch):
             yield
 
     monkeypatch.setattr(overlap_module, "cancel_watch", _recording_cancel_watch)
@@ -887,7 +887,7 @@ def _overtaken(message_id: str, at: float, outcome: DeliveryStatus, successor_id
     return _waiting(message_id, at).model_copy(update={"delivery_status": outcome, "successor_id": successor_id})
 
 
-def _waiting(message_id: str, at: float, text: str | None = None, **over: object) -> ConversationRecord:
+def _waiting(message_id: str, at: float, text: str | None = None, **over: Any) -> ConversationRecord:
     record = record_module._new_record(
         route=_echo_route(OverlapPolicy(deliver="all")),
         message_id=message_id,
@@ -897,7 +897,7 @@ def _waiting(message_id: str, at: float, text: str | None = None, **over: object
         provider_message_id=f"P-{message_id}",
         inbound_text=text or f"text {message_id}",
         delivery_status=DeliveryStatus.ACCEPTED,
-        **over,  # type: ignore[arg-type]
+        **over,
     )
     created_at = _CARRY_BASE + at
     return record.model_copy(update={"created_at": created_at, "updated_at": created_at})
@@ -1024,9 +1024,9 @@ async def test_a_pairing_message_overtakes_no_turn_and_none_overtakes_it(convers
     real_watch = overlap_module.cancel_watch
 
     @asynccontextmanager
-    async def _recording_watch(route, batch):
+    async def _recording_watch(batch):
         watched.append(batch.lead.message_id)
-        async with real_watch(route, batch):
+        async with real_watch(batch):
             yield
 
     monkeypatch.setattr(overlap_module, "cancel_watch", _recording_watch)
@@ -1168,8 +1168,8 @@ async def test_a_cancel_route_persists_the_outcome_outside_the_cancel_watch(conv
     real_persist = target_module._persist_completed
 
     @asynccontextmanager
-    async def _recording_watch(route, batch):
-        async with real_watch(route, batch):
+    async def _recording_watch(batch):
+        async with real_watch(batch):
             yield
         order.append("watch-exit")
 

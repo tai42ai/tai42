@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from inspect import isawaitable
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -44,6 +45,7 @@ from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import ask, giveup_delivery, run_completion
@@ -68,7 +70,7 @@ _IN_FORCE = DeferredBinding(attaches=settled(BINDING), run_input={"x": 1}, door_
 OF_THE_QUESTION = PresetParkStages(terminal=[_mapping("{question: .}", "asked")])
 OF_THE_WAITER = PresetParkStages(terminal=[_mapping("{waiter: .}", "waiter")])
 
-facet = InteractionsFacet(SimpleNamespace())  # type: ignore[arg-type]
+facet = InteractionsFacet(Mock(spec=TaiMCP))
 
 
 @pytest.fixture
@@ -228,9 +230,9 @@ class _WrittenStates(FakeStates):
         self.record: dict[str, Any] = {}
         super().__init__(record=self.record)
 
-    async def apply(self, state, subject, ops, *, op_id, origin) -> ApplyResult:
+    async def apply(self, state, subject, ops, *, op_id, origin, conn=None) -> ApplyResult:
         self.record.update({op["path"][0]: op["value"] for op in ops})
-        return await super().apply(state, subject, ops, op_id=op_id, origin=origin)
+        return await super().apply(state, subject, ops, op_id=op_id, origin=origin, conn=conn)
 
 
 @_EVERY_DOOR

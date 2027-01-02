@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import NoReturn, cast
 
 import psycopg
 import pytest
@@ -909,10 +909,8 @@ def test_probe_plugins_fails_packaged_plugins_with_no_plugins_directory(monkeypa
 
 
 def test_probe_plugins_reports_an_unreachable_store_as_a_failing_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    @asynccontextmanager
-    async def _down():
+    def _down() -> NoReturn:
         raise psycopg.OperationalError("connection refused")
-        yield
 
     monkeypatch.setattr("tai42_skeleton.marketplace.locks.fleet_lock_shared", _down)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -33,7 +34,6 @@ from tai42_skeleton.publications.settings_store import PublicationSettingsRow
 from tai42_skeleton.publications.store import PublicationRecord
 from tai42_skeleton.publications.surface import PublishedSurface
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.channel_door import CHANNEL_NAME
 from tai42_channel_web.page import REFUSAL_CODE_META
 from tai42_channel_web.published_chat import PublishedChat
@@ -110,7 +110,7 @@ def platform(stub_app: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[ASGIApp
     stub_app.media = _HeldMedia()
     rows = [route for route in stub_app.http.routes if route.action is None]
     with registrations_fresh():
-        ChannelsFacet(SimpleNamespace()).declare_door(CHANNEL_NAME, "tai42_channel_web.routes")  # type: ignore[arg-type]
+        ChannelsFacet(Mock()).declare_door(CHANNEL_NAME, "tai42_channel_web.routes")
         bounds = RouteMatcherTable(body_limit._project_body_cap, _registry_of(rows))
         monkeypatch.setattr(body_limit, "_body_limit_route_matchers_obj", bounds)
         media = Route(f"{MEDIA_ROUTE_PREFIX}{{media_id}}", stub_app.media.serve)

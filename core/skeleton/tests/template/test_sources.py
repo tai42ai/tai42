@@ -47,7 +47,7 @@ def _manager(items: dict[str, bytes] | None = None) -> ResourceManager:
 
 def _manager_over(store: InMemoryBytesStorage) -> ResourceManager:
     registry = StorageRegistry()
-    registry.register_storage(lambda: store)  # type: ignore[arg-type]
+    registry._provider = store
     return ResourceManager(
         registry.provider,
         on_evicted=lambda _eviction: None,

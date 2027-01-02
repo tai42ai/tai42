@@ -8,13 +8,14 @@
   "scripts": {
     "e2e": "playwright test",
     "list": "playwright test --list",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
     "@playwright/test": "^1.64.1",
     "@tai42/e2e-playwright-target": "workspace:*",
     "@types/node": "^26.6.6",
-    "typescript": "^7.0.2"
+    "typescript": "catalog:"
   }
 }

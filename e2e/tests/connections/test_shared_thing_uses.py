@@ -32,8 +32,8 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import out_of_reach
 from tai42_e2e.topology import StackConfig
 from tai42_e2e.variants import Variants
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.names import FAKE_KIND
+from tai42_e2e_waiting import wait_for_async
 
 from ._connector_reach_support import (
     PONG,

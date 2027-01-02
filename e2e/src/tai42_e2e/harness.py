@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
+from typing import Any
 
 from tai42_e2e.pg import PostgresAdmin
 from tai42_e2e.redisx import RedisAdmin
@@ -88,7 +89,7 @@ def allocate_resources(
     bus_redis_port: int | None = None,
     pg_host: str | None = None,
     pg_port: int | None = None,
-    **extra: object,
+    **extra: Any,
 ) -> StackResources:
     """Reserve a Redis logical DB, a per-stack Postgres database clone, and (for
     a broker-bearing backend) a per-stack broker lease, then pack the coordinates
@@ -181,7 +182,7 @@ def allocate_resources(
             checkpoint_redis_idx=checkpoint_idx,
             checkpoint_redis_url=checkpoint_url,
             service_pg_db=service_dbname,
-            **extra,  # type: ignore[arg-type]
+            **extra,
         )
     except BaseException:
         if lease is not None:

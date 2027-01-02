@@ -41,7 +41,7 @@ from tai42_e2e.variants import Variants, resolve_variants
 from tai42_e2e.webchat import session_cookie_name
 from tai42_e2e_kinds.names import LINE_CHANNEL, LINE_CONNECTOR, LINE_USER_MODULE, TWO_WAY_CHANNEL_CONNECTOR
 
-from .. import conftest as profiles  # noqa: TID252 the profile fixtures under test
+from .. import conftest as profiles
 from ._resources_support import never_booted_resources, with_unserved_medium_stubs
 
 pytestmark = pytest.mark.needs("no-stack")

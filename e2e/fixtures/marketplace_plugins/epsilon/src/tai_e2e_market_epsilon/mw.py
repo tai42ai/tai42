@@ -5,7 +5,8 @@ the skeleton installer's manifest patch persists this module into
 ``middlewares_modules`` and a process restart wraps it into the served ASGI app
 (the middleware stack is applied when the app is built, so it activates on restart
 like the router). It stamps a distinctive header onto every HTTP response, giving a
-test an observable signal that the merged middleware is live."""
+test an observable signal that the merged middleware is live.
+"""
 
 from __future__ import annotations
 
@@ -22,13 +23,14 @@ Send = Callable[[Message], Awaitable[None]]
 
 @tai42_app.http.middleware
 class EpsilonHeaderMiddleware:
-    """Stamp ``x-e2e-epsilon: 1`` onto every HTTP response, passing everything else
-    through unchanged."""
+    """Stamp ``x-e2e-epsilon: 1`` onto every HTTP response, passing everything else through unchanged."""
 
     def __init__(self, app: Callable[[Scope, Receive, Send], Awaitable[None]]) -> None:
+        """Wrap ``app``."""
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Answer the connection with ``app``, each HTTP response stamped."""
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return

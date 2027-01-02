@@ -34,13 +34,11 @@ from tai42_contract.states.errors import StatesError
 from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.backup.report import section_report
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import Json, PostgresClient
-from tai42_kit.db import component_store_settings
+from tai42_kit.clients.impl.postgres import Json
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone_per_configuration
 from tai42_skeleton.tools.binding_save import is_binding_refusal
 from tai42_skeleton.versioning.restore_checks import (
@@ -68,12 +66,7 @@ async def export_versioned_documents() -> dict[str, Any]:
     Each keeps its ``id`` (the version-to-document link) and ``created_at`` is serialized. The
     ``body`` and ``ownership`` are carried as-is.
     """
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.transaction(),
-        conn.cursor() as cur,
-    ):
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         await cur.execute(
             "SELECT id, kind, name, active_version, is_active, created_at, ownership "
@@ -281,12 +274,7 @@ async def _import_rows(
     """
     restored = _Restored(report=_empty_report())
     report = restored.report
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.transaction(),
-        conn.cursor() as cur,
-    ):
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         standing = await _standing_documents(cur)
         written = [document for document in documents if not standing.keeps(document, mode)]
         report.details["skipped_existing"] = len(documents) - len(written)

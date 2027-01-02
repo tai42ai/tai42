@@ -15,6 +15,7 @@ from tai42_kit.net import url_guard
 from tai42_kit.net.url_guard import UrlGuardSettings
 
 from tai42_toolbox._internal.tools import http_client
+from tai42_toolbox.tools.request import request
 
 
 def test_distinct_key_sequential_guards_leave_map_empty() -> None:
@@ -114,8 +115,8 @@ def test_overlapping_calls_on_one_key_start_without_each_others_cookies(
 
     async def overlap() -> None:
         await asyncio.gather(
-            http_client.perform_request(f"{local_server.base_url}/", session_key="k"),
-            http_client.perform_request(f"{local_server.base_url}/", session_key="k"),
+            request(f"{local_server.base_url}/", session_key="k"),
+            request(f"{local_server.base_url}/", session_key="k"),
         )
 
     asyncio.run(overlap())

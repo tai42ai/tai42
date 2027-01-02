@@ -15,11 +15,14 @@ browser or an external party, or it serves assets) or one the CLI carries no com
 
 from __future__ import annotations
 
-# Importing the app imports every remote command module, populating COVERED_ROUTES.
-import tai42_cli.app  # noqa: F401
+from importlib import import_module
+
 from tai42_cli.commands._common import COVERED_ROUTES
 
 from tai42_skeleton.app.route_registry.scan import load_api_routes
+
+# Importing the app imports every remote command module, populating COVERED_ROUTES.
+import_module("tai42_cli.app")
 
 # Routes with no CLI command: those withheld from the CLI (their caller is a browser or an
 # external party, or they serve assets) and those the CLI carries no command for. Each entry

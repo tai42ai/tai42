@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
+from unittest.mock import MagicMock
 
 import pytest
 from tai42_contract.monitoring import RUN_VERSION_METADATA_KEY, RunAttribution
@@ -178,10 +179,10 @@ class _OffContractWriter:
 class _EnterRaisingWriter:
     """A contract-shaped writer that raises INSIDE trace_attributes on enter."""
 
-    @contextmanager
     def trace_attributes(self, *, name=None, tags=None, metadata=None, user_id=None, session_id=None):
-        raise RuntimeError("writer boom on enter")
-        yield  # pragma: no cover - unreachable, keeps this a generator
+        entered = MagicMock()
+        entered.__enter__.side_effect = RuntimeError("writer boom on enter")
+        return entered
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, writer: object) -> None:

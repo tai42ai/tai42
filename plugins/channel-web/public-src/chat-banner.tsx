@@ -11,7 +11,13 @@ export function EndedBanner(): ReactElement {
   return (
     <p className="tcw-banner" role="alert">
       <span>{replyText('session_ended')}</span>
-      <button type="button" className="tcw-banner-action" onClick={() => window.location.reload()}>
+      <button
+        type="button"
+        className="tcw-banner-action"
+        onClick={() => {
+          window.location.reload();
+        }}
+      >
         Reload
       </button>
     </p>

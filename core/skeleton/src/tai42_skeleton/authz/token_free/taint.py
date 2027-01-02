@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 
@@ -74,8 +75,8 @@ class _TaintAnalysis:
     def __init__(self, condition_text: str) -> None:
         self._text = condition_text
         # node type → the flow rule for that kind; built once so :meth:`_taint` is a
-        # lookup rather than an isinstance ladder.
-        self._handlers: Mapping[type[_Node], Callable[[_Node, _Scope], _Taint]] = {
+        # lookup rather than an isinstance ladder. Each takes the node type it is listed under.
+        self._handlers: Mapping[type[_Node], Callable[[Any, _Scope], _Taint]] = {
             _Root: self._taint_root,
             _Constant: self._taint_constant,
             _String: self._taint_string,
@@ -110,60 +111,46 @@ class _TaintAnalysis:
             raise _refusal(self._text, node.position, "condition uses a construct the token-free scan cannot decide")
         return handler(node, scope)
 
-    def _taint_root(self, node: _Node, scope: _Scope) -> _Taint:
+    def _taint_root(self, _node: _Root, scope: _Scope) -> _Taint:
         return scope.subject
 
-    def _taint_constant(self, node: _Node, scope: _Scope) -> _Taint:
+    def _taint_constant(self, _node: _Constant, _scope: _Scope) -> _Taint:
         return _Taint.SAFE
 
-    def _taint_string(self, node: _Node, scope: _Scope) -> _Taint:
-        if not (isinstance(node, _String)):
-            raise AssertionError  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    def _taint_string(self, node: _String, scope: _Scope) -> _Taint:
         for part in node.interpolations:
             self._require_safe(self._taint(part, scope), part.position, "a string interpolation")
         return _Taint.SAFE
 
-    def _taint_variable(self, node: _Node, scope: _Scope) -> _Taint:
-        if not (isinstance(node, _Variable)):
-            raise AssertionError  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    def _taint_variable(self, node: _Variable, scope: _Scope) -> _Taint:
         taint = scope.variables.get(node.name)
         if taint is None:
             raise _refusal(self._text, node.position, f"condition reads the unbound variable '${node.name}'")
         return taint
 
-    def _taint_negate(self, node: _Node, scope: _Scope) -> _Taint:
-        if not (isinstance(node, _Negate)):
-            raise AssertionError  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    def _taint_negate(self, node: _Negate, scope: _Scope) -> _Taint:
         self._require_safe(self._taint(node.operand, scope), node.position, "arithmetic negation")
         return _Taint.SAFE
 
-    def _taint_bind(self, node: _Node, scope: _Scope) -> _Taint:
-        if not (isinstance(node, _Bind)):
-            raise AssertionError  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    def _taint_bind(self, node: _Bind, scope: _Scope) -> _Taint:
         variables = {**scope.variables, node.variable: self._taint(node.source, scope)}
         return self._taint(node.body, _Scope(scope.subject, variables))
 
-    def _taint_object(self, node: _Node, scope: _Scope) -> _Taint:
-        if not (isinstance(node, _ObjectConstruction)):
-            raise AssertionError  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    def _taint_object(self, node: _ObjectConstruction, scope: _Scope) -> _Taint:
         for value in node.values:
             self._require_safe(self._taint(value, scope), value.position, "an object being constructed")
         return _Taint.SAFE
 
-    def _taint_array(self, node: _Node, scope: _Scope) -> _Taint:
-        if not (isinstance(node, _ArrayConstruction)):
-            raise AssertionError  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    def _taint_array(self, node: _ArrayConstruction, scope: _Scope) -> _Taint:
         if node.element is not None:
             self._require_safe(self._taint(node.element, scope), node.element.position, "an array being collected")
         return _Taint.SAFE
 
-    def _projection(self, node: _Node, scope: _Scope) -> _Taint:
+    def _projection(self, node: _Projection, scope: _Scope) -> _Taint:
         """The taint of a suffix chain.
 
         The ONE place a ``ROOT`` value is allowed to be consumed, and only by a static field name.
         """
-        if not (isinstance(node, _Projection)):
-            raise AssertionError  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
         taint = self._taint(node.source, scope)
         suffixes = node.suffixes
         position = 0
@@ -198,13 +185,11 @@ class _TaintAnalysis:
             position += 1
         return taint
 
-    def _call(self, node: _Node, scope: _Scope) -> _Taint:
+    def _call(self, node: _Call, scope: _Scope) -> _Taint:
         """A builtin reads its input and its arguments, so both must be safe.
 
         Its result is then derived from safe values only.
         """
-        if not (isinstance(node, _Call)):
-            raise AssertionError  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
         self._require_safe(scope.subject, node.position, f"the builtin {node.name!r}")
         # jq evaluates every argument against the call's own input, and the filter
         # arguments of ``map``/``any``/``all`` against an element of it. That input is
@@ -216,9 +201,7 @@ class _TaintAnalysis:
             )
         return _Taint.SAFE
 
-    def _binary(self, node: _Node, scope: _Scope) -> _Taint:
-        if not (isinstance(node, _Binary)):
-            raise AssertionError  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    def _binary(self, node: _Binary, scope: _Scope) -> _Taint:
         if node.operator == "|":
             piped = _Scope(self._taint(node.left, scope), scope.variables)
             return self._taint(node.right, piped)
@@ -232,9 +215,7 @@ class _TaintAnalysis:
         self._require_safe(self._taint(node.right, scope), node.right.position, consumer)
         return _Taint.SAFE
 
-    def _try(self, node: _Node, scope: _Scope) -> _Taint:
-        if not (isinstance(node, _Try)):
-            raise AssertionError  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    def _try(self, node: _Try, scope: _Scope) -> _Taint:
         body = self._taint(node.body, scope)
         if node.handler is None:
             return body

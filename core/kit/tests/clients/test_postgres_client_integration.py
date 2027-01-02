@@ -30,7 +30,7 @@ from tai42_kit.clients.settings import PostgresConnectionSettings
 from tai42_kit.db import database_settings
 from tai42_kit.utils.json_loads import platform_json_loads
 
-from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_pg
 
 pytestmark = pytest.mark.integration
 

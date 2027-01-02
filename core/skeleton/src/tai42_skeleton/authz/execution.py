@@ -57,8 +57,6 @@ from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.standing import (
     Standing,
     StandingDenied,
-    StandingDenyReason,
-    _fingerprint_matches,
     account_anchor,
     resolve_standing,
 )
@@ -72,12 +70,10 @@ from tai42_skeleton.authz.execution_identity import (
 )
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, INTERNAL_PRINCIPAL, CallerIdentity, acting_account
 from tai42_skeleton.authz.refusals import (
-    _STANDING_DEFECTS,
     IdentityAuthorityError,
     IdentityBindError,
     MissingJobIdentityError,
     _authority_refusal,
-    _bound_noun,
     identity_authority_refusal,
 )
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError, resolve_dispatch
@@ -136,19 +132,6 @@ def _bind_refusal(door: str, key: str, refusal: IdentityAuthorityError) -> Ident
     """The refusal of ``door``'s bind of ``key``, whose authority ``refusal`` denied."""
     party = f"its {refusal.noun}" if refusal.principal == key else f"its {refusal.noun}'s owner"
     return IdentityBindError(door=door, cause=f"{party} {refusal.defect}")
-
-
-def assert_policy_matches_fingerprint(policy: AccessPolicy, key: str, *, bound_fingerprint: str) -> None:
-    """Assert the LIVE ``policy`` of ``key`` still carries the per-mint fingerprint the binding anchored to.
-
-    Raises :class:`IdentityAuthorityError` otherwise. The equality is
-    :func:`~tai42_skeleton.access_control.standing.resolve_standing`'s, the one every door
-    reads a fire's bound key identity through.
-    """
-    if not _fingerprint_matches(policy, bound_fingerprint):
-        raise _authority_refusal(
-            key, key, _STANDING_DEFECTS[StandingDenyReason.FINGERPRINT_MISMATCH], noun=_bound_noun(bound_fingerprint)
-        )
 
 
 async def assert_identity_carries_authority(

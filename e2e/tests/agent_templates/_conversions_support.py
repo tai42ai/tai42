@@ -12,9 +12,9 @@ from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.runs_index import listed
 from tai42_e2e.session_log import turn_reply
 from tai42_e2e.session_setup import template
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
-from ..media_formats._media_formats_support import PDF, TEXT  # noqa: TID252 the media formats' own names
+from ..media_formats._media_formats_support import PDF, TEXT
 
 PDF_TO_TEXT = {"from_format": PDF, "to_format": TEXT}
 

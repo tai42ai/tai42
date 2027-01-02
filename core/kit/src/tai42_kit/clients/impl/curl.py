@@ -8,6 +8,7 @@ request opened would otherwise keep that request's context for the connection's 
 
 import asyncio
 import contextvars
+from typing import override
 
 import anyio
 from curl_cffi import AsyncCurl, Curl, requests
@@ -47,6 +48,7 @@ class CurlClient(PooledClient[requests.AsyncSession]):
     ``share_key`` and equal ``session_params`` share one pooled session.
     """
 
+    @override
     def _per_scope(self, **kwargs) -> bool:
         # libcurl opens the connections natively, each transfer from an empty context.
         return False

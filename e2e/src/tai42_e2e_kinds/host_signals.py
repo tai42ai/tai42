@@ -12,10 +12,11 @@ releases it.
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
+
+from tai42_e2e_waiting import wait_for_file
 
 #: The file the engine writes once it holds its event before the event's ``open_turn``.
 HOLDING_FILE = "holding"
@@ -83,17 +84,12 @@ def released(signal_dir: str) -> bool:
 
 async def wait_for_open(signal_dir: str) -> None:
     """Return once the test let the held event call ``open_turn``."""
-    await _wait_for(Path(signal_dir, OPEN_FILE))
+    await wait_for_file(Path(signal_dir, OPEN_FILE), interval=RELEASE_POLL_SECONDS)
 
 
 async def wait_for_release(signal_dir: str) -> None:
     """Return once the test released the held call."""
-    await _wait_for(Path(signal_dir, RELEASE_FILE))
-
-
-async def _wait_for(signal: Path) -> None:
-    while not signal.is_file():
-        await asyncio.sleep(RELEASE_POLL_SECONDS)  # noqa: TID251 — the hold under test waits on the test's signal
+    await wait_for_file(Path(signal_dir, RELEASE_FILE), interval=RELEASE_POLL_SECONDS)
 
 
 def write_opened(signal_dir: str, raised: str | None) -> None:
@@ -129,7 +125,7 @@ async def hold_call(signal_dir: str, call: str) -> None:
     if held.is_file():
         return
     held.write_text(call, encoding="utf-8")
-    await _wait_for(Path(signal_dir, CALL_RELEASE_FILE))
+    await wait_for_file(Path(signal_dir, CALL_RELEASE_FILE), interval=RELEASE_POLL_SECONDS)
 
 
 __all__ = [

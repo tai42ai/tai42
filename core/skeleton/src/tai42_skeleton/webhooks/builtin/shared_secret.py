@@ -24,12 +24,19 @@ Registered under the name ``shared_secret`` on import; load it with a manifest
 from __future__ import annotations
 
 import hmac
-import os
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, override
 
 from tai42_contract.app import tai42_app
-from tai42_contract.webhooks import ReplayDefense, SeenSetClaim, WebhookVerificationError
+from tai42_contract.webhooks import (
+    ReplayDefense,
+    SeenSetClaim,
+    WebhookVerificationError,
+    WebhookVerifier,
+    header_value,
+    positive_int_from_config,
+    secret_from_config,
+)
 
 # How long a delivery id is remembered. The scheme carries no signed timestamp, so
 # the seen-set is the ONLY replay defense — a longer window defends longer, bounded
@@ -37,26 +44,14 @@ from tai42_contract.webhooks import ReplayDefense, SeenSetClaim, WebhookVerifica
 _DEFAULT_REPLAY_WINDOW_SECONDS = 86400
 
 
-def _lookup(headers: Mapping[str, str], name: str) -> str | None:
-    """Return ``name``'s value from ``headers`` case-insensitively.
-
-    HTTP header names are case-insensitive; a plain Mapping is not, so scan on
-    lowered keys.
-    """
-    wanted = name.lower()
-    for key, value in headers.items():
-        if key.lower() == wanted:
-            return value
-    return None
-
-
-class SharedSecretVerifier:
+class SharedSecretVerifier(WebhookVerifier):
     """Verifies a named header equals a shared secret via a constant-time compare."""
 
     # Header-based: the secret rides a header, not a body signature, so any
     # delivery method (POST or GET) is fine.
     post_only = False
 
+    @override
     async def verify(self, body: bytes, headers: Mapping[str, str], config: dict[str, Any]) -> None:
         """Raise unless the configured header on the request equals the shared secret (constant-time compare)."""
         # A missing/malformed config key is an operator misconfiguration of the
@@ -73,11 +68,9 @@ class SharedSecretVerifier:
         # A missing or empty env var is an operator misconfiguration, not a request-level
         # failure: raise loudly (KeyError / ValueError -> HTTP 500) so the door fails CLOSED
         # rather than silently treating an unresolved secret as a match/mismatch.
-        secret = os.environ[secret_env]
-        if not secret:
-            raise ValueError(f"webhook secret environment variable {secret_env!r} is set but empty")
+        secret = secret_from_config(config)
 
-        provided = _lookup(headers, header_name)
+        provided = header_value(headers, header_name)
         if provided is None:
             raise WebhookVerificationError("shared_secret verification failed")
 
@@ -86,9 +79,10 @@ class SharedSecretVerifier:
         # UTF-8 bytes: a header value can carry non-ASCII (Starlette decodes headers
         # as latin-1), and compare_digest raises TypeError on non-ASCII ``str`` —
         # encoding first turns that into an ordinary mismatch (401), not a 500.
-        if not hmac.compare_digest(provided.encode("utf-8"), secret.encode("utf-8")):
+        if not hmac.compare_digest(provided.encode("utf-8"), secret):
             raise WebhookVerificationError("shared_secret verification failed")
 
+    @override
     def replay_defense(self, body: bytes, headers: Mapping[str, str], config: dict[str, Any]) -> ReplayDefense:
         """Defend replay by a seen-set on the sender-supplied ``id_header`` value.
 
@@ -101,12 +95,8 @@ class SharedSecretVerifier:
         id_header = config.get("id_header")
         if not isinstance(id_header, str) or not id_header:
             raise ValueError("shared_secret verifier config requires a non-empty 'id_header'")
-        window = config.get("replay_window_seconds", _DEFAULT_REPLAY_WINDOW_SECONDS)
-        if isinstance(window, bool) or not isinstance(window, int):
-            raise ValueError(f"replay_window_seconds must be an int, got {window!r}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-        if window <= 0:
-            raise ValueError(f"replay_window_seconds must be positive, got {window!r}")
-        delivery_id = _lookup(headers, id_header)
+        window = positive_int_from_config(config, "replay_window_seconds", _DEFAULT_REPLAY_WINDOW_SECONDS)
+        delivery_id = header_value(headers, id_header)
         if not delivery_id:
             raise WebhookVerificationError("shared_secret replay id header missing")
         return SeenSetClaim(key=f"shared_secret:{id_header.lower()}:{delivery_id}", ttl_seconds=window)

@@ -53,7 +53,7 @@ def load_private_key(pem: str, passphrase: str | None) -> rsa.RSAPrivateKey:
     except (ValueError, TypeError, UnsupportedAlgorithm) as exc:
         raise ValueError("WhatsApp flow private key is not a readable PEM private key") from exc
     if not isinstance(key, rsa.RSAPrivateKey):
-        raise ValueError("WhatsApp flow private key must be an RSA private key")  # noqa: TRY004 a misconfigured key is a config ValueError, not a caller type error
+        raise ValueError("WhatsApp flow private key must be an RSA private key")  # noqa: TRY004 - a misconfigured key, which the flow endpoint answers by this class
     return key
 
 

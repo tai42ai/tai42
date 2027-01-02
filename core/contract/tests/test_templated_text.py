@@ -55,7 +55,7 @@ def test_no_source_is_refused() -> None:
 
 def test_unknown_field_is_refused() -> None:
     with pytest.raises(ValidationError):
-        TemplatedText(content="x", template_id="y")  # pyright: ignore[reportCallIssue]
+        TemplatedText.model_validate({"content": "x", "template_id": "y"})
 
 
 # -- render parameters ---------------------------------------------------------

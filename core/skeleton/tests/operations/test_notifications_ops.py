@@ -11,6 +11,7 @@ projection carries ``destructiveHint``.
 from __future__ import annotations
 
 import base64
+import inspect
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from typing import cast
@@ -394,7 +395,7 @@ def test_notify_user_projected_tool_carries_form_data_and_pages() -> None:
     op = operation_metadata_of(notifications_ops.notify_user)
     projected = _make_tool(op)
 
-    params = projected.__signature__.parameters
+    params = inspect.signature(projected).parameters
     assert "data" in params
     assert "pages" in params
     assert projected.__annotations__["data"] == (FormData | None)

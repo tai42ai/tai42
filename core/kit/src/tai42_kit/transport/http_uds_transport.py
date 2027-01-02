@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, override
 
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
@@ -13,6 +13,7 @@ from tai42_kit.transport.base_uds_transport import BaseUDSTransport
 class HTTPUDSTransport(BaseUDSTransport):
     """MCP transport speaking streamable-HTTP over a Unix domain socket."""
 
+    @override
     @asynccontextmanager
     async def connect_session(self, **session_kwargs: Any) -> AsyncGenerator[ClientSession]:
         """Open an MCP client session over the socket, yielding it for the block."""

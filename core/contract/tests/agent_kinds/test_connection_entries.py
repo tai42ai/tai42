@@ -54,7 +54,7 @@ def test_a_member_the_kind_s_entry_declares_is_required() -> None:
 @pytest.mark.parametrize("entries", [str, ConnectionEntry, _NamedEntry, "ConnectionEntries"])
 def test_a_declaration_whose_schema_is_no_connection_entries_cannot_be_made(entries: object) -> None:
     with pytest.raises(ValidationError) as refused:
-        ConnectionsSetting(name="NEUTRAL_CONNECTIONS", entries=entries)  # type: ignore[arg-type]
+        ConnectionsSetting.model_validate({"name": "NEUTRAL_CONNECTIONS", "entries": entries})
     assert [error["loc"] for error in refused.value.errors()] == [("entries",)]
 
 

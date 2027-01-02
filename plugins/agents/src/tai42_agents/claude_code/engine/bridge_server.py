@@ -183,13 +183,16 @@ class BridgeServer:
     # --- A call -----------------------------------------------------------------------------
 
     async def announce_call(
-        self, hook_input: HookInput, tool_use_id: str | None, context: HookContext
+        self,
+        hook_input: HookInput,
+        tool_use_id: str | None,  # noqa: ARG002 - the SDK's hook signature; the call's id stands in the input too
+        context: HookContext,  # noqa: ARG002 - the SDK hands every hook its context; this one asks nothing of it
     ) -> SyncHookJSONOutput:
         """Keep the agent of a call the engine is about to make, and decide nothing of it.
 
         The engine waits for this answer before it makes the call, whose request names no agent.
         """
-        announced = cast("PreToolUseHookInput", hook_input)
+        announced = cast(PreToolUseHookInput, hook_input)
         self._announced[announced["tool_use_id"]] = _Announcement(announced.get("agent_id"), self._stops)
         return {}
 

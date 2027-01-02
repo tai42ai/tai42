@@ -38,7 +38,7 @@ from tai42_e2e.session_log import event, event_names, events
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import account, close, opened, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for, wait_for_async
+from tai42_e2e_waiting import wait_for, wait_for_async
 
 from ._claude_support import (
     CLAUDE_CODE,
@@ -56,7 +56,12 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [
+    pytest.mark.backendless,
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"),
+    SCRIPTED_LEG,
+]
 
 #: A walk that finds a session idle past its bound within seconds.
 _FAST_WALK = {

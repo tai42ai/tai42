@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from tai42_kit.liveness import BackendLivenessSettings, backend_liveness_settings
 
-from ..registered_groups import registered_group  # noqa: TID252 shared across the suite's packages
+from ..registered_groups import registered_group
 
 
 def test_defaults() -> None:

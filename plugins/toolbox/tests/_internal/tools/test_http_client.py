@@ -1,8 +1,8 @@
-"""Tests of the ``request`` tool's execution helper: what it sends, where it connects, and how it reads the answer.
+"""Tests of the ``request`` tool's execution: what it sends, where it connects, and how it reads the answer.
 
-The paths shared with every request are also exercised end-to-end through the ``request`` tool in
-``test_request`` and ``test_url_guard``. The raw loopback server here answers with bytes a stock
-HTTP server does not produce: HTTP/2 frames, a body that never ends, a proxy's tunnel."""
+The paths shared with every request are also exercised in ``test_request`` and ``test_url_guard``.
+The raw loopback server here answers with bytes a stock HTTP server does not produce: HTTP/2 frames, a
+body that never ends, a proxy's tunnel."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import pytest
 from tai42_kit.net import url_guard
 from tai42_kit.net.url_guard import UrlGuardError, UrlGuardSettings
 
-from tai42_toolbox._internal.tools.http_client import perform_request
+from tai42_toolbox.tools.request import request
 
 _OK = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok"
 
@@ -93,7 +93,7 @@ def _answer_http2(conn: socket.socket) -> None:
 )
 def test_http_version_is_the_protocol_version(answer: Answer, asked: str, reported: str) -> None:
     with _raw_server(answer) as port:
-        result = asyncio.run(perform_request(f"http://127.0.0.1:{port}/", request_params={"http_version": asked}))
+        result = asyncio.run(request(f"http://127.0.0.1:{port}/", request_params={"http_version": asked}))
     assert result["status_code"] == 200
     assert result["http_version"] == reported
 
@@ -132,9 +132,9 @@ def test_an_over_cap_body_ends_the_transfer_at_once(monkeypatch: pytest.MonkeyPa
     async def cut_then_call(base_url: str) -> dict[str, Any]:
         async with asyncio.timeout(2):
             with pytest.raises(UrlGuardError, match="exceeds max_response_bytes"):
-                await perform_request(f"{base_url}/endless", **_KEYED)
+                await request(f"{base_url}/endless", **_KEYED)
             assert await asyncio.to_thread(hung_up.wait, 2)
-            return await perform_request(f"{base_url}/", **_KEYED)
+            return await request(f"{base_url}/", **_KEYED)
 
     with _raw_server(_endless_then_ok(threading.Event(), hung_up)) as port:
         assert asyncio.run(cut_then_call(f"http://127.0.0.1:{port}"))["text"] == "ok"
@@ -148,7 +148,7 @@ def test_a_call_cancelled_in_its_body_ends_the_transfer_at_once(monkeypatch: pyt
     streaming, hung_up = threading.Event(), threading.Event()
 
     async def cancel_then_call(base_url: str) -> dict[str, Any]:
-        cancelled = asyncio.create_task(perform_request(f"{base_url}/endless", **_KEYED))
+        cancelled = asyncio.create_task(request(f"{base_url}/endless", **_KEYED))
         assert await asyncio.to_thread(streaming.wait, 5)
         await asyncio.sleep(0.1)
         async with asyncio.timeout(2):
@@ -156,7 +156,7 @@ def test_a_call_cancelled_in_its_body_ends_the_transfer_at_once(monkeypatch: pyt
             with pytest.raises(asyncio.CancelledError):
                 await cancelled
             assert await asyncio.to_thread(hung_up.wait, 2)
-            return await perform_request(f"{base_url}/", **_KEYED)
+            return await request(f"{base_url}/", **_KEYED)
 
     with _raw_server(_endless_then_ok(streaming, hung_up)) as port:
         assert asyncio.run(cancel_then_call(f"http://127.0.0.1:{port}"))["text"] == "ok"
@@ -177,7 +177,7 @@ def test_the_declared_charset_decodes_the_body(
     if guarded:
         _guard_on(monkeypatch)
     local_server.configure(body="café".encode("iso-8859-1"), content_type=content_type)
-    result = asyncio.run(perform_request(f"{local_server.base_url}/"))
+    result = asyncio.run(request(f"{local_server.base_url}/"))
     assert result["text"] == "café"
     assert {result[field].lower() for field in ("encoding", "charset", "charset_encoding")} == {"iso-8859-1"}
 
@@ -191,7 +191,7 @@ def test_a_charset_that_cannot_decode_is_passed_over(
     if guarded:
         _guard_on(monkeypatch)
     local_server.configure(body=b"ok \xb0\xa1", content_type=f"text/plain; charset={charset}")
-    result = asyncio.run(perform_request(f"{local_server.base_url}/"))
+    result = asyncio.run(request(f"{local_server.base_url}/"))
     assert result["status_code"] == 200
     assert result["text"] == "ok \ufffd\ufffd"
     assert result["content"] == b"ok \xb0\xa1"
@@ -218,7 +218,7 @@ def test_an_address_that_is_not_http_is_refused(
     if guarded:
         _guard_on(monkeypatch)
     with pytest.raises(ValueError, match="only http and https"):
-        asyncio.run(perform_request(url, session_params=session_params))
+        asyncio.run(request(url, session_params=session_params))
 
 
 @pytest.mark.usefixtures("curl_app")
@@ -227,7 +227,7 @@ def test_a_redirect_to_an_address_that_is_not_http_is_refused(local_server: Any)
 
     local_server.configure(location="ftp://127.0.0.1/x")
     with pytest.raises(InvalidSchema):
-        asyncio.run(perform_request(f"{local_server.base_url}/"))
+        asyncio.run(request(f"{local_server.base_url}/"))
 
 
 @pytest.mark.usefixtures("curl_app")
@@ -240,7 +240,7 @@ def test_a_redirect_is_followed_without_the_guard() -> None:
 
     with _raw_server(answer) as port:
         base_url = f"http://127.0.0.1:{port}"
-        result = asyncio.run(perform_request(f"{base_url}/start"))
+        result = asyncio.run(request(f"{base_url}/start"))
     assert (result["url"], result["text"], result["redirect_count"]) == (f"{base_url}/end", "ok", 1)
     assert result["history"] == [f"{base_url}/start"]
 
@@ -252,7 +252,7 @@ def test_a_path_is_requested_under_the_session_base_url(
 ) -> None:
     if guarded:
         _guard_on(monkeypatch)
-    result = asyncio.run(perform_request("/data", session_params={"base_url": local_server.base_url}))
+    result = asyncio.run(request("/data", session_params={"base_url": local_server.base_url}))
     assert result["url"] == f"{local_server.base_url}/data"
 
 
@@ -275,7 +275,7 @@ def test_a_proxy_is_told_the_checked_address(monkeypatch: pytest.MonkeyPatch, gi
 
     with _raw_server(tunnel) as port:
         params: dict[str, Any] = {given_in: {"proxy": f"http://proxy.example:{port}"}}
-        result = asyncio.run(perform_request("http://dest.example/x", **params))
+        result = asyncio.run(request("http://dest.example/x", **params))
 
     assert result["text"] == "ok"
     opened, sent = received
@@ -300,7 +300,7 @@ def test_tls_through_a_proxy_names_the_host(monkeypatch: pytest.MonkeyPatch) -> 
         received.append(conn.recv(65536))
 
     with _raw_server(tunnel) as port, pytest.raises(RequestException):
-        asyncio.run(perform_request("https://dest.example/", request_params={"proxy": f"http://127.0.0.1:{port}"}))
+        asyncio.run(request("https://dest.example/", request_params={"proxy": f"http://127.0.0.1:{port}"}))
 
     opened, client_hello = received[:2]
     assert opened.startswith(b"CONNECT 203.0.113.7:443 HTTP/1.1\r\n")
@@ -325,7 +325,7 @@ def test_a_host_with_non_english_letters_is_held_to_its_checked_address(
         conn.sendall(_OK)
 
     with _raw_server(answer) as port:
-        result = asyncio.run(perform_request(f"http://{host}:{port}/"))
+        result = asyncio.run(request(f"http://{host}:{port}/"))
         assert result["status_code"] == 200
         assert f"Host: {encoded}:{port}\r\n".encode() in received[0]
 
@@ -342,9 +342,7 @@ def test_a_proxy_host_with_non_english_letters_is_held_to_its_checked_address(mo
         conn.sendall(_OK)
 
     with _raw_server(tunnel) as port:
-        result = asyncio.run(
-            perform_request("http://dest.example/", session_params={"proxy": f"http://bücher.invalid:{port}"})
-        )
+        result = asyncio.run(request("http://dest.example/", session_params={"proxy": f"http://bücher.invalid:{port}"}))
     assert result["status_code"] == 200
 
 
@@ -361,8 +359,8 @@ def test_clearing_keeps_the_cookies_this_call_gave(
     given = {"cookies": {"login": "mine"}}
 
     async def two_calls() -> None:
-        await perform_request(f"{local_server.base_url}/", session_key="k", session_params=given)
-        await perform_request(f"{local_server.base_url}/", session_key="k", session_params=given)
+        await request(f"{local_server.base_url}/", session_key="k", session_params=given)
+        await request(f"{local_server.base_url}/", session_key="k", session_params=given)
 
     asyncio.run(two_calls())
     # The first answer's own cookie is cleared before the second request; the given one is sent again.

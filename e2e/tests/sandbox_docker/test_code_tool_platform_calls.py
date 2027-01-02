@@ -32,7 +32,7 @@ from tai42_e2e.session_setup import person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import call_as
 from tai42_e2e.topology import Infra
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._code_tool_support import CodeTool, connect, definition_of, edit, make_code_tool, medians_in_turns, record_figures
 from ._command_support import (

@@ -30,7 +30,7 @@ from tai42_e2e.team_things import act_on_team_thing
 from tai42_e2e.tool_calls import call_as, refusal_text, result_text, wait_served
 from tai42_e2e.topology import Infra, StackConfig, StackResources
 from tai42_e2e.variants import Variants
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._support import build_sandbox, label_filter
 

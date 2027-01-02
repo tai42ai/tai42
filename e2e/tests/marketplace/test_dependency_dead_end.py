@@ -117,10 +117,10 @@ def _manifest_names_zeta(stack: TaiStack) -> bool:
     return ZETA_TOOLS_MODULE in json.dumps(persisted_manifest(stack))
 
 
+@pytest.mark.usefixtures("zeta_catalog")
 async def test_an_offline_uninstall_removes_a_plugin_whose_pin_rejects_the_image_and_the_server_starts(
     marketplace_stack: TaiStack,
     package_index: FixturePackageIndex,
-    zeta_catalog: tuple[BuiltWheel, BuiltWheel],
     tmp_path: Path,
 ) -> None:
     stack = marketplace_stack

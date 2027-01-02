@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -98,7 +99,7 @@ def test_every_hosted_ui_setting_boots(monkeypatch: pytest.MonkeyPatch, tmp_path
 
 @pytest.mark.usefixtures("overridden")
 def test_the_http_facet_serves_the_declared_paths() -> None:
-    surface = HttpSurface(SimpleNamespace())  # type: ignore[arg-type]
+    surface = HttpSurface(cast("Any", SimpleNamespace()))
     expected = HostedUiPaths(
         login_path="/signin",
         claim_fragment_key="token",
@@ -108,7 +109,7 @@ def test_the_http_facet_serves_the_declared_paths() -> None:
         authorize_path="/approve",
     )
     assert surface.hosted_ui() == expected
-    facet = HttpFacet(SimpleNamespace(_http_surface=surface))  # type: ignore[arg-type]
+    facet = HttpFacet(cast("Any", SimpleNamespace(_http_surface=surface)))
     assert facet.hosted_ui() == expected
 
 

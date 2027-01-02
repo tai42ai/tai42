@@ -11,6 +11,7 @@ import asyncio
 import os
 from multiprocessing.connection import Connection
 from typing import Any
+from unittest.mock import patch
 
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
@@ -60,7 +61,7 @@ def _worker_service(config_dir: str, manager: FileConfigManager, build: Any = No
     async def list_active_bodies(_facet: Any) -> dict[str, Any]:
         return {}
 
-    type(instance.app.presets).list_active_bodies = list_active_bodies  # type: ignore[method-assign]
+    patch.object(type(instance.app.presets), "list_active_bodies", list_active_bodies).start()
     return ConfigService(
         config_manager=manager,
         admin=FakeReloadAdmin(build=build),

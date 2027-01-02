@@ -37,7 +37,7 @@ async def run_one_shot(
     exec_id: str,
     grace_seconds: float,
     timeout_error: Callable[[], BaseException],
-    exec_started: Callable[[BaseException], bool] = lambda exc: True,
+    exec_started: Callable[[BaseException], bool] = lambda exc: True,  # noqa: ARG005 - a predicate is asked about the error; the default answers alike for every one
 ) -> int:
     """Run ``run``, the read of exec ``exec_id``'s output into ``output`` to its end, and return its exit status.
 

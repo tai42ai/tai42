@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatApiError } from '@/api';
 import { FormCard, type FormCardItem } from '@/form-card';
@@ -97,7 +97,8 @@ describe('a list or map field of a form keeps the focus', () => {
         reactions({ fieldChanged: ['labels'] }),
       ),
     );
-    const entry = screen.getAllByRole('textbox', { name: /^Text/ })[0] as HTMLElement;
+    const [entry] = screen.getAllByRole('textbox', { name: /^Text/ });
+    assert.exists(entry);
     await user.click(entry);
     for (const key of ['a', 'b', 'c']) {
       await user.keyboard(key);
@@ -114,7 +115,7 @@ describe('a list or map field of a form keeps the focus', () => {
   ])('when item %i of %j is removed by Enter', async (position, tags, next) => {
     const user = userEvent.setup();
     renderCard(formQuestion(TAGS, { values: { tags }, options: {} }, null));
-    screen.getByRole('button', { name: `Remove Item ${position}` }).focus();
+    screen.getByRole('button', { name: `Remove Item ${String(position)}` }).focus();
     await user.keyboard('{Enter}');
     expect(screen.queryAllByRole('textbox')).toHaveLength(tags.length - 1);
     expect(screen.getByRole('button', { name: next })).toHaveFocus();
@@ -137,7 +138,9 @@ it('a list whose items carry the attachment mark takes typed text', async () => 
   await user.click(screen.getByRole('button', { name: 'Add item' }));
   await user.type(screen.getByRole('textbox', { name: /^Item 1/ }), 'abc');
   await user.click(screen.getByRole('button', { name: 'Answer' }));
-  await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { files: ['abc'] }));
+  await waitFor(() => {
+    expect(onAnswer).toHaveBeenCalledWith('int-1', { files: ['abc'] });
+  });
 });
 
 /** jsdom keeps the focus on a natively disabled control, where a browser drops it, so that
@@ -170,7 +173,7 @@ describe('the submit button of a form keeps the focus', () => {
   it('through its submit reaction and the send, and after a refusal', async () => {
     const user = userEvent.setup();
     const reaction = deferred<Response>();
-    const answer = deferred<void>();
+    const answer = deferred<undefined>();
     const onAnswer = vi.fn(() => answer.promise);
     vi.stubGlobal(
       'fetch',
@@ -233,7 +236,9 @@ describe('the submit button of a form keeps the focus', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Send' }));
     expect(await screen.findByText('This question is no longer available.')).toBeInTheDocument();
-    await waitFor(() => expect(container.querySelector('.tcw-form')).toHaveFocus());
+    await waitFor(() => {
+      expect(container.querySelector('.tcw-form')).toHaveFocus();
+    });
   });
 });
 
@@ -250,5 +255,7 @@ it('a field reaction holds the submit button without the sending word', async ()
   expect(submit).toHaveAttribute('aria-disabled', 'true');
   expect(submit).not.toHaveAttribute('disabled');
   reaction.resolve(okUpdate({}));
-  await waitFor(() => expect(submit).not.toHaveAttribute('aria-disabled'));
+  await waitFor(() => {
+    expect(submit).not.toHaveAttribute('aria-disabled');
+  });
 });

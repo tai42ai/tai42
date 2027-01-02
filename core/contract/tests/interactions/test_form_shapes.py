@@ -7,6 +7,8 @@ from pydantic import ValidationError
 
 from tai42_contract.interactions import SHAPE_KEYWORDS, FormShapeError, FormShapeKind
 
+from .._refusals import assert_frozen
+
 
 def test_shape_keywords_are_the_keywords_a_value_can_break():
     assert set(SHAPE_KEYWORDS) == {
@@ -63,12 +65,11 @@ def test_form_shape_error_is_frozen_and_strict():
         "params": {"minimum": 1},
         "message": "Enter a number of at least 1",
     }
-    with pytest.raises(ValidationError):
-        error.field = "other"  # type: ignore[misc]
+    assert_frozen(error)
     with pytest.raises(ValidationError, match=r"Extra inputs are not permitted"):
         FormShapeError.model_validate({"field": "a", "kind": "type", "params": {}, "message": "m", "nope": 1})
     with pytest.raises(ValidationError):
-        FormShapeError(field="a", kind="not-a-kind", params={}, message="m")  # type: ignore[arg-type]
+        FormShapeError.model_validate({"field": "a", "kind": "not-a-kind", "params": {}, "message": "m"})
 
 
 def test_a_time_of_field_admits_an_invalid_wording():

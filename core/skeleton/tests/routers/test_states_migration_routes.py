@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,13 +12,12 @@ from starlette.responses import Response
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app.build import build_app
-from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.operations import states as ops
 from tai42_skeleton.routers import states as router
 from tai42_skeleton.states.service import StatesService
 
 from .._fakes.states_gate import set_states_service_gate
-from ..states.fake_service_store import FakeStatesStore
+from ..states.fake_service_store import FakeStatesStore, states_facet_over
 
 pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment", "ownership_gate_off", "empty_jq_library")
 
@@ -32,8 +30,8 @@ _SUBJECT = {"target_kind": "agent", "target_name": "a", "kind": "thread", "key":
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> FakeStatesStore:
     fake = FakeStatesStore()
-    service = StatesService(store=fake)  # type: ignore[arg-type]
-    facet = StatesFacet(SimpleNamespace(_states_service=service))  # type: ignore[arg-type]
+    service = StatesService(store=fake)
+    facet = states_facet_over(service)
     set_states_service_gate(monkeypatch, configured=True)
     monkeypatch.setattr(ops, "states_facet", lambda: facet)
     return fake

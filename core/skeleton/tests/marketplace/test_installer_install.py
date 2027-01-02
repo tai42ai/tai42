@@ -660,7 +660,7 @@ def _stored_at_the_manifest_write(world: SkillWorld, folder: str) -> list[dict[s
         seen.append(world.stored(folder))
         return write(document)
 
-    world.h.svc._write = recording  # type: ignore[method-assign]
+    world.h.svc._write = recording
     return seen
 
 

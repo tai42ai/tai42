@@ -1120,7 +1120,7 @@ async def test_edit_history_failure_still_bumps_and_raises(store: _Fakes, pg_sto
         raise RuntimeError("history down")
 
     # Fail the durable audit append (create-or-append → save_version on the 2nd write).
-    pg_store.save_version = boom  # type: ignore[method-assign]
+    pg_store.save_version = boom
 
     with pytest.raises(RuntimeError, match="history down"):
         await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body={"condition": _cond("b")}))

@@ -13,6 +13,7 @@ from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app import retired_generations as retired_mod
 from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.epoch import Epoch
+from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
 
 # The process app ``install_boot`` builds each boot generation's serving core from.
 _APP = build_app()
@@ -40,8 +41,8 @@ def serve_sentinel(name: str):
     return _build
 
 
-class ClosingSupervisor:
-    """A stand-in serving lifespan recording its close into ``log`` as ``entry``."""
+class ClosingSupervisor(SubAppLifespan):
+    """A serving lifespan that was never entered, recording its close into ``log`` as ``entry``."""
 
     def __init__(self, log: list[str], entry: str = "closed") -> None:
         self.log = log

@@ -258,7 +258,7 @@ def test_response_computed_field_is_present_and_required() -> None:
     class WithComputed(BaseModel):
         reachable: bool = True
 
-        @computed_field  # type: ignore[prop-decorator]
+        @computed_field
         @property
         def ok(self) -> bool:
             return self.reachable
@@ -279,7 +279,7 @@ def test_dual_role_model_splits_into_input_and_output_components() -> None:
     class Dual(BaseModel):
         value: int
 
-        @computed_field  # type: ignore[prop-decorator]
+        @computed_field
         @property
         def derived(self) -> int:
             return self.value * 2

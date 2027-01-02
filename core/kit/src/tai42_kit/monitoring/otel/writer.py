@@ -227,7 +227,8 @@ class OtelWriter:
             BatchSpanProcessor(CountingSpanExporter(exporter, self._health), meter_provider=meter_provider)
         )
         tracer = provider.get_tracer(TRACER_NAME)
-        assert isinstance(tracer, Tracer)  # noqa: S101 - the SDK provider returns its own tracer
+        if not isinstance(tracer, Tracer):
+            raise TypeError(f"the tracer provider gave a {type(tracer).__name__}, which records no span")
         return _Pipeline(provider=provider, meter_provider=meter_provider, tracer=tracer)
 
     # --- encoding and failure accounting --------------------------------------
@@ -286,7 +287,9 @@ class OtelWriter:
         try:
             parent = self._parent_context(trace_context)
         except ValueError as exc:
-            logger.error("monitoring: invalid trace context %r for record %r", trace_context, name)  # noqa: TRY400
+            logger.error(  # noqa: TRY400 - the line holds the refused context itself, all the fault there is
+                "monitoring: invalid trace context %r for record %r", trace_context, name
+            )
             self._health.add_record_failed(f"invalid trace context for record {name!r}: {exc}")
             return None
         tracer = self._ensure_built().tracer

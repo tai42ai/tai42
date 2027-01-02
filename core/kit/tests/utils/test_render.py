@@ -191,8 +191,10 @@ async def test_resolve_text_body_unrenderable_names_the_field_and_the_id(manager
 
 
 @pytest.mark.parametrize("value", ["", "   \n", TemplatedText(id="blank")])
-async def test_resolve_text_body_refuses_an_empty_program(manager: _FakeResourceManager, value: object) -> None:
+async def test_resolve_text_body_refuses_an_empty_program(
+    manager: _FakeResourceManager, value: TemplatedText | str
+) -> None:
     manager.resources["blank"] = "  "
     with pytest.raises(TextBodyError) as caught:
-        await resolve_text_body("output_map", value)  # pyright: ignore[reportArgumentType]
+        await resolve_text_body("output_map", value)
     assert str(caught.value) == "output_map is empty; send null to clear it"

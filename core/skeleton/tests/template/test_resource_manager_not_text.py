@@ -1,7 +1,7 @@
 """A stored object that is not UTF-8 text is refused as a template with a typed error.
 
 Templates and other stored objects share one storage provider, so a template id can name
-an image or any other binary object. Every by-id read of template text — fetch, schema,
+an image or any other binary object. Every by-id read of template text — schema,
 undeclared variables, render, and an ``{% include %}`` dependency — raises
 :class:`TemplateNotTextError` (a ``jinja2.TemplateError``) naming the id, never a raw
 ``UnicodeDecodeError``. Genuine storage failures keep their own types.
@@ -59,13 +59,8 @@ def test_not_text_error_is_a_render_refusal() -> None:
     assert issubclass(TemplateNotTextError, TemplateRenderError)
 
 
-async def test_fetch_template_of_binary_object_is_not_text() -> None:
-    with pytest.raises(TemplateNotTextError, match=r"'logo\.png' is not a text template"):
-        await _manager(_Store).fetch_template("logo.png")
-
-
 async def test_schema_of_binary_object_is_not_text() -> None:
-    with pytest.raises(TemplateNotTextError, match=r"'logo\.png'"):
+    with pytest.raises(TemplateNotTextError, match=r"'logo\.png' is not a text template"):
         await _manager(_Store).get_template_schema(template_id="logo.png")
 
 
@@ -94,7 +89,7 @@ async def test_not_text_is_raised_again_on_every_read() -> None:
 
 async def test_storage_failure_keeps_its_own_type() -> None:
     with pytest.raises(ConnectionError, match="unreachable"):
-        await _manager(_BrokenStorage).fetch_template("logo.png")
+        await _manager(_BrokenStorage).get_template_schema(template_id="logo.png")
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, manager: ResourceManager) -> None:

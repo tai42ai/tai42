@@ -249,7 +249,7 @@ async def test_a_call_lost_with_its_worker_is_on_the_row_of_its_turn_ended_worke
         async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
             return "idle"
 
-        world.kind.attach = attach  # type: ignore[method-assign]
+        world.kind.attach = attach
     assert await hold_and_serve(session_id) is not None
     (ended,) = await world.until_event(session_id, "turn.ended")
     assert ended.data == {"stopped": True, "cause": "worker lost", "duration_ms": 0}
@@ -337,7 +337,7 @@ async def test_a_call_completed_before_the_loss_stays_on_the_row_of_the_turn_tak
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         return "mid_turn"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     world.kind.hold_turn.set()
     assert await hold_and_serve(session_id) is not None
     await world.until_event(session_id, "turn.ended")

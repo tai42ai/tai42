@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.agent_kinds import Acknowledged, EngineState, HoldEnded, RuntimeRefused, SessionRuntime
+from tai42_kit.clients.impl.postgres_testing import statement_text
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tests._store_sql import a_statement_waits_on_a_lock
@@ -453,7 +454,7 @@ async def test_a_take_over_that_finds_the_session_removed_at_its_open_turn_s_com
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         return "idle"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     read = engine_turns_module.pending_engine_turns
     reads: list[str] = []
 
@@ -646,7 +647,7 @@ def _record_deletes(monkeypatch: pytest.MonkeyPatch, landed: list[str] | None = 
 
     async def noted(write: writes.SessionWrite, sql: Any, params: Any) -> Any:
         answer = await execute(write, sql, params)
-        if sql.startswith("DELETE FROM sessions "):
+        if statement_text(sql).startswith("DELETE FROM sessions "):
             deleted.append(params[0])
             if landed is not None:
                 landed.append("delete")
@@ -1203,7 +1204,7 @@ async def test_a_remove_whose_delete_raises_in_its_write_keeps_the_record_for_th
     before: list[datetime | None] = []
 
     async def the_delete_fails(write: writes.SessionWrite, sql: Any, params: Any) -> Any:
-        if sql.startswith("DELETE FROM sessions ") and not before:
+        if statement_text(sql).startswith("DELETE FROM sessions ") and not before:
             before.append(await lease_until(session_id))
             raise gone
         return await execute(write, sql, params)

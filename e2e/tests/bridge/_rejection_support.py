@@ -14,7 +14,7 @@ from tai42_e2e.channel_doors import post_inbound
 from tai42_e2e.probe_records import record_values
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.route_reply_texts import TOO_LARGE_TEXT, UNSUPPORTED_TEXT
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import BridgeHarness
 

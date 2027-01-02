@@ -12,9 +12,10 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from tai42_contract.channels import SettlementEnd, is_settlement_end
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 from tai42_kit.conversations.pending_reply import reply_lifetime_seconds
 
-from tai42_channel_web.store.connection import _as_str, _redis
+from tai42_channel_web.store.connection import _redis
 
 if TYPE_CHECKING:
     from redis.asyncio.client import Pipeline
@@ -151,7 +152,7 @@ def decode_question_end(raw: str | bytes | None) -> SettlementEnd | None:
     """The end a read of the end mark returned; ``None`` when there is none."""
     if raw is None:
         return None
-    end = _as_str(raw)
+    end = redis_text(raw)
     if not is_settlement_end(end):
         raise ValueError(f"the question end mark holds no settlement end: {end!r}")
     return end
@@ -170,5 +171,4 @@ def queue_question_restore(pipe: Pipeline, interaction_id: str, record: Question
 async def read_question_raw(interaction_id: str) -> str | None:
     """The pending record's stored value as it is, undecoded; ``None`` when there is none."""
     async with _redis() as redis:
-        raw = await redis.get(_question_key(interaction_id))
-    return None if raw is None else _as_str(raw)
+        return await redis_key_text(redis, _question_key(interaction_id))

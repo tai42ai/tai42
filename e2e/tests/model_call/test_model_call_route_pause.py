@@ -23,8 +23,8 @@ from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_route_targets import operator_sends
 from tai42_e2e.session_setup import person_key
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL
+from tai42_e2e_waiting import wait_for_async
 
 from ._model_call_pause_support import ASK, HOLD, answer, asking, held, holding, pending_with, row_with
 from ._model_call_support import (

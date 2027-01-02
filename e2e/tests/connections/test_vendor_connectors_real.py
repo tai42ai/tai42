@@ -59,7 +59,7 @@ from tai42_e2e.manifests import (
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import result_text
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 _SETTINGS = HarnessSettings()
 

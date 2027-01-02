@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, override
 
 import httpcore
 import pytest
@@ -58,17 +58,21 @@ class _Handler(BaseHTTPRequestHandler):
     """An HTTP/1.1 app that keeps its connections and answers by the path asked for."""
 
     protocol_version = "HTTP/1.1"
-    server: _AppServer
+
+    @property
+    def _app(self) -> _AppServer:
+        assert isinstance(self.server, _AppServer)
+        return self.server
 
     def do_GET(self) -> None:
         if self.path == "/stream":
             self._stream()
         elif self.path == "/silent":
-            self.server.asked.set()
-            self.server.next_part.acquire()
+            self._app.asked.set()
+            self._app.next_part.acquire()
             self.close_connection = True
         elif self.path == "/together":
-            self.server.together.wait(WAIT_TIMEOUT_S)
+            self._app.together.wait(WAIT_TIMEOUT_S)
             self._answer(b"together")
         elif self.path == "/headers":
             self.send_response(404)
@@ -115,10 +119,11 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
         for part in (b"first", b"second"):
             self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
-            self.server.next_part.acquire()
+            self._app.next_part.acquire()
         self.wfile.write(b"0\r\n\r\n")
 
-    def log_message(self, *args: Any) -> None:
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
         """Keep the per-request log off the test output."""
 
 

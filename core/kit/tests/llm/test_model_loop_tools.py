@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from typing import Annotated, Any, NotRequired
+from typing import Annotated, Any, NotRequired, override
 
 import pytest
 from langchain.agents.middleware import AgentMiddleware, AgentState
@@ -340,6 +340,7 @@ class _KeepsLoadedNames(AgentMiddleware[_LoadedNamesState, Any, Any]):
 
     state_schema = _LoadedNamesState
 
+    @override
     async def abefore_agent(self, state: Any, runtime: Any) -> dict[str, Any]:
         return {"loaded_tools": ["lookup"]}
 

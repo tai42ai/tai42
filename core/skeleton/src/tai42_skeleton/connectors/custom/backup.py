@@ -19,9 +19,6 @@ from tai42_contract.backend import ScheduleImportMode
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.connectors.types import CustomConnectorRecord
 from tai42_kit.backup.report import section_report
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import component_store_settings
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.error_text import error_text
 
@@ -46,7 +43,7 @@ from tai42_skeleton.connectors.store.mounted_settings_store import (
     read_mounted_settings,
     write_mounted_settings_on,
 )
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 if TYPE_CHECKING:
     from tai42_skeleton.config.service.mounted_settings import SettingsSeal
@@ -203,13 +200,9 @@ async def import_connectors(payload: dict[str, Any], mode: ScheduleImportMode = 
     """
     for key in _LISTS:
         if not isinstance(payload.get(key), list):
-            raise ValueError(f"the connectors section must hold {key!r} as a list")  # noqa: TRY004 a refused document
+            raise ValueError(f"the connectors section must hold {key!r} as a list")  # noqa: TRY004 - a malformed backup section is a bad value to its caller
     seal = await ConfigService.from_app().mounted_settings_seal("restore_connectors")
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.transaction(),
-    ):
+    async with skeleton_transaction() as conn:
         restore = _Restore(conn, overwrite=mode == "overwrite")
         await restore.connectors(payload["connectors"])
         await restore.settings(payload["settings"], seal)

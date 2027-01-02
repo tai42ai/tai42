@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+from importlib import import_module
 from typing import Any, cast
 
 import pytest
@@ -253,7 +254,7 @@ async def test_a_writer_refused_at_its_epoch_build_still_owing_a_respawn_is_name
     # An earlier change moved a recycle-class key the writer is still bound under. Its build of the
     # stored config failed and its exit may fail the same way: none is armed, and the verdict names
     # the writer with the key.
-    import tai42_skeleton.app.bus_settings  # noqa: F401  — registers the recycle-class bus group
+    import_module("tai42_skeleton.app.bus_settings")  # registers the recycle-class bus group
 
     enable_bus(monkeypatch)
     monkeypatch.setenv("TAI_BUS_HEARTBEAT_TTL", "15")
@@ -285,7 +286,7 @@ async def test_a_writer_refused_at_its_epoch_build_still_owing_a_respawn_is_name
 
 async def _writer_owing_a_respawn(monkeypatch: pytest.MonkeyPatch) -> Exception:
     """The writer bound under one heartbeat TTL and the env now naming another; its reload refused."""
-    import tai42_skeleton.app.bus_settings  # noqa: F401  — registers the recycle-class bus group
+    import_module("tai42_skeleton.app.bus_settings")  # registers the recycle-class bus group
 
     monkeypatch.setenv("TAI_BUS_HEARTBEAT_TTL", "15")
     bind_respawn_class_env()

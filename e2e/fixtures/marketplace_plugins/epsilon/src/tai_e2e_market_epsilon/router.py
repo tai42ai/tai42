@@ -11,4 +11,7 @@ ASGI app; a plain in-process config reload must re-fire them.
 
 from __future__ import annotations
 
-import tai_e2e_market_epsilon._inbound  # noqa: F401  (route registration side-effect)
+from importlib import import_module
+
+# Loaded for its effect alone: it registers the routes.
+import_module("tai_e2e_market_epsilon._inbound")

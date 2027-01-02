@@ -30,17 +30,25 @@ interface ListedSuite {
 function flatten(suite: ListedSuite): Listed[] {
   const own = (suite.specs ?? []).flatMap((spec) =>
     // The JSON report names each tag without its leading `@`.
-    spec.tests.map((one) => ({ project: one.projectName, file: spec.file, tags: spec.tags.map((tag) => `@${tag}`) })),
+    spec.tests.map((one) => ({
+      project: one.projectName,
+      file: spec.file,
+      tags: spec.tags.map((tag) => `@${tag}`),
+    })),
   );
   return [...own, ...(suite.suites ?? []).flatMap(flatten)];
 }
 
+const FLAGS: readonly string[] = [
+  'TAI_E2E_MARKETPLACE',
+  'TAI_E2E_MARKETPLACE_SITE',
+  'TAI_E2E_TARGET',
+];
+
 /** Every test the config lists, under the given opt-in flags (each unset where not given). */
 async function listed(flags: Record<string, string>): Promise<Listed[]> {
-  const env: Record<string, string | undefined> = { ...process.env, ...flags, FORCE_COLOR: '0' };
-  for (const name of ['TAI_E2E_MARKETPLACE', 'TAI_E2E_MARKETPLACE_SITE', 'TAI_E2E_TARGET']) {
-    if (!(name in flags)) delete env[name];
-  }
+  const inherited = Object.entries(process.env).filter(([name]) => !FLAGS.includes(name));
+  const env = { ...Object.fromEntries(inherited), ...flags, FORCE_COLOR: '0' };
   const child = spawn(process.execPath, [CLI, 'test', '--list', '--reporter=json'], {
     cwd: CONFIG_DIR,
     env,
@@ -71,7 +79,8 @@ test.describe('', { tag: needs('no-stack') }, () => {
     const tests = await listed({});
     for (const project of PROJECTS) {
       const files = filesOf(tests, project);
-      for (const spec of [MARKETPLACE, ...SITE_SPECS]) expect(files.has(spec), `${project} ${spec}`).toBe(false);
+      for (const spec of [MARKETPLACE, ...SITE_SPECS])
+        expect(files.has(spec), `${project} ${spec}`).toBe(false);
     }
   });
 

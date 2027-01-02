@@ -10,8 +10,9 @@
  * POST /api/config/env MERGES: a key posted with value '' is deleted — the path
  * the restore below drives.
  */
-import { expect, test, type APIRequestContext } from '@playwright/test';
+import { type APIRequestContext, expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { apiHeaders, awaitMutation, seedCredential, uniq } from './helpers';
 
 test.describe('', { tag: needs('mutable') }, () => {
@@ -61,7 +62,10 @@ test.describe('', { tag: needs('mutable') }, () => {
     for (const key of createdKeys) {
       // Best-effort: posting '' merge-deletes the key; a transient reload 503 on the
       // rare failure path is tolerable (the run tears the stack down after).
-      await request.post('/api/config/env', { headers: apiHeaders(), data: { env: { [key]: '' } } });
+      await request.post('/api/config/env', {
+        headers: apiHeaders(),
+        data: { env: { [key]: '' } },
+      });
     }
     createdKeys.clear();
   });
@@ -92,7 +96,9 @@ test.describe('', { tag: needs('mutable') }, () => {
     await page.reload();
     await openEnvironmentTab(page);
     await expect(page.getByRole('textbox', { name: `Name of variable ${key}` })).toHaveValue(key);
-    await expect(page.getByRole('textbox', { name: `Value of variable ${key}` })).toHaveValue(first);
+    await expect(page.getByRole('textbox', { name: `Value of variable ${key}` })).toHaveValue(
+      first,
+    );
 
     // EDIT: change the value in place and save — an UPDATE of the same key, never
     // a second row.
@@ -111,7 +117,10 @@ test.describe('', { tag: needs('mutable') }, () => {
     // RESTORE: unset the test key (posted as '' → deleted) and confirm it is gone.
     // The same retriable 503 applies — retry the delete-merge until it lands.
     await expect(async () => {
-      const restore = await request.post('/api/config/env', { headers: apiHeaders(), data: { env: { [key]: '' } } });
+      const restore = await request.post('/api/config/env', {
+        headers: apiHeaders(),
+        data: { env: { [key]: '' } },
+      });
       expect(restore.status(), await restore.text()).toBe(200);
     }).toPass({ timeout: 45_000 });
     await expect.poll(async () => (await storedEnv(request))[key]).toBeUndefined();

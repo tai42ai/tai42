@@ -37,7 +37,7 @@ from .._env_gated_tiers import require_real_pg
 from .._platform_chains import apply_platform_chains
 from .._store_sql import a_statement_waits_on_a_lock
 from .conftest import REAL_POSTGRES_FIXTURES
-from .guarded_writes import guarded
+from .guarded_writes import guarded, redeclare
 from .owned_rows import STATE_OWNERSHIP, TEMPLATE_OWNERSHIP
 
 pytestmark = pytest.mark.integration
@@ -99,7 +99,7 @@ async def world() -> AsyncIterator[_World]:
     world = _World(PostgresStatesStore())
     states = [world.one, world.two, world.loose]
     for name in states:
-        await world.store.upsert_declaration(name, "", _OPEN, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
+        await redeclare(world.store, name, _OPEN)
     await world.store.upsert_template(
         world.template, {"name": world.template}, None, programs={}, jq_source="def f: 1;", ownership=TEMPLATE_OWNERSHIP
     )
@@ -286,7 +286,7 @@ async def test_a_state_re_made_under_a_deleted_one_s_name_applies_an_op_id_the_d
         remove_with_owner = state_registration().remove_with_owner
         assert remove_with_owner is not None
         assert await remove_with_owner(STATE_OWNERSHIP.owner, [world.loose]) == [world.loose]
-    await store.upsert_declaration(world.loose, "", _OPEN, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
+    await redeclare(store, world.loose, _OPEN)
 
     assert await applied(2)
     record = await service.read(world.loose, subject)

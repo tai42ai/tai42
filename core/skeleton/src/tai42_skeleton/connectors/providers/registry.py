@@ -239,7 +239,7 @@ async def _custom_permitting(
     custom = _custom_connectors()
     if not custom:
         return {}
-    # Imported here: the custom connectors' modules import this one.
+    # Imported here: it loads the tools package, whose load reads this package's root, which loads this module.
     from tai42_skeleton.connectors.custom.reach import permitted_connectors
 
     permitted = await permitted_connectors(principal, act, records=records)
@@ -322,7 +322,7 @@ async def connector_refusals(
     custom = refusals.keys() & _custom_connectors().keys()
     if not custom:
         return refusals
-    # Imported here: the custom connectors' modules import this one.
+    # Imported here: it loads the tools package, whose load reads this package's root, which loads this module.
     from tai42_skeleton.connectors.custom.reach import disabled_connectors
 
     return refusals | await disabled_connectors(custom, principal, act)
@@ -383,16 +383,7 @@ async def unusable_connectors(
     return {connector_id: str(refusal) for connector_id, refusal in refusals.items()}
 
 
-def begin_staging() -> None:
-    """Open a fresh staged generation the epoch build registers into."""
-    _GENERATION.begin()
-
-
-def commit_staging() -> None:
-    """Promote the staged generation to committed in one reference assignment; a no-op when none is open."""
-    _GENERATION.commit()
-
-
-def abort_staging() -> None:
-    """Drop the staged generation on a failed build; a no-op when none is open."""
-    _GENERATION.abort()
+#: The staged generation an epoch build registers into: opened, promoted, or dropped on a failed build.
+begin_staging = _GENERATION.begin
+commit_staging = _GENERATION.commit
+abort_staging = _GENERATION.abort

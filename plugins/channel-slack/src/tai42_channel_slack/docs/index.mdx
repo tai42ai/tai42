@@ -22,16 +22,16 @@ channel_modules:
 The `CHANNEL_SLACK_` env group. `CHANNEL_SLACK_REDIS_URL` (and the inherited
 connection-tuning fields) point the plugin-owned store.
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `CHANNEL_SLACK_SIGNING_SECRET` | unset | The Slack app's signing secret, keying the `v0` HMAC both inbound doors verify over the raw body. Unset, every request from Slack fails. Secret. |
-| `CHANNEL_SLACK_DEFAULT_CONNECTION` | unset | The connection that sends where no route names one: a `notify_user` that names a recipient, or a question asked outside any conversation. A connection id, as `tai connections list` prints it. Unset, such a send is refused. |
-| `CHANNEL_SLACK_ALLOWED_RECIPIENTS` | empty | Whitelist of conversation ids (`C…`/`D…`) a caller may ask to send to; unlisted is refused (fail closed). Comma-separated or JSON list. It bounds sends alone and checks no answer. |
-| `CHANNEL_SLACK_DEFAULT_RECIPIENT` | unset | Conversation a question without a caller-requested recipient goes to; not allowlist-checked. |
-| `CHANNEL_SLACK_API_BASE_URL` | `https://slack.com/api` | Slack Web API origin. Overridable so a test stub can stand in; production leaves the default. |
-| `CHANNEL_SLACK_HTTP_TIMEOUT_SECONDS` | `30` | Wall-clock budget for one outbound HTTP call. |
-| `CHANNEL_SLACK_DEDUPE_TTL` | `172800` | Seconds a handled `event_id` stays remembered (replay guard). |
-| `CHANNEL_SLACK_REDIS_URL` | unset | Redis connection of the plugin's store: handled events, pending questions, open forms. Unset, the shared `TAI_DEFAULT_REDIS_URL` is used. |
+| Variable                             | Default                 | Effect                                                                                                                                                                                                                         |
+| ------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CHANNEL_SLACK_SIGNING_SECRET`       | unset                   | The Slack app's signing secret, keying the `v0` HMAC both inbound doors verify over the raw body. Unset, every request from Slack fails. Secret.                                                                               |
+| `CHANNEL_SLACK_DEFAULT_CONNECTION`   | unset                   | The connection that sends where no route names one: a `notify_user` that names a recipient, or a question asked outside any conversation. A connection id, as `tai connections list` prints it. Unset, such a send is refused. |
+| `CHANNEL_SLACK_ALLOWED_RECIPIENTS`   | empty                   | Whitelist of conversation ids (`C…`/`D…`) a caller may ask to send to; unlisted is refused (fail closed). Comma-separated or JSON list. It bounds sends alone and checks no answer.                                            |
+| `CHANNEL_SLACK_DEFAULT_RECIPIENT`    | unset                   | Conversation a question without a caller-requested recipient goes to; not allowlist-checked.                                                                                                                                   |
+| `CHANNEL_SLACK_API_BASE_URL`         | `https://slack.com/api` | Slack Web API origin. Overridable so a test stub can stand in; production leaves the default.                                                                                                                                  |
+| `CHANNEL_SLACK_HTTP_TIMEOUT_SECONDS` | `30`                    | Wall-clock budget for one outbound HTTP call.                                                                                                                                                                                  |
+| `CHANNEL_SLACK_DEDUPE_TTL`           | `172800`                | Seconds a handled `event_id` stays remembered (replay guard).                                                                                                                                                                  |
+| `CHANNEL_SLACK_REDIS_URL`            | unset                   | Redis connection of the plugin's store: handled events, pending questions, open forms. Unset, the shared `TAI_DEFAULT_REDIS_URL` is used.                                                                                      |
 
 `CHANNELS_PROBE_INTERVAL_SECONDS` (default `300`), a platform setting, is how often each bot's
 token is checked ([below](#when-slack-refuses-a-bots-token)).
@@ -44,13 +44,13 @@ The Slack app is the deployment's, and these steps are done once, in the app's s
    that Slack's check of the addresses below succeeds.
 2. **The bot token's scopes**, under **OAuth & Permissions**:
 
-   | Scope | Needed for |
-   | --- | --- |
-   | `chat:write` | sending every message |
-   | `users:read` | [a person's time zone](#dates-and-times-in-a-form) in a form |
-   | `files:read` | receiving the files people share; without it every shared file is refused |
-   | `reactions:read` | receiving the [emoji people put on messages](#reactions) |
-   | `reactions:write` | [putting an emoji](#an-emoji-the-deployment-puts) on a person's message |
+   | Scope                                                              | Needed for                                                                                                                        |
+   | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+   | `chat:write`                                                       | sending every message                                                                                                             |
+   | `users:read`                                                       | [a person's time zone](#dates-and-times-in-a-form) in a form                                                                      |
+   | `files:read`                                                       | receiving the files people share; without it every shared file is refused                                                         |
+   | `reactions:read`                                                   | receiving the [emoji people put on messages](#reactions)                                                                          |
+   | `reactions:write`                                                  | [putting an emoji](#an-emoji-the-deployment-puts) on a person's message                                                           |
    | `channels:history`, `groups:history`, `im:history`, `mpim:history` | reading the messages of public channels, private channels, direct messages and group direct messages: the ones the bot is to hear |
 
 3. **Event Subscriptions.** Set the Request URL to
@@ -227,7 +227,7 @@ conversation.
 Once a question has ended elsewhere, answered in the Studio inbox or withdrawn, or its deadline has
 passed, a reply in its thread is the conversation's next message. A tap on one of its answer buttons
 or on its **Fill form** button shows the person alone the reply `question_unavailable`,
-*This question is no longer available.* where the route sets no text of its own.
+_This question is no longer available._ where the route sets no text of its own.
 
 ## Replies
 
@@ -252,22 +252,22 @@ same quoted id.
 An emoji a person puts on a message, or takes off one, runs a turn of its own: a conversation event
 of kind `reaction`, not a message. The target reads it as `.event`, whose `payload` holds:
 
-| Field | On Slack |
-| --- | --- |
-| `emoji` | Slack's name of the emoji, unchanged: `thumbsup`, `+1` |
-| `removed` | `false` for `reaction_added`, `true` for `reaction_removed` |
-| `participant` | the Slack user id of the person who reacted |
-| `message` | the message reacted to, `{message_id, status, text}`, in the shape of a [quoted message](#replies); `message_id` is its `ts` |
+| Field         | On Slack                                                                                                                     |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `emoji`       | Slack's name of the emoji, unchanged: `thumbsup`, `+1`                                                                       |
+| `removed`     | `false` for `reaction_added`, `true` for `reaction_removed`                                                                  |
+| `participant` | the Slack user id of the person who reacted                                                                                  |
+| `message`     | the message reacted to, `{message_id, status, text}`, in the shape of a [quoted message](#replies); `message_id` is its `ts` |
 
 The event's `id` is Slack's `event_id`. A reaction never answers a pending question.
 
 The door answers Slack `200` with one of these:
 
-| Answer | When |
-| --- | --- |
-| `accepted` | the reaction was taken in |
-| `duplicate` | an earlier delivery of the same event was handled |
-| `ignored` | the workspace has no usable connection or no route; the conversation has no thread yet, since a reaction starts none; the reaction is over the hourly limit; the bot itself reacted; or the emoji is on something other than a message, or on a message whose conversation Slack does not name |
+| Answer      | When                                                                                                                                                                                                                                                                                           |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accepted`  | the reaction was taken in                                                                                                                                                                                                                                                                      |
+| `duplicate` | an earlier delivery of the same event was handled                                                                                                                                                                                                                                              |
+| `ignored`   | the workspace has no usable connection or no route; the conversation has no thread yet, since a reaction starts none; the reaction is over the hourly limit; the bot itself reacted; or the emoji is on something other than a message, or on a message whose conversation Slack does not name |
 
 **A reaction over the hourly limit is lost.** The reactions in a conversation are counted together,
 apart from its messages, at the route's hourly rate. Past it the server log holds a warning, Slack
@@ -347,7 +347,7 @@ integer's rounded inward to whole numbers; bounds no value can meet are refused 
 the form is asked, on every channel), a text length bound as the text input's own (below), and every
 other shape (`pattern`, the email shape, an exclusive bound, a date bound or range,
 a selection count) by the platform on submit. A refused answer keeps the form open with what the
-person entered, and the reason stands under the failing field (*Enter a valid email address*, or the
+person entered, and the reason stands under the failing field (_Enter a valid email address_, or the
 caller's `wording.form.fields[name].invalid` when set), so the person corrects it in place. A reason that
 names no field stands under the first one.
 
@@ -359,8 +359,8 @@ names no field stands under the first one.
   caller's `wording.form.back` when set) returns to the fields with every entry kept; the review's
   own Submit sends the answer.
 - **A form that runs a check on submit**, or one submitted while a change is still being worked on,
-  shows *Sending your answer…* at once (the caller's `wording.status.sending` when set), and then what
-  came of it: *Your answer was sent.*, the review page where it was not shown yet, the fields again
+  shows _Sending your answer…_ at once (the caller's `wording.status.sending` when set), and then what
+  came of it: _Your answer was sent._, the review page where it was not shown yet, the fields again
   with what is wrong, or the reply `question_unavailable`.
 - **A field that appears only at Submit**, because the submitted values meet its condition, brings
   the form back with that field shown and every entry kept; the person fills it and submits again.
@@ -414,12 +414,12 @@ Slack-specific behaviour (the documented degrades):
   `maxLength` above Slack's 3000 limit is refused loudly at delivery, never truncated.
   Slack's `email`/`url` text elements accept no length bound, so a declared bound is not
   drawn on them — it stays enforced at the answer door.
-- **Buttons and title.** The open button reads `wording.form.open` (else *Fill form*, cap 75); the
+- **Buttons and title.** The open button reads `wording.form.open` (else _Fill form_, cap 75); the
   modal's submit reads the **last** page's `button_label` (else — for a form with no pages — the
-  caller's `wording.form.submit`, else *Submit*) — a non-terminal page's label is not drawn; the
-  close reads `wording.form.cancel` (else *Cancel*) and the title reads `wording.form.title` (else
-  *Please respond*), each capped at 24 characters. The review's button back to the fields reads
-  `wording.form.back` (else *Back*, cap 75). A `wording.choice.label` and a non-form ask's
+  caller's `wording.form.submit`, else _Submit_) — a non-terminal page's label is not drawn; the
+  close reads `wording.form.cancel` (else _Cancel_) and the title reads `wording.form.title` (else
+  _Please respond_), each capped at 24 characters. The review's button back to the fields reads
+  `wording.form.back` (else _Back_, cap 75). A `wording.choice.label` and a non-form ask's
   `wording.answer` controls draw nothing on Slack (inline choices, a text-link Tier-1 ask).
 - **Field placeholders.** A field's `wording.form.fields[name].choice_label` draws as the
   `placeholder` of that field's **select** (`static_select`/`multi_static_select`), capped
@@ -427,11 +427,11 @@ Slack-specific behaviour (the documented degrades):
   group has no placeholder slot, so it draws none. Absent, the select shows Slack's own
   default prompt.
 - **Yes/no words.** A boolean field's two radio options read
-  `wording.form.fields[name].true_label` and `false_label` (else *Yes* / *No*), each capped
+  `wording.form.fields[name].true_label` and `false_label` (else _Yes_ / _No_), each capped
   at Slack's 75-character option-text limit and refused loudly at send over it; the review
   readback shows the same words.
 - **Review line.** A review with nothing filled in reads `wording.form.review_empty` (else
-  *No answers to review yet.*).
+  _No answers to review yet._).
 - **Message lines.** A Tier-1 ask's link line and deadline line read `wording.lines.answer_link`
   (`{url}` filled with the callback URL) and `wording.lines.deadline` (`{deadline}` filled with the
   date and time in each reader's own zone); a Tier-2 ask composes `wording.lines.reply` and the
@@ -469,8 +469,8 @@ Slack-specific behaviour (the documented degrades):
   (`wording.form.fields[name].required` or `invalid` when set, else the `field_*` reply of the
   broken shape). A page-advance trigger has no event
   on Slack. When a reaction fails, or returns an update the modal cannot draw, the form keeps its
-  entries and shows the reply `form_update_failed`, *Sorry, this form could not be updated right
-  now. Please try again.* where the route sets no text of its own. Its optional `{reason}` token takes the reason a reaction raised as
+  entries and shows the reply `form_update_failed`, _Sorry, this form could not be updated right
+  now. Please try again._ where the route sets no text of its own. Its optional `{reason}` token takes the reason a reaction raised as
   `FormReactionError`, and is left empty for any other failure.
 - **Field errors.** The modal shows errors per field and no line over the whole form;
   a missing required value is the Slack client's own check.

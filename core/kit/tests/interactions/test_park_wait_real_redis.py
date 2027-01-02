@@ -17,7 +17,7 @@ import pytest
 
 from tai42_kit.clients.settings import RedisConnectionSettings
 
-from ..env_gated_tiers import require_real_redis  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_redis
 from .test_park_abort import (
     test_a_run_another_still_waits_on_goes_on_and_tells_that_one_alone,
     test_a_run_driven_as_nobody_is_left_waiting_on_it_is_asked_to_stop_and_ends,

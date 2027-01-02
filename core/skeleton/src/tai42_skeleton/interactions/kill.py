@@ -477,23 +477,6 @@ async def kill_members(
     return reached
 
 
-async def kill_parks_for_subject(
-    kind: str, key: str, *, reason: str, terminal: str = PARK_COMPLETION_FAILED
-) -> list[str]:
-    """Kill every park / running entry / waiting outcome addressed to ``(kind, key)`` across every scope.
-
-    The subject-erase entry: it walks the subject index for ``(kind, key)`` — reaching parks on
-    any scope the subject ever wrote under, not only a single thread index — and routes each member
-    through :func:`kill_park` with the door's ``terminal``. A no-op when the interactions store is
-    unconfigured. Idempotent, so a delete's own retry re-runs it cleanly. Returns the ids reached.
-    """
-    if not interactions_store_configured():
-        return []
-    store = InteractionStore(interactions_settings().key_prefix)
-    async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        return await kill_members(r, store, await store.subject_members(r, kind, key), reason=reason, terminal=terminal)
-
-
 async def kill_run_if_pending(run_delivery_id: str, *, reason: str, terminal: str = PARK_COMPLETION_FAILED) -> bool:
     """Take the run ``run_delivery_id`` down where a question of it is still pending; return whether it was.
 

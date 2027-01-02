@@ -6,7 +6,7 @@ This is the offline enumeration universe the CLI spec/parity tools and boot audi
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Protocol, cast
+from typing import Protocol, cast, override
 
 from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 from tai42_skeleton.app.route_registry.registry import route_registry
@@ -16,15 +16,17 @@ from tai42_skeleton.app.route_registry.route_action import (
     Handler,
     derive_route_action,
 )
+from tai42_skeleton.app.route_server import RouteServer
 
 
-class _SpecFastMCP:
+class _SpecFastMCP(RouteServer):
     """A no-op stand-in for FastMCP's ``custom_route``, used only for offline metadata capture.
 
     It returns the handler unchanged, so importing the router modules records
     their metadata without a booted server.
     """
 
+    @override
     def custom_route(
         self, path: str, methods: list[str], name: str | None, include_in_schema: bool
     ) -> Callable[[Handler], Handler]:
@@ -63,7 +65,7 @@ class _SpecApp:
         from tai42_skeleton.app.http import HttpSurface
 
         self._fast_mcp = _SpecFastMCP()
-        self.http = HttpSurface(self)  # type: ignore[arg-type]
+        self.http = HttpSurface(self)
         self.lifecycle = _SpecLifecycle()
 
     def effective_router_modules(self) -> None:
@@ -100,7 +102,7 @@ def _started_router_modules() -> list[str] | None:
 
     if not hasattr(tai42_app, "effective_router_modules"):
         return None
-    return cast("_RouterUniverseSource", tai42_app).effective_router_modules()
+    return cast(_RouterUniverseSource, tai42_app).effective_router_modules()
 
 
 def _import_all_router_modules() -> None:

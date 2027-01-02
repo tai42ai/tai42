@@ -56,7 +56,6 @@ from tai42_kit.conversations.pending_reply import (
     encode_correlation_record,
     read_correlation_record,
     release_pending_reply_for,
-    reserve_correlation_record,
     reserve_pending_reply,
     seconds_until,
 )
@@ -272,25 +271,9 @@ class WhatsAppCorrelationStore:
     The shared inbound-answer ladder uses ONLY this port surface (a non-destructive
     ``get`` peek and an idempotent ``release``). The channel keeps its richer decode
     state — ``options``/``schema``/``question``/``rejections`` — in the SAME stored
-    record and reads it through the adapter-private :func:`peek_pending`; this port
-    reads and writes the record's shared :class:`Correlation` part. ``set_correlation``
-    (used for conformance and by any port-only caller) writes a minimal text-ask-shaped
-    record — the rich deliver path uses :func:`reserve_pending` instead.
+    record, written by :func:`reserve_pending`, and reads it through the adapter-private
+    :func:`peek_pending`; this port reads the record's shared :class:`Correlation` part.
     """
-
-    async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
-        """Reserve ``key`` for ``entry`` with a ``ttl_seconds`` expiry unless it is held already.
-
-        True when it was free and is now held, False when a question is already pending for the pair.
-        """
-        async with whatsapp_redis() as redis:
-            return await reserve_correlation_record(
-                redis,
-                _pending_key(key),
-                entry,
-                ttl_seconds=ttl_seconds,
-                extras=_pending_extras(PendingQuestion(correlation=entry)),
-            )
 
     async def get_correlation(self, key: str) -> Correlation | None:
         """Return the pending record's port fields under ``key``, or ``None`` — a non-destructive peek."""

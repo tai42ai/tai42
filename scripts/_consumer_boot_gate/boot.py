@@ -418,7 +418,7 @@ def boot_consumer(
     port = _allocate_port()
     log_path = workdir / "serve.log"
     with log_path.open("w") as log_file:
-        proc = subprocess.Popen(  # noqa: S603 fixed, trusted argv; no shell and no user input
+        proc = subprocess.Popen(  # noqa: S603 - the server's command, which the gate builds itself
             [
                 str(tai),
                 "serve",

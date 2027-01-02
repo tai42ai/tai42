@@ -8,14 +8,18 @@ The app's request URLs and event subscriptions are set once at Slack by the oper
 needs no act there as it is made.
 """
 
+from importlib import import_module
+
 from tai42_contract.app import tai42_app
 
-import tai42_channel_slack.inbound  # noqa: F401  (route-registration side-effect)
 from tai42_channel_slack.channel import SlackChannel
 from tai42_channel_slack.channel_door import CHANNEL_NAME
 from tai42_channel_slack.connection import CONNECTOR_ID
 from tai42_channel_slack.connection_steps import CONNECTION_STEPS
 from tai42_channel_slack.probe import start_probe
+
+# Loaded for its effect alone: it registers both inbound doors.
+import_module("tai42_channel_slack.inbound")
 
 tai42_app.channels.register(CHANNEL_NAME, SlackChannel())
 tai42_app.connectors.register_connection_steps(CONNECTOR_ID, CONNECTION_STEPS)

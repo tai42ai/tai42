@@ -29,6 +29,7 @@ import socket
 import subprocess
 import sys
 from collections.abc import Callable
+from multiprocessing.spawn import get_command_line
 
 from tai42_contract.backend import PROCESS_PRELUDE_ENV
 
@@ -89,6 +90,12 @@ class PoolHost:
         self._process.wait()
 
 
+def _interpreter_flags() -> list[str]:
+    """The interpreter flags multiprocessing starts its own children with: its command line's, up to the ``-c``."""
+    command = get_command_line()
+    return command[1 : command.index("-c")]
+
+
 def _started_host_process(serve: str, rendezvous: int) -> subprocess.Popen[bytes]:
     """Start the host, which calls ``serve`` with the socket end ``rendezvous``, and send it the search path.
 
@@ -103,11 +110,10 @@ def _started_host_process(serve: str, rendezvous: int) -> subprocess.Popen[bytes
                 # The host reads its input as a plain interpreter; the owner's prelude may have made
                 # the process's sockets non-blocking.
                 os.set_blocking(hosts_input.fileno(), True)
-                process = subprocess.Popen(  # noqa: S603 fixed, trusted argv; no shell and no user input
+                process = subprocess.Popen(  # noqa: S603 - this interpreter, this module's own text and a function of the kit
                     [
                         sys.executable,
-                        # The interpreter flags multiprocessing passes its own children.
-                        *subprocess._args_from_interpreter_flags(),  # pyright: ignore[reportAttributeAccessIssue]
+                        *_interpreter_flags(),
                         "-c",
                         _HOST_COMMAND,
                         serve,

@@ -13,7 +13,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test } from '@playwright/test';
-import LeftOutReporter, { type LeftOutReporterOptions } from '@tai42/e2e-playwright-target/left-out-reporter';
+import LeftOutReporter, {
+  type LeftOutReporterOptions,
+} from '@tai42/e2e-playwright-target/left-out-reporter';
 
 const KEY = 'sk-left-out-test';
 const KINDS = [
@@ -51,16 +53,33 @@ test.describe('the left-out reporter', () => {
   });
 
   test.afterAll(async () => {
-    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      }),
+    );
     rmSync(scratch, { recursive: true, force: true });
   });
 
   /** Runs the fixture set against the stand-in target, writing its JUnit report and test output under the scratch directory. */
-  async function runFixture(name: string, spec: string, env: Record<string, string | undefined>): Promise<Run> {
+  async function runFixture(
+    name: string,
+    spec: string,
+    env: Record<string, string | undefined>,
+  ): Promise<Run> {
     const junitFile = join(scratch, `${name}.xml`);
     const child = spawn(
       process.execPath,
-      [CLI, 'test', '--config', join(FIXTURE, 'playwright.config.ts'), '--output', join(scratch, name), spec],
+      [
+        CLI,
+        'test',
+        '--config',
+        join(FIXTURE, 'playwright.config.ts'),
+        '--output',
+        join(scratch, name),
+        spec,
+      ],
       {
         cwd: FIXTURE,
         env: { ...process.env, ...env, PLAYWRIGHT_JUNIT_OUTPUT_FILE: junitFile, FORCE_COLOR: '0' },
@@ -87,7 +106,10 @@ test.describe('the left-out reporter', () => {
   }
 
   test('runs only the tests the target can serve and states each reason with its count', async () => {
-    const run = await runFixture('selection', 'selection.spec.ts', { TAI_E2E_TARGET: targetUrl, TAI_E2E_KEY: KEY });
+    const run = await runFixture('selection', 'selection.spec.ts', {
+      TAI_E2E_TARGET: targetUrl,
+      TAI_E2E_KEY: KEY,
+    });
 
     expect(run.code, run.output).toBe(0);
     expect(run.output).toContain(
@@ -108,7 +130,10 @@ test.describe('the left-out reporter', () => {
   });
 
   test('a run the target leaves nothing of finds no tests', async () => {
-    const run = await runFixture('empty', 'undeclared-only.spec.ts', { TAI_E2E_TARGET: targetUrl, TAI_E2E_KEY: KEY });
+    const run = await runFixture('empty', 'undeclared-only.spec.ts', {
+      TAI_E2E_TARGET: targetUrl,
+      TAI_E2E_KEY: KEY,
+    });
 
     expect(run.code, run.output).toBe(1);
     expect(run.output).toContain('2 tests: no needs declared: built-stack only');
@@ -118,7 +143,10 @@ test.describe('the left-out reporter', () => {
   test('a fact the target file provides is met', async () => {
     const file = join(scratch, 'stack.yml');
     writeFileSync(file, `url: ${targetUrl}\nkey_env: STACK_KEY\nprovides: [mutable]\n`);
-    const run = await runFixture('provided', 'declared-fact.spec.ts', { TAI_E2E_TARGET: file, STACK_KEY: KEY });
+    const run = await runFixture('provided', 'declared-fact.spec.ts', {
+      TAI_E2E_TARGET: file,
+      STACK_KEY: KEY,
+    });
 
     expect(run.code, run.output).toBe(0);
     expect(run.output).not.toContain('left out');
@@ -126,10 +154,15 @@ test.describe('the left-out reporter', () => {
   });
 
   test('a target that refuses the key fails the run, naming the variable that holds it', async () => {
-    const run = await runFixture('refused', 'selection.spec.ts', { TAI_E2E_TARGET: targetUrl, TAI_E2E_KEY: 'wrong' });
+    const run = await runFixture('refused', 'selection.spec.ts', {
+      TAI_E2E_TARGET: targetUrl,
+      TAI_E2E_KEY: 'wrong',
+    });
 
     expect(run.code, run.output).toBe(1);
-    expect(run.output).toContain(`the e2e target refused ${targetUrl}/api/system/kinds (401): set the login key in $TAI_E2E_KEY`);
+    expect(run.output).toContain(
+      `the e2e target refused ${targetUrl}/api/system/kinds (401): set the login key in $TAI_E2E_KEY`,
+    );
   });
 
   test('a run with no target leaves nothing out', async () => {

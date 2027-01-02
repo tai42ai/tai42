@@ -16,7 +16,7 @@ import ssl
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-import aiohttp  # pyright: ignore[reportMissingImports]
+import aiohttp
 from tai42_contract.sandbox import SandboxError
 
 # A ``tcp://``/``http://`` scheme carrying an mTLS control API. aiodocker composes its

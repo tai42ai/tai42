@@ -26,7 +26,7 @@ import pytest
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.jq_library import SUITE_JQ_LIBRARY, put_jq_library
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = [
     pytest.mark.needs("probe-tools", "store:redis", "mutable"),

@@ -74,6 +74,7 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import build_studio_setup_stack, build_studio_stack
 from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.oauth_idp import OAuthIdp
+from tai42_e2e.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e.pkgsource import FixturePackageIndex
 from tai42_e2e.procs import ProcessHandle
 from tai42_e2e.seeded_records import seed_sandbox_profile, seed_variable
@@ -82,8 +83,7 @@ from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import Infra, StackConfig, StackResources
 from tai42_e2e.variants import Variants
-from tai42_e2e.waiting import WaitTimeoutError, wait_for
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
+from tai42_e2e_waiting import WaitTimeoutError, wait_for
 
 
 class StudioRunnerSettings(BaseSettings):

@@ -7,7 +7,8 @@ template that overlaps epsilon's concrete ``(e2e-epsilon, ping)`` / ``(e2e-epsil
 open)`` GET routes, so installing theta after epsilon is a route collision until
 the operator remaps theta's base. The returned marker payload lets a test prove the
 theta handler answered — not the catch-all, which would 404 an ``/api/*`` path — so
-the route is ordered BEFORE the catch-all."""
+the route is ordered BEFORE the catch-all.
+"""
 
 from __future__ import annotations
 

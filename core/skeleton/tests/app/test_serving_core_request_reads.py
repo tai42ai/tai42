@@ -79,7 +79,7 @@ def test_a_build_step_read_before_its_core_exists_raises(monkeypatch: pytest.Mon
 
     def _build_serving_core() -> Any:
         # A build-step read of the serving core before the rebuild installed the generation's core.
-        app._tool_registry  # noqa: B018
+        _ = app._tool_registry
         return real_build_serving_core()
 
     async def run() -> None:

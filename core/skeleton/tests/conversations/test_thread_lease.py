@@ -63,7 +63,7 @@ from .fake_record_redis import FakeRecordRedis
 _THREAD = "bridge:line:+15550002222"
 
 
-class _NoLease:
+class _NoLease(ThreadTurnLease):
     """A lease disabled to no-op, used to show the lost update the mutex prevents."""
 
     @asynccontextmanager
@@ -201,7 +201,7 @@ async def test_headline_without_the_lease_loses_an_update(fake):
     # last write wins, dropping one turn's message.
     source = fixed_settings(ConversationsSettings())
     worker_a, worker_b = TurnCaps(source), TurnCaps(source)
-    worker_a._lease, worker_b._lease = _NoLease(), _NoLease()  # pyright: ignore[reportAttributeAccessIssue]
+    worker_a._lease, worker_b._lease = _NoLease(source), _NoLease(source)
     memory: dict[str, list[str]] = {"messages": []}
     spans: list[tuple[str, int, int]] = []
     order = count()
@@ -448,7 +448,7 @@ async def test_door_operator_send_blocks_behind_a_turn(fake, monkeypatch, delive
         owner="svc",
         route_name="line",
         door="channel:twilio",
-        target_kind="agent",  # pyright: ignore[reportArgumentType]
+        target_kind="agent",
         target_name="echo",
         runs_as="svc",
         our_identity="+15550001111",

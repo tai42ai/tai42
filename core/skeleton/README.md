@@ -257,11 +257,11 @@ unlinked conversation keeps its route-keyed thread byte-for-byte. Person linking
 
 Each `(target_kind, target_name)` may carry a `TargetConversationConfig`:
 
-| Field | Meaning |
-|---|---|
-| `multichannel` | `bool`, default `false`. Opts the target into person linking. With it off, `/link`, `/unlink` and any pair code reach the target as ordinary text — no behavior change. |
-| `greeting_template` | `str \| None`, default `None`. A first-contact greeting. `None` means no greeting; a blank string is refused — `null` is the spelling for "no greeting". |
-| `state_binding` | `StateBinding \| None`, default `None`. The state binding the route applies around each turn of its target, whatever its kind: its injections land in the turn's input before the turn (a tool's run input; a session's input `{text, attachments}`, which must stay one), and its updates evaluate over the turn's value after a clean end (a tool run's value; a session turn's last answer, its structured value where it gave one). A `subject_expr` may be omitted: the subject is then the turn's own conversation (the ambient door context's candidate of the state's declared subject kind). |
+| Field               | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `multichannel`      | `bool`, default `false`. Opts the target into person linking. With it off, `/link`, `/unlink` and any pair code reach the target as ordinary text — no behavior change.                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `greeting_template` | `str \| None`, default `None`. A first-contact greeting. `None` means no greeting; a blank string is refused — `null` is the spelling for "no greeting".                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `state_binding`     | `StateBinding \| None`, default `None`. The state binding the route applies around each turn of its target, whatever its kind: its injections land in the turn's input before the turn (a tool's run input; a session's input `{text, attachments}`, which must stay one), and its updates evaluate over the turn's value after a clean end (a tool run's value; a session turn's last answer, its structured value where it gave one). A `subject_expr` may be omitted: the subject is then the turn's own conversation (the ambient door context's candidate of the state's declared subject kind). |
 
 `greeting_template` may reference **only** the `{pairing_code}` placeholder; any
 other `{...}` field is refused at write time so a typo cannot render literally.
@@ -360,11 +360,11 @@ tools:
     module: tai42_skeleton.tools.builtin.get_pairing_code
 ```
 
-| Parameter | Meaning |
-|---|---|
-| `channel` | The registry channel name the conversation runs on (e.g. `telegram`). |
+| Parameter      | Meaning                                                                                |
+| -------------- | -------------------------------------------------------------------------------------- |
+| `channel`      | The registry channel name the conversation runs on (e.g. `telegram`).                  |
 | `our_identity` | The medium address the conversation is texted at — the route's identity for `channel`. |
-| `sender` | The address the code will link. |
+| `sender`       | The address the code will link.                                                        |
 
 It returns `{"code", "expires_at"}` and **nothing else** — no link and no wording;
 the operator composes the invite text themselves. Calling it again rotates the

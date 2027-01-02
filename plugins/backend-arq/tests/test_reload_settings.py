@@ -26,7 +26,7 @@ from tai42_backend_arq.worker import ArqWorkerRuntime
 @pytest.mark.usefixtures("redis_url")
 async def test_a_boot_worker_job_reads_the_reloaded_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ARQ_CALLBACK_TIMEOUT", "5")
-    settings_module.arq_settings.cache_clear()
+    reset_all_settings()
     runtime = ArqWorkerRuntime.from_args([])
     await runtime.build()
     boot_job = runtime.worker.functions["tool_execution"].coroutine
@@ -48,4 +48,4 @@ async def test_a_boot_worker_job_reads_the_reloaded_settings(monkeypatch: pytest
         await runtime.aclose()
         # Bind the one accessor back to the module the rest of the suite holds.
         cache_registry._CACHE_CLEARS[f"{settings_module.__name__}.arq_settings"].rebind(settings_module.ArqSettings)
-        settings_module.arq_settings.cache_clear()
+        reset_all_settings()

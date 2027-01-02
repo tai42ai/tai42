@@ -17,6 +17,7 @@ import sys
 import textwrap
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -24,8 +25,8 @@ from tai42_kit.compute.wire_sockets import EndNotReceivedError, wire_sockets
 from tai42_kit.process_testing import kill_process_group
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from ..backend.preludes import RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
-from ..descriptor_limit import at_descriptor_limit  # noqa: TID252 shared across the suite's packages
+from ..backend.preludes import RESHAPING_PRELUDES
+from ..descriptor_limit import at_descriptor_limit
 from .forked import fork_child, in_forked_process
 
 
@@ -51,12 +52,12 @@ def _closing_once(victim: socket.socket) -> Callable[[], None]:
 def _making_a_pair(close: Callable[[], None]) -> list[socket.socket]:
     real = socket.socketpair
 
-    def socketpair(*args: object, **kwargs: object) -> tuple[socket.socket, socket.socket]:
-        pair = real(*args, **kwargs)  # type: ignore[arg-type]
+    def socketpair(*args: Any, **kwargs: Any) -> tuple[socket.socket, socket.socket]:
+        pair = real(*args, **kwargs)
         close()
         return pair
 
-    socket.socketpair = socketpair  # type: ignore[assignment]
+    socket.socketpair = socketpair
     try:
         return list(wire_sockets.socketpair())
     finally:
@@ -70,15 +71,15 @@ def _receiving_an_end(close: Callable[[], None]) -> list[socket.socket]:
     socket.send_fds(client, [b"\0"], [theirs.fileno()])
     real = socket.socket.recvmsg
 
-    def recvmsg(self: socket.socket, *args: object) -> object:
+    def recvmsg(self: socket.socket, *args: Any) -> Any:
         close()
-        return real(self, *args)  # type: ignore[arg-type]
+        return real(self, *args)
 
-    socket.socket.recvmsg = recvmsg  # type: ignore[method-assign,assignment]
+    socket.socket.recvmsg = recvmsg
     try:
         _, received = wire_sockets.received(serving)
     finally:
-        socket.socket.recvmsg = real  # type: ignore[method-assign]
+        socket.socket.recvmsg = real
     return [serving, client, mine, theirs, *received]
 
 
@@ -91,11 +92,11 @@ def _closing_an_end(close: Callable[[], None]) -> list[socket.socket]:
             close()
         real(self)
 
-    socket.socket.close = closing  # type: ignore[method-assign]
+    socket.socket.close = closing
     try:
         wire_sockets.close(closed)
     finally:
-        socket.socket.close = real  # type: ignore[method-assign]
+        socket.socket.close = real
     return [other]
 
 

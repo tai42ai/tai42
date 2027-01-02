@@ -2,14 +2,14 @@
 
 The stack, in order: the caller's middlewares; the stop after the tools the caller named, where it
 named any; the step bound, which raises ``ModelCallLimitExceededError`` before a model request past
-``max_steps``; the history shaping for the provider; the context overflow, whose summary the summary
-model writes, the loop's own where none is given; the tool error handler; the structured rail; the
-watch on the loop's requests, innermost. The system prompt is the instructions, each run's and never
-entering the thread, and every request carries every tool with its description and arguments. On a
-thread, each tool call of the thread's last model answer that has no tool message is answered as
-interrupted before messages are written, and a run given no messages goes on from the thread as it
-stands. A run with no thread stores nothing, neither of its own nor in the thread of a run whose
-tool made it.
+``max_steps``; the context overflow, whose summary the summary model writes, the loop's own where
+none is given; the tool error handler; the structured rail; the history shaping for the provider,
+which every request the loop sends passes, a re-ask of the rail among them; the watch on the loop's
+requests, innermost. The system prompt is the instructions, each run's and never entering the
+thread, and every request carries every tool with its description and arguments. On a thread, each
+tool call of the thread's last model answer that has no tool message is answered as interrupted
+before messages are written, and a run given no messages goes on from the thread as it stands. A
+run with no thread stores nothing, neither of its own nor in the thread of a run whose tool made it.
 """
 
 from __future__ import annotations
@@ -231,7 +231,6 @@ async def build_model_loop(
         # After the caller's, which may still pause the run on a tool's result.
         *([StopAfterTools(stop_after)] if stop_after else []),
         bound,
-        *history_middlewares(provider),
         *await context_overflow_middlewares(
             llm,
             system_prompt=instructions,
@@ -241,6 +240,7 @@ async def build_model_loop(
         ),
         ToolErrorMiddleware(on_error),
         *([rail] if rail is not None else []),
+        *history_middlewares(provider),
         requests,
     ]
     graph = create_agent(

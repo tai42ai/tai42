@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 CONNECTOR_ID = "telegram"
 
 #: The credential field holding a bot's token, on either way of connecting.
-BOT_TOKEN_FIELD = "bot_token"  # noqa: S105 a field's key, not a secret value
+BOT_TOKEN_FIELD = "bot_token"  # noqa: S105 - the key a connection keeps its bot's token under
 
 
 class _TelegramOwn(own_model_of(TelegramSettings, fields=("option_tap_ttl_seconds",))):

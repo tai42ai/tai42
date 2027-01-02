@@ -29,11 +29,12 @@ import tai42_kit.doors
 from starlette.requests import Request
 from tai42_contract.accounts import OwnedChoice
 from tai42_contract.accounts.errors import LastAdminError, PrincipalEndRefusedError
-from tai42_contract.app import HostedUiPaths
+from tai42_contract.app import HostedUiPaths, tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.errors import CompletionOwedError
 from tai42_kit.clients import PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 from tai42_kit.db import MigrationEntry, apply_migrations, component_store_settings
 from tai42_kit.plugins.testing import RecordingLifecycle
 from tai42_kit.settings import reset_all_settings
@@ -104,18 +105,11 @@ class _FakeHttp:
 
 
 class _FakeAccounts:
-    """The ``tai42_app.accounts`` facet: resolves the current epoch's recorded provider
-    instance by name (``wire`` records ``accounts-postgres`` here), so the routes'
-    ``service.provider_settings`` resolution finds the provider under test, and answers
-    the credential the gate verified (``verified``, set by a test through
-    :func:`gate_verified`)."""
+    """The ``tai42_app.accounts`` facet: answers the credential the gate verified (``verified``, set by
+    a test through :func:`gate_verified`)."""
 
     def __init__(self) -> None:
-        self.providers: dict[str, object] = {}
         self.verified: str | None = None
-
-    def active_provider(self, name: str) -> object:
-        return self.providers.get(name)
 
     def authenticated_credential(self, request: object) -> str | None:
         return self.verified
@@ -130,21 +124,12 @@ class _FakeApp:
 
 _fake_app = _FakeApp()
 
-from tai42_contract.app import tai42_app  # noqa: E402
-
 tai42_app.bind(_fake_app)
 
 
 def gate_verified(credential: str | None) -> None:
     """Declare ``credential`` the one the access-control gate verified for the next requests."""
     _fake_app.accounts.verified = credential
-
-
-def record_provider_settings(settings: object) -> None:
-    """Record a provider carrying ``settings`` as the current epoch's active accounts
-    provider, so ``service.provider_settings()`` resolves them through the accounts facet
-    (replacing the deleted module holder)."""
-    _fake_app.accounts.providers["accounts-postgres"] = types.SimpleNamespace(settings=settings)
 
 
 def reimport_recording_doors(monkeypatch: pytest.MonkeyPatch, module: str) -> list[DoorDeclaration]:
@@ -175,7 +160,7 @@ class FakeUniqueViolation(psycopg.errors.UniqueViolation):
         self._constraint = constraint_name
 
     @property
-    def diag(self) -> Any:  # type: ignore[override]
+    def diag(self) -> Any:
         return types.SimpleNamespace(constraint_name=self._constraint)
 
 
@@ -190,8 +175,8 @@ class FakeCursor:
     async def __aexit__(self, *exc: object) -> bool:
         return False
 
-    async def execute(self, sql: str, params: Any = None) -> None:
-        self._pg.executed.append((sql, params))
+    async def execute(self, query: Query, params: Any = None) -> None:
+        self._pg.executed.append((statement_text(query), params))
         error = self._pg.pop_error()
         if error is not None:
             raise error
@@ -226,8 +211,8 @@ class FakeConn:
     def transaction(self) -> FakeConn:
         return self
 
-    async def execute(self, sql: str, params: Any = None) -> None:
-        self._pg.executed.append((sql, params))
+    async def execute(self, query: Query, params: Any = None) -> None:
+        self._pg.executed.append((statement_text(query), params))
         error = self._pg.pop_error()
         if error is not None:
             raise error
@@ -681,19 +666,17 @@ def _isolate_registries():
 
 @pytest.fixture(autouse=True)
 def _reset_plugin_state():
-    """Reset the settings cache, the hash gate, and the settings holder so an
+    """Reset the settings cache, the hash gate, and the verified credential so an
     env-dependent test starts clean and never leaks into the next."""
     from tai42_accounts_postgres import hashing
     from tai42_accounts_postgres.settings import accounts_settings
 
     accounts_settings.cache_clear()
     hashing.reset_hash_gate()
-    _fake_app.accounts.providers.clear()
     _fake_app.accounts.verified = None
     yield
     accounts_settings.cache_clear()
     hashing.reset_hash_gate()
-    _fake_app.accounts.providers.clear()
     _fake_app.accounts.verified = None
 
 
@@ -738,23 +721,18 @@ def admin() -> FakeAdminServices:
 
 @pytest.fixture
 def wire(monkeypatch, users_store, sessions_store, invites_store, admin):
-    """Wire the in-memory stores + injected services into the plugin and populate
-    the settings holder. Returns the pieces for assertions."""
+    """Wire the in-memory stores into the plugin. Returns the pieces for assertions."""
     from tai42_accounts_postgres import service
 
     monkeypatch.setattr(service, "users_store", lambda: users_store)
     monkeypatch.setattr(service, "sessions_store", lambda: sessions_store)
     monkeypatch.setattr(service, "invites_store", lambda: invites_store)
-    settings = FakeProviderSettings(redis=object(), admin=admin)
-    # Record a provider instance carrying these settings as the active provider, so
-    # ``service.provider_settings()`` resolves them through the accounts facet.
-    _fake_app.accounts.providers["accounts-postgres"] = types.SimpleNamespace(settings=settings)
     return types.SimpleNamespace(
         users=users_store,
         sessions=sessions_store,
         invites=invites_store,
         admin=admin,
-        settings=settings,
+        settings=FakeProviderSettings(redis=object(), admin=admin),
     )
 
 

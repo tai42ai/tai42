@@ -15,15 +15,16 @@ import posixpath
 import tarfile
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, ClassVar, LiteralString, cast
+from types import CoroutineType
+from typing import Any, ClassVar, LiteralString, NoReturn, cast, override
 
 import psycopg
 import pytest
 from psycopg import sql
 from pydantic import JsonValue
+from starlette.requests import Request
 from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.interactions import AskAnswer, MediaKind, MediaNotFoundError
@@ -933,12 +934,14 @@ async def turn_row(session_id: str, number: int) -> RunRow:
     return row
 
 
-class LeavingReader:
+class LeavingReader(Request):
     """An attach's reader that leaves after its first live read."""
 
     def __init__(self) -> None:
+        super().__init__({"type": "http"})
         self.reads = 0
 
+    @override
     async def is_disconnected(self) -> bool:
         self.reads += 1
         return self.reads > 1
@@ -948,7 +951,7 @@ async def attached_frames(session_id: str, after: int = 0) -> list[dict[str, Any
     """The frames an attach to ``session_id`` after ``after`` reads, decoded, its reader leaving after one live read."""
     record = await read_record(session_id)
     assert record is not None
-    frames = [frame async for frame in attach_frames(LeavingReader(), record, after)]  # type: ignore[arg-type]
+    frames = [frame async for frame in attach_frames(LeavingReader(), record, after)]
     return [json.loads(frame.split("data: ", 1)[1]) for frame in frames if "data: " in frame]
 
 
@@ -1041,7 +1044,7 @@ def no_asker(call_id: str) -> SessionAsker:
 
 def call_held_between[**P, R](
     entered: asyncio.Event, released: asyncio.Event, call: Callable[P, Awaitable[R]]
-) -> Callable[P, Awaitable[R]]:
+) -> Callable[P, CoroutineType[Any, Any, R]]:
     """``call`` held as it is entered: ``entered`` set, then ``released`` waited for before ``call`` runs."""
 
     async def held(*args: P.args, **kwargs: P.kwargs) -> R:
@@ -1114,10 +1117,8 @@ def the_first_append_of_fails(monkeypatch: pytest.MonkeyPatch, named: str) -> Ru
 def fenced_writes_fail(monkeypatch: pytest.MonkeyPatch, failure: BaseException) -> None:
     """Have every fenced write of any hold raise ``failure`` as it opens."""
 
-    @asynccontextmanager
-    async def failing(token: str, fence_ids: tuple[str, ...]) -> AsyncIterator[None]:
+    def failing(token: str, fence_ids: tuple[str, ...]) -> NoReturn:
         raise failure
-        yield
 
     monkeypatch.setattr(held_module, "fenced_write", failing)
 

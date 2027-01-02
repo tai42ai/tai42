@@ -13,7 +13,7 @@ def test_cannot_instantiate_without_validation() -> None:
     """The abstract ``validation`` method blocks a registry that does not
     implement it from being instantiated."""
     with pytest.raises(TypeError):
-        BaseRegistry()  # type: ignore[abstract]
+        BaseRegistry()  # pyright: ignore[reportAbstractUsage] - the refused construction is what is tested
 
 
 def test_incomplete_subclass_still_abstract() -> None:
@@ -21,7 +21,7 @@ def test_incomplete_subclass_still_abstract() -> None:
         pass
 
     with pytest.raises(TypeError):
-        Incomplete()  # type: ignore[abstract]
+        Incomplete()  # pyright: ignore[reportAbstractUsage] - a subclass without the method is built to be refused
 
 
 def test_concrete_subclass_instantiates_and_runs_validation() -> None:

@@ -20,8 +20,9 @@ from tai42_contract.channels import (
     ChannelInputError,
     ChannelSettlement,
     SendOutcome,
+    SettlementEnd,
 )
-from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
+from tai42_contract.interactions import AnswerFormat, AnswerMismatchPolicy, InteractionRequest, InteractionResponse
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import poll_until, wait_reached
 
@@ -52,7 +53,7 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
 
 @pytest.fixture
 def ledger(monkeypatch) -> list[Any]:
-    return record_settles(monkeypatch)  # type: ignore[return-value]
+    return record_settles(monkeypatch)
 
 
 @pytest.fixture
@@ -123,12 +124,12 @@ async def _deliver(wired, channel: _ScriptedChannel, window: DeadlineWindow, *, 
     )
 
 
-def _settled(window: DeadlineWindow, end: str) -> tuple[str, ChannelSettlement]:
+def _settled(window: DeadlineWindow, end: SettlementEnd) -> tuple[str, ChannelSettlement]:
     settlement = ChannelSettlement(
         interaction_id=_IID,
         recipient="r1",
         timeout_at=window.timeout_at,
-        end=end,  # type: ignore[arg-type]
+        end=end,
     )
     return ("neutral", settlement)
 
@@ -256,7 +257,7 @@ async def test_an_ask_left_undelivered_reports_its_delivery_over_and_clears_what
         format_payload=None,
         stored_media=None,
         payload=None,
-        on_mismatch=None,  # type: ignore[arg-type]
+        on_mismatch=AnswerMismatchPolicy.RETRY,
         sensitive=False,
         channel="neutral",
         recipient="r1",

@@ -40,7 +40,7 @@ def _event_record(message_id: str = "e1", *, thread_id: str = "bridge:line:t1", 
         "updated_at": now,
     }
     fields.update(over)
-    return ConversationRecord(**fields)  # type: ignore[arg-type]
+    return ConversationRecord(**fields)
 
 
 # -- the event dedupe family --------------------------------------------------

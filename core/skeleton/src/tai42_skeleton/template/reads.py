@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, cast
+from typing import Any, cast, override
 
 from jinja2 import Environment, FunctionLoader
 from jinja2 import Template as JinjaTemplate
@@ -32,16 +32,6 @@ def template_reads() -> Iterator[set[str]]:
     token = _READS.set((*_READS.get(), reads))
     try:
         yield reads
-    finally:
-        _READS.reset(token)
-
-
-@contextmanager
-def unrecorded_reads() -> Iterator[None]:
-    """A block whose renders no enclosing :func:`template_reads` block records; a block opened inside still does."""
-    token = _READS.set(())
-    try:
-        yield
     finally:
         _READS.reset(token)
 
@@ -67,6 +57,7 @@ class StoredText(JinjaTemplate):
 
     names: frozenset[str] = frozenset()
 
+    @override
     def _get_default_module(self, ctx: Context | None = None) -> TemplateModule:
         """The text as the module an import binds, made at every import.
 
@@ -85,7 +76,8 @@ class StoredTextLoader(FunctionLoader):
         super().__init__(load)
         self._names_of = names_of
 
-    def load(self, environment: Environment, name: str, globals: Any = None) -> StoredText:  # noqa: A002 - jinja's own parameter name
+    @override
+    def load(self, environment: Environment, name: str, globals: Any = None) -> StoredText:
         """Compile the text ``name`` and note the names it holds."""
         source, filename, uptodate = self.get_source(environment, name)
         code = environment.compile(source, name, filename)
@@ -120,21 +112,24 @@ class RecordingEnvironment(SandboxedEnvironment):
         self._check_load = check_load
         self._on_loaded = on_loaded
 
-    def _load_template(self, name: str, globals: Any) -> JinjaTemplate:  # noqa: A002 - jinja's own parameter name
+    @override
+    def _load_template(self, name: str, globals: Any) -> JinjaTemplate:
         """Ask ``check_load`` of ``name``, then resolve it from the engine's cache or its loader."""
         self._check_load(name, _NAMING.get())
         template = cast(StoredText, super()._load_template(name, globals))
         self._on_loaded(name, template.names)
         return template
 
-    def get_template(self, name: Any, parent: str | None = None, globals: Any = None) -> JinjaTemplate:  # noqa: A002 - jinja's own parameter name
+    @override
+    def get_template(self, name: Any, parent: str | None = None, globals: Any = None) -> JinjaTemplate:
         """Record ``name`` (a template name, not an already-loaded template), then resolve it."""
         if isinstance(name, str):
             record_template_read(name)
         with _named_by(parent):
             return super().get_template(name, parent, globals)
 
-    def select_template(self, names: Any, parent: str | None = None, globals: Any = None) -> JinjaTemplate:  # noqa: A002 - jinja's own parameter name
+    @override
+    def select_template(self, names: Any, parent: str | None = None, globals: Any = None) -> JinjaTemplate:
         """Record every name in ``names``, then resolve the first that exists."""
         if not isinstance(names, str):
             for candidate in names:

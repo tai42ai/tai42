@@ -8,8 +8,10 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
-from typing import Any, Final, LiteralString
+from typing import Any, Final
 
+from psycopg import sql
+from psycopg.abc import QueryNoTemplate
 from pydantic import ValidationError
 from tai42_contract.publications import PublicationOwnership, PublicationSettings, PublicationVersionBody
 from tai42_contract.versioning import VersionedStoreTransaction
@@ -37,16 +39,16 @@ from tai42_skeleton.versioning.restore_checks import (
 
 PUBLICATION_DOCUMENT_KIND: Final = "publication"
 
-_SELECT_RECORDS: Final = (
+_SELECT_RECORDS: Final = sql.SQL(
     "SELECT d.id, d.name, d.ownership, d.active_version, v.body FROM versioned_documents d "
     "JOIN versioned_document_versions v ON v.document_id = d.id AND v.version = d.active_version "
     "WHERE d.kind = %s AND d.is_active "
 )
-_SELECT_NAMED: Final = _SELECT_RECORDS + "AND d.name = %s"
-_SELECT_BY_DOMAIN: Final = (
-    f"{_SELECT_RECORDS}AND d.id = (SELECT document_id FROM publication_settings WHERE domain = %s)"  # noqa: S608 constant columns
+_SELECT_NAMED: Final = _SELECT_RECORDS + sql.SQL("AND d.name = %s")
+_SELECT_BY_DOMAIN: Final = _SELECT_RECORDS + sql.SQL(
+    "AND d.id = (SELECT document_id FROM publication_settings WHERE domain = %s)"
 )
-_SELECT_ALL: Final = _SELECT_RECORDS + "ORDER BY d.name"
+_SELECT_ALL: Final = _SELECT_RECORDS + sql.SQL("ORDER BY d.name")
 _SELECT_BY_PREVIEW: Final = (
     "SELECT v.version, v.body, v.tags, v.created_at, v.version = d.active_version FROM versioned_documents d "
     "JOIN versioned_document_versions v ON v.document_id = d.id WHERE d.id = %s AND v.body ->> 'preview' = %s"
@@ -83,13 +85,13 @@ def _record_of(document: DocumentRecord, body: PublicationVersionBody) -> Public
     return PublicationRecord(document.id, document.name, _ownership_of(document.name, document.ownership), live)
 
 
-async def _rows(query: LiteralString, params: tuple[object, ...]) -> list[Any]:
+async def _rows(query: QueryNoTemplate, params: tuple[object, ...]) -> list[Any]:
     async with owned_rows_pool("publication store") as pool, read_connection(pool) as conn, conn.cursor() as cur:
         await cur.execute(query, params)
         return await cur.fetchall()
 
 
-async def _records(query: LiteralString, *params: object) -> list[PublicationRecord]:
+async def _records(query: QueryNoTemplate, *params: object) -> list[PublicationRecord]:
     return [
         PublicationRecord(
             document_id, name, _ownership_of(name, ownership), ActiveVersion(document_id, version, read_body(body))

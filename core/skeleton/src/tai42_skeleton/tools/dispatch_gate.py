@@ -58,7 +58,7 @@ async def enforce_dispatch_gate(app: TaiMCP, key: str) -> ConnectorUse | None:
     ``fenced``/``secret`` tool a non-administrator runs. Returns the use of the connector it read for
     a mounted server's tool, ``None`` where it read none.
     """
-    # Deferred: the preset's use check imports the tool binding, which imports this seam.
+    # Deferred: the presets package imports the tool binding, which imports this seam.
     from tai42_skeleton.presets.usable import assert_dispatch_usable
 
     _refuse_a_caller_door_with_no_caller(key)

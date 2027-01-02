@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable
 
-from aiodocker.execs import Exec  # pyright: ignore[reportMissingImports]
+from aiodocker.execs import Exec
 from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentPackages, SandboxError
 from tai42_kit.sandbox import MARKER_WORKSPACE, EnvironmentTemplate
 from tai42_kit.sandbox.ledger import SessionRow

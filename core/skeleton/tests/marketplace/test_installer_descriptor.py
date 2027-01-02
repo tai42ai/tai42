@@ -17,6 +17,7 @@ NOTHING but its manifest entries: no pip runs, no migrations, no package removal
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -25,14 +26,14 @@ from tai42_kit.clients.background_end import wait_for_background_ends
 from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.connectors.service.connection_service import letting_go
+from tai42_skeleton.marketplace.environments.settings import configured_plugins_dir
 from tai42_skeleton.marketplace.errors import InstallStateError, RegistryResponseError
 from tai42_skeleton.marketplace.installer import Installer
 from tai42_skeleton.marketplace.manifest_patch import apply_provides
 
 from ..connectors.conftest import CID, CID2
 from ._connector_stores import ConnectorStores
-from ._installer_env_fakes import FakeFleetLock, Harness
-from ._installer_fakes import no_name_held
+from ._installer_env_fakes import Harness
 from ._specs import connector_item, make_resolved, make_spec
 
 
@@ -42,7 +43,7 @@ class _NeverPip:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
 
-    async def __call__(self, args: list[str]) -> str:
+    async def __call__(self, args: list[str], /, *, env: Mapping[str, str] | None = None) -> str:
         self.calls.append(args)
         raise AssertionError(f"pip must not run for a descriptor-only spec, got: {args}")
 
@@ -73,7 +74,7 @@ def _spec_resolved(spec, *, version: str | None = None, **overrides):
 def _descriptor_harness() -> tuple[Harness, _NeverPip]:
     h = Harness()
     pip = _NeverPip()
-    h.pip = pip  # type: ignore[assignment]
+    h.pip = pip
     return h, pip
 
 
@@ -85,15 +86,7 @@ def _installed_manifest(spec: PluginSpec) -> dict[str, Any]:
 
 
 def _installer(h: Harness) -> Installer:
-    return Installer(
-        registry=h.registry,  # type: ignore[arg-type]
-        pip_runner=h.pip,  # type: ignore[arg-type]
-        store=h.store,  # type: ignore[arg-type]
-        config_service=h.svc,  # type: ignore[arg-type]
-        fleet_lock=FakeFleetLock(),
-        config_manager=h.cm,  # type: ignore[arg-type]
-        name_holders=no_name_held,
-    )
+    return h.installer(plugins_dir=configured_plugins_dir)
 
 
 @pytest.fixture
@@ -360,13 +353,13 @@ async def test_descriptor_install_attribution_failure_reverses_the_manifest_patc
     async def _failing_reload(persisted: Any) -> Any:
         # Runs AFTER the manifest persist committed: snapshot the just-added connector and the
         # row, then fail this one reload to drive the reversal.
-        h.svc.converge = converge  # type: ignore[method-assign]
+        h.svc.converge = converge
         captured["connectors"] = [c["connector"]["id"] for c in h.cm._manifest.get("connectors", [])]
         captured["rows"] = list(h.store.rows)
         result = await converge(persisted)
         raise FleetBroadcastError("reload_config", result.fleet, RuntimeError("reload failed"))
 
-    h.svc.converge = _failing_reload  # type: ignore[method-assign]
+    h.svc.converge = _failing_reload
 
     with pytest.raises(FleetBroadcastError, match="reload failed"):
         await _installer(h).install(spec.ref)

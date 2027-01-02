@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, override
 
 import pytest
 
@@ -28,7 +28,7 @@ from tai42_kit.net.name_lookup_testing import lookup_answering
 from tai42_kit.net.url_guard import UrlGuardError
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking
 
-from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
+from ..loopback import closed_loopback_port
 from .conftest import UNPACKED_BYTES, EncodedServer, enable_url_guard, peak_memory_of, record_async_clients
 
 # The pause between the drip mode's bytes: the slow body the server sends, cut short when the server stops.
@@ -87,7 +87,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     do_POST = _route
     do_DELETE = _route
 
-    def log_message(self, *args: Any) -> None:
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
 

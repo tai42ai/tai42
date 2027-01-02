@@ -43,7 +43,7 @@ _USAGE: Final = f"usage: {' '.join(ENGINE_COMMAND)} " + " | ".join(
 )
 
 
-class _ForkRefused(Exception):  # noqa: N818 - the word of what the command did
+class _ForkRefusedError(Exception):
     """The conversation has no point to copy up to; the text is the one a person reads."""
 
 
@@ -113,14 +113,14 @@ def _copy_conversation(turn: int | None) -> str:
             )
         )
     except NoTurnPointError as refusal:
-        raise _ForkRefused(str(refusal)) from refusal
+        raise _ForkRefusedError(str(refusal)) from refusal
 
 
 def _print_result(act: Callable[[], str]) -> int:
     """Print the line ``act`` returns, nothing where it is empty; a failure is ``EXIT_FAILED``, its text on stderr."""
     try:
         line = act()
-    except (_ForkRefused, RedactionFailed) as failure:
+    except (_ForkRefusedError, RedactionFailed) as failure:
         # Their text is whole, the cause's type in it where it has one.
         sys.stderr.write(f"{failure}\n")
         return EXIT_FAILED

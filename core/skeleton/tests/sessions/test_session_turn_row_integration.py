@@ -17,6 +17,7 @@ from tai42_contract.agent_kinds import (
     ErrorEvent,
     FinalMessage,
     HoldEnded,
+    KindEvent,
     KindFailure,
     MessageFinalEvent,
     ResolvedInput,
@@ -26,6 +27,7 @@ from tai42_contract.agent_kinds import (
     WorkFinished,
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
+from tests.operations.sessions._kinds import kind_events
 
 from tai42_skeleton.operations.sessions import get_session, stop_session
 from tai42_skeleton.runs.models import RunIndexFilter, RunRow, RunScope
@@ -187,7 +189,7 @@ async def _emitting_a_refused_event(rt: SessionRuntime, turn_input: ResolvedInpu
 async def test_a_failed_turn_s_row_carries_the_text_of_its_failure_s_error(
     world: SessionWorld, failing: Callable[..., AsyncIterator[Any]]
 ) -> None:
-    world.kind.turn = failing  # type: ignore[method-assign]
+    world.kind.turn = failing
     session_id = await world.opened()
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
@@ -202,7 +204,7 @@ async def test_a_turn_that_wrote_an_error_and_did_not_fail_carries_none_on_its_r
     async def recovering(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
         yield ErrorEvent(data=KindFailure(code="tool_failed", message="a tool failed"))
 
-    world.kind.turn = recovering  # type: ignore[method-assign]
+    world.kind.turn = recovering
     session_id = await world.opened()
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
@@ -215,17 +217,17 @@ async def test_a_turn_that_wrote_an_error_and_did_not_fail_carries_none_on_its_r
 async def test_a_stopped_turn_whose_kind_raised_carries_no_error_on_its_row(world: SessionWorld) -> None:
     running, interrupted = asyncio.Event(), asyncio.Event()
 
-    async def raising_at_its_interrupt(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+    async def raising_at_its_interrupt(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
         running.set()
         await park_until(interrupted)
-        raise RuntimeError("the engine was interrupted")
-        yield  # pragma: no cover - makes this a generator
+        async for event in kind_events(then=RuntimeError("the engine was interrupted")):
+            yield event
 
     async def interrupt(rt: SessionRuntime) -> None:
         interrupted.set()
 
-    world.kind.turn = raising_at_its_interrupt  # type: ignore[method-assign]
-    world.kind.interrupt = interrupt  # type: ignore[method-assign]
+    world.kind.turn = raising_at_its_interrupt
+    world.kind.interrupt = interrupt
     session_id = await world.opened()
     await world.send(session_id, "hi")
     await asyncio.wait_for(running.wait(), WAIT_TIMEOUT_S)

@@ -52,6 +52,7 @@ from tai42_contract.states import (
 from tai42_contract.template import TemplatedText
 
 from ._helpers import protocol_members
+from ._refusals import assert_frozen
 
 
 def _subject(**overrides: object) -> dict[str, object]:
@@ -71,8 +72,7 @@ def test_subject_accepts_a_valid_shape_and_is_frozen():
         "thread",
         "t-1",
     )
-    with pytest.raises(ValidationError):
-        subject.key = "other"  # type: ignore[misc]
+    assert_frozen(subject)
 
 
 def test_subject_equality_is_all_four_fields():
@@ -347,8 +347,7 @@ def test_state_context_carries_a_door_name_and_is_frozen():
     assert ctx.candidates is not None
     assert ctx.candidates.by_kind == {PERSON_KIND: "p-1"}
     assert ctx.thread == "t-1"
-    with pytest.raises(ValidationError):
-        ctx.actor = "x"  # type: ignore[misc]
+    assert_frozen(ctx)
     with pytest.raises(ValidationError):
         StateContext.model_validate({"door": "", "candidates": ctx.candidates.model_dump(), "thread": None})
 
@@ -439,8 +438,7 @@ def test_state_batch_write_accepts_an_ops_item_and_is_frozen():
     )
     assert item.template_jq is None
     assert item.input is None
-    with pytest.raises(ValidationError):
-        item.op_id = "other"  # type: ignore[misc]
+    assert_frozen(item)
 
 
 def test_state_batch_write_accepts_a_template_jq_item_with_input():
@@ -520,11 +518,13 @@ def test_writes_page_wraps_items_and_a_keyset_cursor():
 def test_declaration_served_updated_at_is_optional_and_refused_shape_stays_forbid():
     # ``updated_at`` is a served-only timestamp: absent on a client write, present on a read.
     assert StateDeclaration(name="s", subject_kinds=["thread"], default_subject_kind="thread").updated_at is None
-    served = StateDeclaration(
-        name="s",
-        subject_kinds=["thread"],
-        default_subject_kind="thread",
-        updated_at="2026-09-06T00:00:00Z",  # type: ignore[arg-type]
+    served = StateDeclaration.model_validate(
+        {
+            "name": "s",
+            "subject_kinds": ["thread"],
+            "default_subject_kind": "thread",
+            "updated_at": "2026-09-06T00:00:00Z",
+        }
     )
     assert served.updated_at is not None
 
@@ -558,7 +558,7 @@ def test_attach_body_options_default_empty_and_round_trip():
 
 def test_attach_body_still_refuses_an_unknown_key():
     with pytest.raises(ValidationError):
-        AttachBody(bogus=1)  # type: ignore[call-arg]
+        AttachBody.model_validate({"bogus": 1})
 
 
 def test_attach_reconcile_context_is_frozen_and_defaults_options():
@@ -599,8 +599,7 @@ def test_attach_reconcile_context_is_frozen_and_defaults_options():
     assert ctx.operation == "attach"
     assert ctx.path == ["notes"]
     assert ctx.parameters == {"limit": 3}
-    with pytest.raises(AttributeError):
-        ctx.operation = "update_declarations"  # type: ignore[misc]
+    assert_frozen(ctx)
 
 
 # --------------------------------------------------------------------------- #
@@ -610,8 +609,7 @@ def test_record_validation_round_trips_and_is_frozen():
     fit = RecordValidation(fits=True)
     assert fit.fits is True
     assert fit.reasons == []
-    with pytest.raises(ValidationError):
-        fit.fits = False  # type: ignore[misc]
+    assert_frozen(fit)
     misfit = RecordValidation(fits=False, reasons=[ValidationReason(path="$.n", message="is not of type 'integer'")])
     assert [(r.path, r.message) for r in misfit.reasons] == [("$.n", "is not of type 'integer'")]
 

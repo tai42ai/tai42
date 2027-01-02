@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -76,7 +76,7 @@ def test_a_text_names_the_session_whose_words_it_is() -> None:
         pytest.param({"structured": {"k": 1}}, id="a structured output"),
     ],
 )
-def test_a_catalogue_line_names_no_session_and_carries_no_structured_output(fields: dict[str, object]) -> None:
+def test_a_catalogue_line_names_no_session_and_carries_no_structured_output(fields: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="names no session"):
         SessionReply(
             reply_id="r",
@@ -85,7 +85,7 @@ def test_a_catalogue_line_names_no_session_and_carries_no_structured_output(fiel
             text=None,
             inbound_kind="message",
             line="error",
-            **fields,  # type: ignore[arg-type]
+            **fields,
         )
 
 

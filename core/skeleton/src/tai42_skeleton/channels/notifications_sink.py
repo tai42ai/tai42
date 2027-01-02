@@ -60,6 +60,7 @@ from tai42_skeleton.interactions.settings import (
     interactions_settings,
     interactions_store_configured,
 )
+from tai42_skeleton.operations.errors import NotSupportedError
 
 # The deployment-wide feed: ``{key_prefix}notifications:feed``.
 _DEPLOYMENT_FEED_SUFFIX = "notifications:feed"
@@ -257,12 +258,7 @@ async def record_notification(
     """
     # The in-app feed is interactions-Redis-backed, so every feed write refuses with
     # the feature's named 501 when the store is unconfigured — this is the sole writer
-    # of the feed, so no path reaches an absent store and opaquely 500s. The
-    # NotSupportedError import is function-local: the operations package pulls in the app
-    # surface, which imports back through this channels module, so a module-level import
-    # would cycle.
-    from tai42_skeleton.operations import NotSupportedError
-
+    # of the feed, so no path reaches an absent store and opaquely 500s.
     if not interactions_store_configured():
         raise NotSupportedError(INTERACTIONS_NOT_CONFIGURED_MESSAGE, extra={"code": INTERACTIONS_NOT_CONFIGURED_CODE})
     sink = _notification_sink()

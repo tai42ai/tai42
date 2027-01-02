@@ -4,10 +4,11 @@ engine stays up between turns, a kind's declarations."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, override
 
 import pytest
 from tai42_contract.sessions import SessionRecord
+from tests.operations.sessions._kinds import NeutralKind
 
 from tai42_skeleton.sessions.actor.engine import engine_down_between_turns, engine_wanted_between_turns
 from tai42_skeleton.sessions.actor.held import Hold
@@ -97,20 +98,22 @@ def test_a_session_with_open_work_or_a_turn_is_never_idle() -> None:
     assert idle_by_record(_record(state="expired", expires_at=_NOW - timedelta(days=1)), _NOW)
 
 
-class _Kind:
-    name = "neutral"
+class _Kind(NeutralKind):
+    """A kind whose declarations answer what a test gives, whatever its type."""
 
     def __init__(self, hosts: object = None, lifetime: object = None) -> None:
+        super().__init__()
         self._hosts = hosts
         self.state_lifetime_seconds = None if lifetime is None else self._lifetime
         self._lifetime_value = lifetime
 
-    def engine_hosts(self) -> object:
+    @override
+    def engine_hosts(self) -> Any:
         if isinstance(self._hosts, Exception):
             raise self._hosts
         return self._hosts
 
-    def _lifetime(self) -> object:
+    def _lifetime(self) -> Any:
         if isinstance(self._lifetime_value, Exception):
             raise self._lifetime_value
         return self._lifetime_value
@@ -155,7 +158,7 @@ def test_keep_running_holds_the_engine_up_between_turns_only_where_the_session_h
 
 
 def test_a_kind_declares_its_engine_hosts_as_a_list_of_strings() -> None:
-    assert read_engine_hosts(_Kind(hosts=["models.example"])) == ["models.example"]  # type: ignore[arg-type]
+    assert read_engine_hosts(_Kind(hosts=["models.example"])) == ["models.example"]
 
 
 @pytest.mark.parametrize(
@@ -168,24 +171,24 @@ def test_a_kind_declares_its_engine_hosts_as_a_list_of_strings() -> None:
 )
 def test_an_invalid_engine_hosts_declaration_is_refused_naming_the_kind(hosts: object, text: str) -> None:
     with pytest.raises(KindDeclarationError) as raised:
-        read_engine_hosts(_Kind(hosts=hosts))  # type: ignore[arg-type]
+        read_engine_hosts(_Kind(hosts=hosts))
     assert str(raised.value) == f"agent kind neutral declares no valid engine hosts: {text}"
 
 
 def test_an_engine_hosts_declaration_that_raises_is_refused_with_its_raise_as_the_cause() -> None:
     raised_by_kind = RuntimeError("no config")
     with pytest.raises(KindDeclarationError) as raised:
-        read_engine_hosts(_Kind(hosts=raised_by_kind))  # type: ignore[arg-type]
+        read_engine_hosts(_Kind(hosts=raised_by_kind))
     assert raised.value.__cause__ is raised_by_kind
 
 
 def test_a_kind_declaring_no_state_lifetime_answers_none() -> None:
-    assert read_state_lifetime(_Kind()) is None  # type: ignore[arg-type]
-    assert read_state_lifetime(_Kind(lifetime=3600)) == 3600  # type: ignore[arg-type]
+    assert read_state_lifetime(_Kind()) is None
+    assert read_state_lifetime(_Kind(lifetime=3600)) == 3600
 
 
 @pytest.mark.parametrize(("lifetime", "text"), [(0, "0"), (True, "True"), ("1", "'1'"), (ValueError("x"), "x")])
 def test_an_invalid_state_lifetime_is_refused_naming_the_kind(lifetime: object, text: str) -> None:
     with pytest.raises(KindDeclarationError) as raised:
-        read_state_lifetime(_Kind(lifetime=lifetime))  # type: ignore[arg-type]
+        read_state_lifetime(_Kind(lifetime=lifetime))
     assert str(raised.value) == f"agent kind neutral declares no valid state lifetime: {text}"

@@ -5,7 +5,6 @@ import os
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.backend import FleetOpApplied
@@ -17,74 +16,34 @@ from tai42_skeleton.app.lifecycle.drain import DrainBudgetRegistry
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 from tai42_skeleton.app.lifecycle.handler_table import HandlerTable
 from tai42_skeleton.app.lifecycle.manifest_row import ManifestRow
+from tai42_skeleton.app.lifecycle.serving_core_access import ServingCoreAccessMixin
 from tai42_skeleton.app.mount_map import MountBinding
 from tai42_skeleton.app.readiness import ReadinessRegistry
 
 if TYPE_CHECKING:
     import mcp
-    from fastmcp import FastMCP
     from tai42_contract.config.manager import ConfigManager
 
     from tai42_skeleton.app.bus.ops import CarryRoll
     from tai42_skeleton.app.clients import ClientsFacet
-    from tai42_skeleton.app.http import HttpSurface
     from tai42_skeleton.app.lifecycle.carried_roll import HeldRoll
     from tai42_skeleton.app.server import ServingCore
-    from tai42_skeleton.app.sessions import SessionRegistry
     from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
-    from tai42_skeleton.backend.registry import BackendHolder
-    from tai42_skeleton.backup import BackupRegistry
-    from tai42_skeleton.channels.registry import ChannelRegistry
-    from tai42_skeleton.connectors.managed_listing import MountedServer
-    from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
-    from tai42_skeleton.extensions import ExtensionRegistry
     from tai42_skeleton.jq_library import StoredJqLibrary
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
-    from tai42_skeleton.ownership.registry import OwnershipRegistry
-    from tai42_skeleton.presets.activation_cascades import PresetActivationCascadeRegistry
-    from tai42_skeleton.presets.base_tool_config import PresetInputSchemaSupportRegistry
     from tai42_skeleton.presets.manager import PresetManager
-    from tai42_skeleton.presets.seeds import PresetSeedRegistry
-    from tai42_skeleton.presets.write_validators import PresetWriteValidatorRegistry
-    from tai42_skeleton.sandbox import SandboxHolder
-    from tai42_skeleton.states.seeds import StateTemplateSeedRegistry
-    from tai42_skeleton.states.service import (
-        StatesAttachReconcilerRegistry,
-        StatesAttachValidatorRegistry,
-        StatesConsumerListerRegistry,
-        StatesService,
-    )
-    from tai42_skeleton.storage import StorageRegistry
-    from tai42_skeleton.template import ResourceManager
-    from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
-    from tai42_skeleton.tools import (
-        TemplateRefsRegistry,
-        ToolExtrasRegistry,
-        ToolPauseRegistry,
-        ToolRefsRegistry,
-        ToolRegistry,
-        ToolRunKindRegistry,
-        ToolTierRegistry,
-    )
-    from tai42_skeleton.tools.binding import ToolBinding
-    from tai42_skeleton.tools.delete_cascades import ToolDeleteCascadeRegistry
-    from tai42_skeleton.tools.delete_referees import ToolDeleteRefereeRegistry
-    from tai42_skeleton.tools.detach_referees import StateTemplateDetachRefereeRegistry
     from tai42_skeleton.tools.mcp_start import StartId
-    from tai42_skeleton.tools.rename_cascades import ToolRenameCascadeRegistry
-    from tai42_skeleton.tools.rename_referees import ToolRenameRefereeRegistry
-    from tai42_skeleton.webhooks.registry import WebhookVerifierRegistry
 
 
-class LifecycleState(ABC):
+class LifecycleState(ServingCoreAccessMixin, ABC):
     """Base holding the mutable per-epoch lifecycle state the app mixins read and swap."""
 
     def __init__(self):
         """Initialize the empty handler maps and per-epoch state slots."""
         # ``_manifest`` / ``_tool_registry`` / ``_extension_registry`` and the
         # MCP-binding maps below live on the per-epoch ``ServingCore`` and are reached
-        # through the forwarding properties further down, so a build populates the epoch
+        # through the forwarding properties of :class:`ServingCoreAccessMixin`, so a build populates the epoch
         # under construction and a failed build is discarded with it.
 
         # Keyed by qualified name. A handler a manifest row's own module registers on its import
@@ -293,9 +252,15 @@ class LifecycleState(ABC):
         def _epoch_handlers(self) -> list[Callable]: ...
         def _refresh_manifest_mcp(self) -> None: ...
         @property
-        def _serving_core(self) -> "ServingCore": ...
+        def clients(self) -> "ClientsFacet":
+            """The pooled-client facet (implemented on the concrete subclass)."""
+            ...
+
         @property
-        def _live_serving_core(self) -> "ServingCore": ...
+        def preset_manager(self) -> "PresetManager":
+            """The preset register/reload engine (implemented on the concrete subclass)."""
+            ...
+
         def _require_manifest(self) -> "Manifest": ...
         def _require_live_manifest(self) -> "Manifest": ...
         def _on_perpetual_task_done(self, task: asyncio.Task[Any]) -> None: ...
@@ -340,68 +305,16 @@ class LifecycleState(ABC):
             self, title: str, config: TaiMCPConfig, outcome: Any, *, awaited: "StartId | None"
         ) -> dict[str, Any] | None: ...
         async def _remount_connector(self, connector_id: str) -> list[dict[str, Any]]: ...
-        def _generation_handlers(self, hook: str) -> dict[str, Callable] | None: ...
         def _start_awaited_by(self, title: str) -> "StartId | None": ...
         def _spawn_reprobe_task(self) -> None: ...
         async def _cancel_reprobe_task(self) -> None: ...
 
     # Process-spine members the concrete subclass (``TaiMCP``) supplies; declared here
     # so the concern mixins' methods can reference them with a known type.
-    _scaffold_core: "ServingCore | None" = None
     _build_serving_core: Callable[[], "ServingCore"]
-    clients: "ClientsFacet"
-    preset_manager: "PresetManager"
     _config_manager: "ConfigManager"
     _mcp_sub_app_router: "SubMcpAppRouter"
-
-    # Per-epoch collaborators, read/write through the forwarding properties
-    # ``ServingCoreAccessMixin`` implements against the live serving core; their types
-    # are declared here so every concern mixin's ``self._attr`` reference resolves.
-    _manifest: "Manifest | None"
-    _tool_registry: "ToolRegistry"
-    _extension_registry: "ExtensionRegistry"
-    _failed_mcps: dict[str, dict[str, Any]]
-    _mcp_bound_tools: dict[str, set[str]]
-    _mcp_listed_tools: dict[str, list["mcp.types.Tool"]]
-    _mcp_skipped_tools: dict[str, dict[str, str]]
-    _mcp_bound_listed_at: dict[str, datetime | None]
-    _mounted_servers: dict[str, "MountedServer"]
-    _resource_manager_cache: "ResourceManager | None"
     _jq_library: "StoredJqLibrary"
-    _fast_mcp: "FastMCP"
-    _session_registry: "SessionRegistry"
-    _tool_binding: "ToolBinding"
-    _backend_holder: "BackendHolder"
-    _sandbox_holder: "SandboxHolder"
-    _storage_registry: "StorageRegistry"
-    _http_surface: "HttpSurface"
-    _webhook_verifier_registry: "WebhookVerifierRegistry"
-    _channel_registry: "ChannelRegistry"
-    _ownership_registry: "OwnershipRegistry"
-    _write_validator_registry: "PresetWriteValidatorRegistry"
-    _activation_cascade_registry: "PresetActivationCascadeRegistry"
-    _target_validator_registry: "TargetBindValidatorRegistry"
-    _input_schema_support_registry: "PresetInputSchemaSupportRegistry"
-    _registration_tier_registry: "ToolTierRegistry"
-    _tool_refs_registry: "ToolRefsRegistry"
-    _template_refs_registry: "TemplateRefsRegistry"
-    _tool_extras_registry: "ToolExtrasRegistry"
-    _tool_pause_registry: "ToolPauseRegistry"
-    _tool_run_kind_registry: "ToolRunKindRegistry"
-    _rename_referee_registry: "ToolRenameRefereeRegistry"
-    _rename_cascade_registry: "ToolRenameCascadeRegistry"
-    _delete_referee_registry: "ToolDeleteRefereeRegistry"
-    _delete_cascade_registry: "ToolDeleteCascadeRegistry"
-    _detach_referee_registry: "StateTemplateDetachRefereeRegistry"
-    _template_delete_referee_registry: "TemplateDeleteRefereeRegistry"
-    _seed_registry: "PresetSeedRegistry"
-    _backup_registry: "BackupRegistry"
-    _states_service: "StatesService"
-    _states_attach_validators: "StatesAttachValidatorRegistry"
-    _states_attach_reconcilers: "StatesAttachReconcilerRegistry"
-    _states_consumer_listers: "StatesConsumerListerRegistry"
-    _states_template_seeds: "StateTemplateSeedRegistry"
-    _preset_manager: "PresetManager"
 
 
 # Every lifecycle whose serving loop is bound, so a forked child unbinds them all: the child inherits

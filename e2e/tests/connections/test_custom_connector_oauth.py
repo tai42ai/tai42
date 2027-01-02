@@ -28,10 +28,10 @@ from tai42_e2e.connections import (
 )
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.manifests import DOCUMENT_ORIGIN
+from tai42_e2e.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.started_servers import started
 from tai42_e2e.tool_calls import answer_of, call_as, wait_served
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
 from ._custom_support import (
     PONG,

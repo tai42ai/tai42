@@ -1,10 +1,8 @@
-import { fileURLToPath } from "node:url";
-import {
-  defineConfig,
-  devices,
-  type ReporterDescription,
-} from "@playwright/test";
+import { fileURLToPath } from 'node:url';
 
+import { defineConfig, devices, type ReporterDescription } from '@playwright/test';
+
+import { FETCH_STREAMS_TAG } from './tests/engine-tags';
 import {
   API_KEY,
   IDP_PORT,
@@ -15,9 +13,8 @@ import {
   OAUTH_MCP_PORT,
   SETUP_PORT,
   UI_PORT,
-} from "./tests/helpers";
-import { FETCH_STREAMS_TAG } from "./tests/engine-tags";
-import { TARGET, TARGETS_DIR } from "./tests/target";
+} from './tests/helpers';
+import { TARGET, TARGETS_DIR } from './tests/target';
 
 /**
  * The live browser-e2e harness. The Studio is SERVED BY THE SKELETON (never
@@ -44,7 +41,7 @@ const baseURL = TARGET?.url ?? `http://127.0.0.1:${String(UI_PORT)}`;
 
 /** Leaves out of the run the tests the target cannot serve. */
 const leftOutReporter: ReporterDescription = [
-  "@tai42/e2e-playwright-target/left-out-reporter",
+  '@tai42/e2e-playwright-target/left-out-reporter',
   { targetsDir: TARGETS_DIR },
 ];
 
@@ -55,27 +52,20 @@ function specFiles(...names: string[]): RegExp[] {
 
 /** The opt-in specs whose flag is not `1`: every project leaves them out of the run. */
 const notOptedIn = specFiles(
-  ...(process.env.TAI_E2E_MARKETPLACE === "1"
+  ...(process.env.TAI_E2E_MARKETPLACE === '1' ? [] : ['marketplace', 'marketplace-connectors']),
+  ...(process.env.TAI_E2E_MARKETPLACE_SITE === '1'
     ? []
-    : ["marketplace", "marketplace-connectors"]),
-  ...(process.env.TAI_E2E_MARKETPLACE_SITE === "1"
-    ? []
-    : ["marketplace-web", "viewport-sweep", "a11y-audit"]),
+    : ['marketplace-web', 'viewport-sweep', 'a11y-audit']),
 );
 
 /** The specs the widening browsers leave out: they run on chromium alone. */
-const chromiumOnly = specFiles(
-  "viewport-sweep",
-  "a11y-audit",
-  "project-selection",
-  "login",
-);
+const chromiumOnly = specFiles('viewport-sweep', 'a11y-audit', 'project-selection', 'login');
 
 export default defineConfig({
-  testDir: "./tests",
+  testDir: './tests',
   // CI stamps the resolved tai-studio commit into the HTML report as provenance;
   // a local run without the env var records an empty string, never `undefined`.
-  metadata: { "tai-studio-sha": process.env.TAI_STUDIO_SHA ?? "" },
+  metadata: { 'tai-studio-sha': process.env.TAI_STUDIO_SHA ?? '' },
   // One shared live stack: serial, no auto-rerun (a flaky UI e2e is a real race
   // until proven otherwise — the no-auto-rerun policy).
   fullyParallel: false,
@@ -93,16 +83,16 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   reporter: process.env.CI
     ? [
-        ["github"],
+        ['github'],
         leftOutReporter,
-        ["html", { open: "never" }],
-        ["junit", { outputFile: "junit.xml" }],
+        ['html', { open: 'never' }],
+        ['junit', { outputFile: 'junit.xml' }],
       ]
-    : [["list"], leftOutReporter, ["junit", { outputFile: "junit.xml" }]],
+    : [['list'], leftOutReporter, ['junit', { outputFile: 'junit.xml' }]],
   use: {
     baseURL,
-    trace: "retain-on-failure",
-    screenshot: "only-on-failure",
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
   },
   // The specs run on chromium as the PR/default browser; firefox + webkit widen
   // the matrix when the ui suite changed or the CI run is manual (the workflow's
@@ -120,7 +110,7 @@ export default defineConfig({
   // `--project=chromium` run still runs every one of these specs.
   projects: [
     {
-      name: "chromium",
+      name: 'chromium',
       testIgnore: notOptedIn,
       // Override the desktop default's 720px height: the compose/create dialogs
       // grow once a base tool/agent is chosen (they render the tool's input hints),
@@ -129,26 +119,26 @@ export default defineConfig({
       // the whole dialog — including its footer buttons — on screen. The two
       // widening browsers inherit the same tall viewport for the same reason.
       use: {
-        ...devices["Desktop Chrome"],
+        ...devices['Desktop Chrome'],
         viewport: { width: 1280, height: 1600 },
       },
     },
     {
-      name: "firefox",
+      name: 'firefox',
       testIgnore: [...notOptedIn, ...chromiumOnly],
       use: {
-        ...devices["Desktop Firefox"],
+        ...devices['Desktop Firefox'],
         viewport: { width: 1280, height: 1600 },
       },
     },
     {
-      name: "webkit",
+      name: 'webkit',
       testIgnore: [...notOptedIn, ...chromiumOnly],
       // Linux WebKit delivers fetch-streams unreliably: the tests rendering one are left
       // out of this engine's run, and chromium + firefox cover the stream path.
       grepInvert: new RegExp(FETCH_STREAMS_TAG),
       use: {
-        ...devices["Desktop Safari"],
+        ...devices['Desktop Safari'],
         viewport: { width: 1280, height: 1600 },
       },
     },
@@ -173,10 +163,10 @@ export default defineConfig({
         // Playwright's direct child, the SIGTERM below reaches its own handler and its
         // grace window covers the full leak-checked teardown. `uv sync` (CI) / a local
         // `uv run` first materializes this venv.
-        command: "../.venv/bin/tai42-e2e-studio-stack",
+        command: '../.venv/bin/tai42-e2e-studio-stack',
         // cwd is the tai42-e2e project (`e2e/`, one level up); the uv workspace venv
         // holding the console script lives at the monorepo root, one level above that.
-        cwd: "..",
+        cwd: '..',
         url: baseURL,
         reuseExistingServer: !process.env.CI,
         // The runner spawns each stack process as its OWN session leader (for
@@ -185,17 +175,15 @@ export default defineConfig({
         // grace window so it can run that teardown before Playwright SIGKILLs it;
         // without this the stack orphans and a reused-server rerun serves a degraded
         // stack (e.g. a dead LLM stub).
-        gracefulShutdown: { signal: "SIGTERM", timeout: 30_000 },
+        gracefulShutdown: { signal: 'SIGTERM', timeout: 30_000 },
         // The runner brings up a multi-process stack against Docker services; give
         // it room on a cold boot.
         timeout: 300_000,
-        stdout: "pipe",
-        stderr: "pipe",
+        stdout: 'pipe',
+        stderr: 'pipe',
         env: {
           // The per-run handoff the specs read next to this file (helpers.ts).
-          TAI_E2E_STACK_HANDOFF: fileURLToPath(
-            new URL("./.stack-handoff.json", import.meta.url),
-          ),
+          TAI_E2E_STACK_HANDOFF: fileURLToPath(new URL('./.stack-handoff.json', import.meta.url)),
           TAI_E2E_UI_PORT: String(UI_PORT),
           TAI_E2E_UI_LLM_PORT: String(LLM_PORT),
           TAI_E2E_UI_IDP_PORT: String(IDP_PORT),
@@ -204,9 +192,8 @@ export default defineConfig({
           // The opt-in marketplace gates + their pinned coordinates. With the first unset
           // the runner boots nothing marketplace-flavored and the specs are left out of the
           // run; the pnpm site build (only under the second) lands inside the timeout above.
-          TAI_E2E_MARKETPLACE: process.env.TAI_E2E_MARKETPLACE ?? "0",
-          TAI_E2E_MARKETPLACE_SITE:
-            process.env.TAI_E2E_MARKETPLACE_SITE ?? "0",
+          TAI_E2E_MARKETPLACE: process.env.TAI_E2E_MARKETPLACE ?? '0',
+          TAI_E2E_MARKETPLACE_SITE: process.env.TAI_E2E_MARKETPLACE_SITE ?? '0',
           TAI_E2E_UI_MP_PORT: String(MP_PORT),
           TAI_E2E_UI_MP_WEB_PORT: String(MP_WEB_PORT),
           TAI_E2E_UI_MP_ADMIN_TOKEN: MP_ADMIN_TOKEN,

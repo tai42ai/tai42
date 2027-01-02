@@ -201,7 +201,7 @@ class CeleryInspection(BackendInspection):
         due: dict[str, float] = {}
         for worker, answer in (await _replies(None, lambda workers: workers.scheduled())).items():
             if not isinstance(answer, list):
-                raise RuntimeError(f"Worker {worker} did not list its held tasks: {answer['error']}")  # noqa: TRY004 a worker's failure, not a wrong type
+                raise RuntimeError(f"Worker {worker} did not list its held tasks: {answer['error']}")  # noqa: TRY004 - a failed command answers an object that holds its error
             for held in answer:
                 due[held["request"]["id"]] = _due_ts(held["request"]["id"], held["eta"])
         return due | await asyncio.to_thread(held_jobs.held)

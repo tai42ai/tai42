@@ -1,0 +1,11 @@
+# Install roots with a check of their own.
+plugins/channel-web/
+e2e/
+scripts/release-please/
+
+# Written whole by `tai42-contract-schemas`.
+core/contract/src/tai42_contract/schemas/contract-schema.json
+# Written whole by `tai openapi`.
+core/skeleton/src/tai42_skeleton/schemas/openapi.json
+# Copied by `tai marketplace init`, which replaces a token in each file's text.
+core/cli/src/tai42_cli/templates/

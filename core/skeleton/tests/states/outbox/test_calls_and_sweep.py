@@ -89,7 +89,7 @@ async def test_the_probe_kind_receives_its_payload_and_a_stable_key_per_call(bed
         scopes.append(current_applying_save())
         await real_apply(payload, idempotency_key=idempotency_key)
 
-    probe.apply = _apply  # type: ignore[method-assign]
+    probe.apply = _apply
     await run_calls(bed.svc, row)
     assert probe.applied == [
         ({"target": "first", "arguments": {"x": 1}}, f"{row}:0"),
@@ -323,14 +323,14 @@ async def _cut_in_the_second_call(bed: OutboxBed, probe: ProbeKind, row: int) ->
             hanging.set()
             await asyncio.Event().wait()
 
-    probe.apply = _hang_in_second  # type: ignore[method-assign]
+    probe.apply = _hang_in_second
     runner = asyncio.create_task(run_calls(bed.svc, row))
     await poll_until(lambda: hanging.is_set() or runner.done())
     assert hanging.is_set(), "the second call never ran"
     runner.cancel()
     with pytest.raises(asyncio.CancelledError):
         await runner
-    probe.apply = real  # type: ignore[method-assign]
+    probe.apply = real
     await execute("UPDATE state_outbox SET lease_until = now() - interval '1 second' WHERE id = %s", (row,))
 
 

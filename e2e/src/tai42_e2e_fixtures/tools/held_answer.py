@@ -17,6 +17,7 @@ from tai42_contract.app import tai42_app
 
 from tai42_e2e_fixtures.probe_record import push_probe_record
 from tai42_e2e_fixtures.tools.ask_results import answered
+from tai42_e2e_fixtures.tools.length_bound import require_length_within
 
 # The longest hold a call may ask for, so a mis-scripted test cannot hold a job for long.
 _MAX_HOLD_SECONDS = 60.0
@@ -25,10 +26,9 @@ _MAX_HOLD_SECONDS = 60.0
 @tai42_app.tools.tool(tags={"e2e"})
 async def e2e_run_then_hold(tool_name: str, arguments: dict[str, object], seconds: float) -> object:
     """Run the tool ``tool_name`` with ``arguments``, then hold ``seconds`` (at most 60) and answer its result."""
-    if seconds > _MAX_HOLD_SECONDS:
-        raise ValueError(f"e2e_run_then_hold bound exceeded: {seconds} > {_MAX_HOLD_SECONDS} seconds")
+    require_length_within("e2e_run_then_hold", seconds, _MAX_HOLD_SECONDS)
     result = await tai42_app.tools.run_tool(tool_name, arguments)
-    await asyncio.sleep(seconds)  # noqa: TID251 — the observed hold, bounded above
+    await asyncio.sleep(seconds)  # noqa: TID251 - the answer is held once the inner tool ran
     return result
 
 
@@ -36,10 +36,9 @@ async def e2e_run_then_hold(tool_name: str, arguments: dict[str, object], second
 async def e2e_ask_then_hold(question: str, channel: str, recipient: str, seconds: float) -> dict:
     """Ask ``question`` over ``channel`` to ``recipient``, blocking until it is answered, then hold
     ``seconds`` (at most 60) and return ``{"result": {"answer": <the answer>}}``."""
-    if seconds > _MAX_HOLD_SECONDS:
-        raise ValueError(f"e2e_ask_then_hold bound exceeded: {seconds} > {_MAX_HOLD_SECONDS} seconds")
+    require_length_within("e2e_ask_then_hold", seconds, _MAX_HOLD_SECONDS)
     answer = answered(await tai42_app.interactions.ask(question, channel=channel, recipient=recipient)).answer
-    await asyncio.sleep(seconds)  # noqa: TID251 — the observed hold, bounded above
+    await asyncio.sleep(seconds)  # noqa: TID251 - the run goes on after the question was answered
     return {"result": {"answer": answer}}
 
 
@@ -49,9 +48,8 @@ async def e2e_run_steps(key: str, steps: list[dict[str, Any]], reply: str) -> st
 
     Each step's result is pushed onto ``e2e:rec:{key}`` as ``{tool, result}`` before its hold (at most 60 seconds)."""
     for step in steps:
-        if step["hold_seconds"] > _MAX_HOLD_SECONDS:
-            raise ValueError(f"e2e_run_steps bound exceeded: {step['hold_seconds']} > {_MAX_HOLD_SECONDS} seconds")
+        require_length_within("e2e_run_steps", step["hold_seconds"], _MAX_HOLD_SECONDS)
         result = await tai42_app.tools.run_tool(step["tool"], step["arguments"])
         await push_probe_record(key, {"tool": step["tool"], "result": result})
-        await asyncio.sleep(step["hold_seconds"])  # noqa: TID251 — the observed hold, bounded above
+        await asyncio.sleep(step["hold_seconds"])  # noqa: TID251 - the step's length, in which the working signal is read
     return reply

@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.interactions.kill import redeliver_kill
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -28,9 +29,6 @@ async def _complete_owed_kills(store: InteractionStore, run_delivery_id: str) ->
     A redelivery a live drive turns away moves its record's deadline, as the reaper's does. A raise
     is logged at error and the record stands for the reaper.
     """
-    # Imported here: the kill module imports the continuation module, which imports this one.
-    from tai42_skeleton.interactions.kill import redeliver_kill
-
     try:
         async with client_ctx(RedisClient, interactions_settings().redis) as r:
             if not await store.run_killed(r, run_delivery_id):

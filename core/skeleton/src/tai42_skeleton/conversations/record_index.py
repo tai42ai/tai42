@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from redis.asyncio import Redis as AsyncRedis
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_skeleton.conversations.models import (
     TERMINAL_STATUSES,
@@ -21,7 +22,6 @@ from tai42_skeleton.conversations.models import (
     ConversationsIndexLayoutError,
     DeliveryStatus,
 )
-from tai42_skeleton.conversations.record_keys import _member
 from tai42_skeleton.conversations.record_pages import PendingWork
 from tai42_skeleton.conversations.record_scripts import (
     _F_ATTEMPTS,
@@ -49,10 +49,6 @@ class StatusListing:
     unreadable: int = 0
 
 
-def _text(member: str | bytes) -> str:
-    return member.decode() if isinstance(member, bytes) else member
-
-
 class RecordIndexMixin(RecordStoreBase):
     """Reads over the per-status record index (keyspace 6)."""
 
@@ -67,7 +63,7 @@ class RecordIndexMixin(RecordStoreBase):
             key = self.settings.keyspace.status_index_key(status.value)
             if status in TERMINAL_STATUSES:
                 await awaited(r.zremrangebyscore(key, "-inf", now))
-            ids.extend(_text(member) for member in await awaited(r.zrange(key, 0, -1)))
+            ids.extend(redis_text(member) for member in await awaited(r.zrange(key, 0, -1)))
         return ids
 
     async def _provisional_ids(self, r: AsyncRedis, *, due_only: bool, now: float) -> list[str]:
@@ -78,10 +74,10 @@ class RecordIndexMixin(RecordStoreBase):
         """
         key = self.settings.keyspace.status_index_key(DeliveryStatus.PROVISIONAL.value)
         if due_only:
-            return [_text(member) for member in await awaited(r.zrangebyscore(key, "-inf", now))]
+            return [redis_text(member) for member in await awaited(r.zrangebyscore(key, "-inf", now))]
         ids: list[str] = []
         for member, score in await awaited(r.zrange(key, 0, -1, withscores=True)):
-            message_id = _text(member)
+            message_id = redis_text(member)
             if math.isinf(float(score)):
                 raise ConversationsIndexLayoutError(
                     f"provisional record {message_id!r} is indexed without its grace deadline: the conversations "
@@ -206,7 +202,7 @@ class RecordIndexMixin(RecordStoreBase):
         accepted_key = self.settings.keyspace.status_index_key(DeliveryStatus.ACCEPTED.value)
         async with client_ctx(RedisClient, self.settings.redis) as r:
             for member in await awaited(r.zrange(accepted_key, 0, -1)):
-                message_id = _member(member)
+                message_id = redis_text(member)
                 hashed = await awaited(r.hgetall(self.settings.keyspace.record_key(message_id)))
                 if hashed.get(_F_STATUS) != DeliveryStatus.ACCEPTED.value:
                     continue

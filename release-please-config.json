@@ -14,34 +14,25 @@
       "package-name": "tai42-contract",
       "component": "tai42-contract",
       "skip-changelog": true,
-      "exclude-paths": [
-        "core/contract/tests"
-      ]
+      "exclude-paths": ["core/contract/tests"]
     },
     "core/kit": {
       "package-name": "tai42-kit",
       "component": "tai42-kit",
       "skip-changelog": true,
-      "exclude-paths": [
-        "core/kit/tests"
-      ]
+      "exclude-paths": ["core/kit/tests"]
     },
     "core/cli": {
       "package-name": "tai42-cli",
       "component": "tai42-cli",
       "skip-changelog": true,
-      "exclude-paths": [
-        "core/cli/tests"
-      ]
+      "exclude-paths": ["core/cli/tests"]
     },
     "core/skeleton": {
       "package-name": "tai42-skeleton",
       "component": "tai42-skeleton",
       "skip-changelog": true,
-      "exclude-paths": [
-        "core/skeleton/tests",
-        "core/skeleton/examples"
-      ]
+      "exclude-paths": ["core/skeleton/tests", "core/skeleton/examples"]
     },
     "plugins/accounts-postgres": {
       "package-name": "tai42-accounts-postgres",
@@ -59,9 +50,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/accounts-postgres/tests"
-      ]
+      "exclude-paths": ["plugins/accounts-postgres/tests"]
     },
     "plugins/agents": {
       "package-name": "tai42-agents",
@@ -79,9 +68,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/agents/tests"
-      ]
+      "exclude-paths": ["plugins/agents/tests"]
     },
     "plugins/backend-arq": {
       "package-name": "tai42-backend-arq",
@@ -99,9 +86,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/backend-arq/tests"
-      ]
+      "exclude-paths": ["plugins/backend-arq/tests"]
     },
     "plugins/backend-celery": {
       "package-name": "tai42-backend-celery",
@@ -119,9 +104,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/backend-celery/tests"
-      ]
+      "exclude-paths": ["plugins/backend-celery/tests"]
     },
     "plugins/backend-rq": {
       "package-name": "tai42-backend-rq",
@@ -139,9 +122,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/backend-rq/tests"
-      ]
+      "exclude-paths": ["plugins/backend-rq/tests"]
     },
     "plugins/channel-slack": {
       "package-name": "tai42-channel-slack",
@@ -159,9 +140,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/channel-slack/tests"
-      ]
+      "exclude-paths": ["plugins/channel-slack/tests"]
     },
     "plugins/channel-telegram": {
       "package-name": "tai42-channel-telegram",
@@ -179,9 +158,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/channel-telegram/tests"
-      ]
+      "exclude-paths": ["plugins/channel-telegram/tests"]
     },
     "plugins/channel-twilio": {
       "package-name": "tai42-channel-twilio",
@@ -199,9 +176,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/channel-twilio/tests"
-      ]
+      "exclude-paths": ["plugins/channel-twilio/tests"]
     },
     "plugins/channel-web": {
       "package-name": "tai42-channel-web",
@@ -224,9 +199,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/channel-web/tests"
-      ]
+      "exclude-paths": ["plugins/channel-web/tests"]
     },
     "plugins/channel-whatsapp": {
       "package-name": "tai42-channel-whatsapp",
@@ -244,9 +217,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/channel-whatsapp/tests"
-      ]
+      "exclude-paths": ["plugins/channel-whatsapp/tests"]
     },
     "plugins/connector-atlassian": {
       "package-name": "tai42-connector-atlassian",
@@ -316,9 +287,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/identity-redis/tests"
-      ]
+      "exclude-paths": ["plugins/identity-redis/tests"]
     },
     "plugins/monitoring-langfuse": {
       "package-name": "tai42-monitoring-langfuse",
@@ -336,9 +305,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/monitoring-langfuse/tests"
-      ]
+      "exclude-paths": ["plugins/monitoring-langfuse/tests"]
     },
     "plugins/sandbox-docker": {
       "package-name": "tai42-sandbox-docker",
@@ -356,9 +323,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/sandbox-docker/tests"
-      ]
+      "exclude-paths": ["plugins/sandbox-docker/tests"]
     },
     "plugins/sandbox-local": {
       "package-name": "tai42-sandbox-local",
@@ -376,9 +341,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/sandbox-local/tests"
-      ]
+      "exclude-paths": ["plugins/sandbox-local/tests"]
     },
     "plugins/storage-github": {
       "package-name": "tai42-storage-github",
@@ -396,10 +359,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/storage-github/tests",
-        "plugins/storage-github/examples"
-      ]
+      "exclude-paths": ["plugins/storage-github/tests", "plugins/storage-github/examples"]
     },
     "plugins/storage-local": {
       "package-name": "tai42-storage-local",
@@ -417,9 +377,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/storage-local/tests"
-      ]
+      "exclude-paths": ["plugins/storage-local/tests"]
     },
     "plugins/storage-s3": {
       "package-name": "tai42-storage-s3",
@@ -437,9 +395,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/storage-s3/tests"
-      ]
+      "exclude-paths": ["plugins/storage-s3/tests"]
     },
     "plugins/toolbox": {
       "package-name": "tai42-toolbox",
@@ -457,9 +413,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/toolbox/tests"
-      ]
+      "exclude-paths": ["plugins/toolbox/tests"]
     },
     "plugins/tools-elevenlabs": {
       "package-name": "tai42-tools-elevenlabs",
@@ -477,9 +431,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/tools-elevenlabs/tests"
-      ]
+      "exclude-paths": ["plugins/tools-elevenlabs/tests"]
     },
     "plugins/tools-github": {
       "package-name": "tai42-tools-github",
@@ -497,9 +449,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/tools-github/tests"
-      ]
+      "exclude-paths": ["plugins/tools-github/tests"]
     },
     "plugins/tools-stripe": {
       "package-name": "tai42-tools-stripe",
@@ -517,9 +467,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/tools-stripe/tests"
-      ]
+      "exclude-paths": ["plugins/tools-stripe/tests"]
     },
     "plugins/tools-twilio": {
       "package-name": "tai42-tools-twilio",
@@ -537,9 +485,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/tools-twilio/tests"
-      ]
+      "exclude-paths": ["plugins/tools-twilio/tests"]
     },
     "plugins/tools-whatsapp": {
       "package-name": "tai42-tools-whatsapp",
@@ -557,9 +503,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/tools-whatsapp/tests"
-      ]
+      "exclude-paths": ["plugins/tools-whatsapp/tests"]
     },
     "plugins/webhook-verifier-github": {
       "package-name": "tai42-webhook-verifier-github",
@@ -577,9 +521,7 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/webhook-verifier-github/tests"
-      ]
+      "exclude-paths": ["plugins/webhook-verifier-github/tests"]
     },
     "plugins/webhook-verifier-stripe": {
       "package-name": "tai42-webhook-verifier-stripe",
@@ -597,26 +539,20 @@
           "jsonpath": "$.version"
         }
       ],
-      "exclude-paths": [
-        "plugins/webhook-verifier-stripe/tests"
-      ]
+      "exclude-paths": ["plugins/webhook-verifier-stripe/tests"]
     },
     "e2e": {
       "package-name": "tai42-e2e",
       "component": "tai42-e2e",
       "skip-changelog": true,
-      "exclude-paths": [
-        "e2e/tests"
-      ]
+      "exclude-paths": ["e2e/tests"]
     },
     "e2e/playwright-target": {
       "release-type": "node",
       "package-name": "@tai42/e2e-playwright-target",
       "component": "tai42-e2e-playwright-target",
       "skip-changelog": true,
-      "exclude-paths": [
-        "e2e/playwright-target/tests"
-      ]
+      "exclude-paths": ["e2e/playwright-target/tests"]
     }
   }
 }

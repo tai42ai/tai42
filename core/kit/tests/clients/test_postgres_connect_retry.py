@@ -25,7 +25,7 @@ from tai42_kit.clients import PostgresConnectionOptions, PostgresConnectionSetti
 from tai42_kit.clients.impl import postgres as pg_mod
 from tai42_kit.loop_bound import release_loop_bound_resources
 
-from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
+from ..loopback import closed_loopback_port
 
 _MARKER_PASSWORD = "m4rker-pw-never-logged"
 _DSN = f"postgresql://u:{_MARKER_PASSWORD}@h:5433/db"

@@ -76,9 +76,9 @@ describe.each<[string, JsonSchema, string]>([
       expect(screen.queryByLabelText(/Number|Address/)).not.toBeInTheDocument();
       await press(user, 'Answer');
 
-      await waitFor(() =>
-        expect(onAnswer).toHaveBeenCalledExactlyOnceWith('int-1', { contact: { how: opened } }),
-      );
+      await waitFor(() => {
+        expect(onAnswer).toHaveBeenCalledExactlyOnceWith('int-1', { contact: { how: opened } });
+      });
     });
 
     it('asks for the field once a changed choice shows it', async () => {
@@ -95,7 +95,9 @@ describe.each<[string, JsonSchema, string]>([
       await user.type(address, 'a@b.c');
       await press(user, 'Answer');
       const contact = { how: 'mail', address: 'a@b.c' };
-      await waitFor(() => expect(onAnswer).toHaveBeenCalledExactlyOnceWith('int-1', { contact }));
+      await waitFor(() => {
+        expect(onAnswer).toHaveBeenCalledExactlyOnceWith('int-1', { contact });
+      });
     });
 
     it('holds the step whose shown field is empty', async () => {
@@ -120,7 +122,9 @@ describe.each<[string, JsonSchema, string]>([
       );
 
       await choose(user, 'mail');
-      await waitFor(() => expect(fetched).toHaveBeenCalledOnce());
+      await waitFor(() => {
+        expect(fetched).toHaveBeenCalledOnce();
+      });
       await press(user, 'Answer');
 
       expect(await screen.findByText('This field is required')).toBeInTheDocument();
@@ -142,7 +146,9 @@ describe.each<[string, JsonSchema, string]>([
 
         await press(user, 'Answer');
 
-        await waitFor(() => expect(onAnswer).toHaveBeenCalledExactlyOnceWith('int-1', { contact }));
+        await waitFor(() => {
+          expect(onAnswer).toHaveBeenCalledExactlyOnceWith('int-1', { contact });
+        });
       });
 
       it('sends what a later step gave', async () => {
@@ -157,12 +163,14 @@ describe.each<[string, JsonSchema, string]>([
 
         await press(user, 'Next');
         await user.type(await screen.findByRole('textbox', { name: 'Note' }), 'x');
-        await waitFor(() => expect(fetched).toHaveBeenCalledOnce());
+        await waitFor(() => {
+          expect(fetched).toHaveBeenCalledOnce();
+        });
         await press(user, 'Submit');
 
-        await waitFor(() =>
-          expect(onAnswer).toHaveBeenCalledExactlyOnceWith('int-1', { contact, note: 'x' }),
-        );
+        await waitFor(() => {
+          expect(onAnswer).toHaveBeenCalledExactlyOnceWith('int-1', { contact, note: 'x' });
+        });
       });
     });
   });

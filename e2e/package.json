@@ -1,4 +1,25 @@
 {
   "name": "tai42-e2e",
-  "private": true
+  "private": true,
+  "type": "module",
+  "prettier": "@tai42/lint/prettier",
+  "scripts": {
+    "typecheck:packages": "pnpm -r --no-bail run typecheck",
+    "typecheck:root": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "pnpm run --sequential --no-bail \"/^typecheck:(packages|root)$/\"",
+    "lint:packages": "pnpm -r --no-bail run lint",
+    "lint:root": "eslint eslint.config.js --max-warnings 0",
+    "lint": "pnpm run --sequential --no-bail \"/^lint:(packages|root)$/\"",
+    "format:check": "prettier --check .",
+    "knip": "knip",
+    "knip:production": "knip --production"
+  },
+  "devDependencies": {
+    "@tai42/lint": "0.1.0",
+    "@types/node": "^26.6.6",
+    "eslint": "catalog:",
+    "knip": "catalog:",
+    "prettier": "catalog:",
+    "typescript": "catalog:"
+  }
 }

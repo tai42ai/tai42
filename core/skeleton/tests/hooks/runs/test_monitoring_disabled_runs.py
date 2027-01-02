@@ -92,7 +92,7 @@ class _Backend:
 def writer() -> Iterator[_Writer]:
     reset_monitoring()
     fake = _Writer()
-    init_monitoring(_Backend(fake))  # type: ignore[arg-type]
+    init_monitoring(_Backend(fake))
     yield fake
     reset_monitoring()
 

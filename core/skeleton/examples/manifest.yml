@@ -10,11 +10,11 @@
 # `@tai42_app.*` registration decorators (tools, agents, storage, monitoring, ...).
 
 # --- Startup module hooks (import paths into your own package) ---------------
-backend_module: ""          # registers the agent backend (e.g. "myapp.backend")
-storage_module: ""          # registers the Storage provider (e.g. "tai42_storage_local")
-monitoring_module: ""       # registers a monitoring backend (optional)
+backend_module: '' # registers the agent backend (e.g. "myapp.backend")
+storage_module: '' # registers the Storage provider (e.g. "tai42_storage_local")
+monitoring_module: '' # registers a monitoring backend (optional)
 
-lifecycle_modules:          # modules with on_startup / on_reload handlers
+lifecycle_modules: # modules with on_startup / on_reload handlers
   # The DEFAULT identity provider: the redis-backed api-key provider. It registers
   # itself as the "redis" identity provider at import (import-only, the same
   # mechanism the shared_secret webhook verifier below uses). The skeleton ships NO
@@ -41,14 +41,14 @@ default_routers: all
 # SPA catch-all last, and a module already covered by the default set is mounted
 # once (no double-mount). Leave empty for a stock deployment.
 routers_modules: []
-middlewares_modules: []     # modules adding your own middlewares
+middlewares_modules: [] # modules adding your own middlewares
   # The app-level rate limiter is registered automatically, and limits once
   # TAI_RATE_LIMIT_REDIS_URL or TAI_DEFAULT_REDIS_URL is set; without either it is
   # off and the boot warns. Its coverage is DERIVED from the route
   # registry: every route registered `authed=False` is throttled, a plugin's new
   # public route included, with no list to keep in step. Tune or turn off a route
   # family's budget via TAI_RATE_LIMIT_* env (every family enabled by default).
-extensions_modules: []      # modules registering tool extensions
+extensions_modules: [] # modules registering tool extensions
   # The skeleton ships built-in tool extensions; opt one in by naming its module
   # here, then attach it to a tool via that tool's `extensions:` map (see the
   # `tools` block below). `monitor` traces a standalone tool call as one live

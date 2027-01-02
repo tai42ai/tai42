@@ -68,7 +68,7 @@ def chain(func, orig_name, orig_desc):
         inspect.Parameter("next_tool_name", inspect.Parameter.KEYWORD_ONLY, annotation=str),
     )
 
-    async def chained(*args: Any, **kwargs: Any):
+    async def chained(*_args: Any, **kwargs: Any):
         jq_expression = kwargs.pop("jq_expression")
         next_tool_name = kwargs.pop("next_tool_name")
         # A default is the tool's own to apply: handed on, it would be validated as a given value.

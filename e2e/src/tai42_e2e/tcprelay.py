@@ -24,7 +24,7 @@ import threading
 from collections.abc import Callable
 
 from tai42_e2e import ports
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 # How long the relay waits to open its upstream connection for an accepted client.
 UPSTREAM_CONNECT_TIMEOUT = 5.0

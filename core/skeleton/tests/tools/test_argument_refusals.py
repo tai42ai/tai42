@@ -84,7 +84,7 @@ def _text(door: _Door, name: str, arguments: dict[str, Any], fixed: dict[str, An
                 return Row.model_validate({"count": question}).count
 
             await app.preset_manager.register("tally_set", "tally", fixed or {}, [], "Count the rows")
-            with pytest.raises(Exception) as refused:  # noqa: PT011 - each door raises its own type
+            with pytest.raises(Exception) as refused:  # noqa: PT011 - each door raises its own type, and the words alone are asked
                 await door(name, arguments)
             return str(refused.value)
 

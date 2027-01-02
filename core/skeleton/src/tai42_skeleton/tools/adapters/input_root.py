@@ -14,6 +14,7 @@ from typing import Annotated, Any, NamedTuple, Union, get_args, get_origin, get_
 
 from pydantic import MISSING, BaseModel, Field
 from pydantic.fields import FieldInfo
+from tai42_kit.utils.data.json_schema_util import union_of
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 
@@ -63,18 +64,13 @@ def _union_root(members: list[InputRoot], tool_name: str) -> InputRoot:
         for name, same in declared.items()
     }
     extra_types = tuple(member.extra_type for member in members if member.is_open)
-    return InputRoot(fields, bool(extra_types), _union_of(extra_types) if extra_types else Any)
+    return InputRoot(fields, bool(extra_types), union_of(extra_types) if extra_types else Any)
 
 
 def _either(fields: list[FieldInfo], *, required: bool) -> FieldInfo:
     """One field taking what any of ``fields``, the members' declarations of one argument, takes."""
     types = tuple(Annotated[field.annotation, *field.metadata, advertised(field)] for field in fields)
-    return FieldInfo(annotation=_union_of(types), default=... if required else MISSING, alias=fields[0].alias)
-
-
-def _union_of(types: tuple[Any, ...]) -> Any:
-    # A runtime union over a tuple of types; PEP-604 ``|`` has no dynamic-tuple form.
-    return Union[types]  # noqa: UP007
+    return FieldInfo(annotation=union_of(types), default=... if required else MISSING, alias=fields[0].alias)
 
 
 def advertised(field: FieldInfo) -> FieldInfo:

@@ -19,7 +19,7 @@ import threading
 
 import pytest
 
-from tai42_kit.signals import STOP_SIGNALS, SignalChain, signal_chain
+from tai42_kit.signals import STOP_SIGNALS, SignalChain, SignalSubscription, signal_chain
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 
@@ -103,12 +103,12 @@ async def test_one_handler_serves_every_subscriber() -> None:
         real_add(sig, callback, *args)
 
     chain = SignalChain()
-    loop.add_signal_handler = _record  # pyright: ignore[reportAttributeAccessIssue]
+    loop.add_signal_handler = _record
     try:
         first = chain.add(signal.SIGTERM, lambda: None, name="first")
         second = chain.add(signal.SIGTERM, lambda: None, name="second")
     finally:
-        loop.add_signal_handler = real_add  # pyright: ignore[reportAttributeAccessIssue]
+        loop.add_signal_handler = real_add
     second.cancel()
     first.cancel()
 
@@ -159,12 +159,12 @@ async def test_add_propagates_an_install_failure() -> None:
         raise RuntimeError("signal handling refused here")
 
     chain = SignalChain()
-    loop.add_signal_handler = _refuse  # pyright: ignore[reportAttributeAccessIssue]
+    loop.add_signal_handler = _refuse
     try:
         with pytest.raises(RuntimeError, match="refused here"):
             chain.add(signal.SIGTERM, lambda: None, name="drain")
     finally:
-        loop.add_signal_handler = real_add  # pyright: ignore[reportAttributeAccessIssue]
+        loop.add_signal_handler = real_add
 
     assert chain.subscribers(signal.SIGTERM) == ()
 
@@ -184,7 +184,7 @@ async def test_a_refused_install_leaves_the_chain_unbound() -> None:
         real_add(sig, callback, *args)
 
     chain = SignalChain()
-    loop.add_signal_handler = _refuse_once  # pyright: ignore[reportAttributeAccessIssue]
+    loop.add_signal_handler = _refuse_once
     try:
         with pytest.raises(RuntimeError, match="main thread"):
             chain.add(signal.SIGTERM, lambda: None, name="drain")
@@ -195,7 +195,7 @@ async def test_a_refused_install_leaves_the_chain_unbound() -> None:
         # The retry installs for real rather than joining a phantom entry.
         sub = chain.add(signal.SIGTERM, lambda: None, name="drain")
     finally:
-        loop.add_signal_handler = real_add  # pyright: ignore[reportAttributeAccessIssue]
+        loop.add_signal_handler = real_add
 
     assert _sigterm_installed() is True
     sub.cancel()
@@ -239,7 +239,7 @@ def test_a_dead_loop_is_dropped_for_the_next_one() -> None:
     # A loop that stopped can never deliver to its subscribers again, so its table
     # is stale rather than a conflict: the next loop starts clean.
     chain = SignalChain()
-    stale: list[object] = []
+    stale: list[SignalSubscription] = []
 
     async def _first() -> None:
         stale.append(chain.add(signal.SIGTERM, lambda: None, name="first"))
@@ -254,7 +254,7 @@ def test_a_dead_loop_is_dropped_for_the_next_one() -> None:
     asyncio.run(_second())
 
     # Cancelling the stranded subscription is a no-op — its table is long gone.
-    stale[0].cancel()  # pyright: ignore[reportAttributeAccessIssue]
+    stale[0].cancel()
     assert _sigterm_installed() is False
 
 
@@ -262,14 +262,14 @@ def test_cancelling_after_the_loop_closed_does_not_reach_it() -> None:
     # ``asyncio``'s own close() already uninstalled the handler; touching the
     # closed loop from a late teardown would raise instead of unwinding.
     chain = SignalChain()
-    held: list[object] = []
+    held: list[SignalSubscription] = []
 
     async def _subscribe() -> None:
         held.append(chain.add(signal.SIGTERM, lambda: None, name="only"))
 
     asyncio.run(_subscribe())
 
-    held[0].cancel()  # pyright: ignore[reportAttributeAccessIssue]
+    held[0].cancel()
     assert chain.subscribers(signal.SIGTERM) == ()
 
 
@@ -333,12 +333,12 @@ async def test_a_release_leaves_a_signal_without_subscribers_alone() -> None:
 
     chain = SignalChain()
     sub = chain.add(signal.SIGINT, lambda: None, name="host")
-    loop.remove_signal_handler = _record  # pyright: ignore[reportAttributeAccessIssue]
+    loop.remove_signal_handler = _record
     try:
         with chain.released(signal.SIGINT, signal.SIGTERM):
             assert _sigterm_installed() is False
     finally:
-        loop.remove_signal_handler = real_remove  # pyright: ignore[reportAttributeAccessIssue]
+        loop.remove_signal_handler = real_remove
         sub.cancel()
 
     assert removed == [signal.SIGINT]
@@ -381,9 +381,9 @@ async def test_a_refused_reinstall_propagates() -> None:
     sub = chain.add(signal.SIGTERM, lambda: None, name="only")
     try:
         with pytest.raises(RuntimeError, match="main thread"), chain.released(signal.SIGTERM):
-            loop.add_signal_handler = _refuse  # pyright: ignore[reportAttributeAccessIssue]
+            loop.add_signal_handler = _refuse
     finally:
-        loop.add_signal_handler = real_add  # pyright: ignore[reportAttributeAccessIssue]
+        loop.add_signal_handler = real_add
         sub.cancel()
 
 

@@ -35,38 +35,39 @@ class ReplayEmbeddingsMixin(_Embeddings):
 
     def embed_documents(self, texts: list[str], **kwargs: Any) -> list[list[float]]:
         """The recorded vectors of ``texts``."""
-        call = self._open("documents", texts, kwargs)
-        if call.recorded is not None:
-            return call.recorded["vectors"]
-        return call.record({"vectors": super().embed_documents(texts, **kwargs)})["vectors"]
+        call, kept = self._open("documents", texts, kwargs)
+        return _record(call, super().embed_documents(texts, **kwargs)) if kept is None else kept
 
     async def aembed_documents(self, texts: list[str], **kwargs: Any) -> list[list[float]]:
         """The recorded vectors of ``texts``."""
-        call = self._open("documents", texts, kwargs)
-        if call.recorded is not None:
-            return call.recorded["vectors"]
-        return call.record({"vectors": await super().aembed_documents(texts, **kwargs)})["vectors"]
+        call, kept = self._open("documents", texts, kwargs)
+        return _record(call, await super().aembed_documents(texts, **kwargs)) if kept is None else kept
 
     def embed_query(self, text: str, **kwargs: Any) -> list[float]:
         """The recorded vector of ``text``."""
-        call = self._open("query", [text], kwargs)
-        if call.recorded is not None:
-            return call.recorded["vectors"][0]
-        return call.record({"vectors": [super().embed_query(text, **kwargs)]})["vectors"][0]
+        call, kept = self._open("query", [text], kwargs)
+        return (_record(call, [super().embed_query(text, **kwargs)]) if kept is None else kept)[0]
 
     async def aembed_query(self, text: str, **kwargs: Any) -> list[float]:
         """The recorded vector of ``text``."""
-        call = self._open("query", [text], kwargs)
-        if call.recorded is not None:
-            return call.recorded["vectors"][0]
-        return call.record({"vectors": [await super().aembed_query(text, **kwargs)]})["vectors"][0]
+        call, kept = self._open("query", [text], kwargs)
+        return (_record(call, [await super().aembed_query(text, **kwargs)]) if kept is None else kept)[0]
 
-    def _open(self, op: Literal["documents", "query"], texts: list[str], kwargs: dict[str, Any]) -> ReplayCall:
-        return self._replay.open(embedding_projection(model_label(self), op, texts, kwargs, self._shape()))
+    def _open(
+        self, op: Literal["documents", "query"], texts: list[str], kwargs: dict[str, Any]
+    ) -> tuple[ReplayCall, list[list[float]] | None]:
+        """The call, and the vectors recorded for it; ``None`` where none are."""
+        call = self._replay.open(embedding_projection(model_label(self), op, texts, kwargs, self._shape()))
+        return call, None if call.recorded is None else call.recorded["vectors"]
 
     def _shape(self) -> dict[str, Any]:
         values = {".".join(path): _setting(self, path) for path in self._shaped_by}
         return {name: value for name, value in values.items() if value is not None}
+
+
+def _record(call: ReplayCall, vectors: list[list[float]]) -> list[list[float]]:
+    """Record the live ``vectors``; those to answer with."""
+    return call.record({"vectors": vectors})["vectors"]
 
 
 def _setting(model: Embeddings, path: SettingPath) -> Any | None:

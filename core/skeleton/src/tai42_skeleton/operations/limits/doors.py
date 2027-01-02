@@ -26,7 +26,7 @@ from tai42_skeleton.operations.limits.defaults import (
 )
 from tai42_skeleton.operations.limits.effective import effective_limits, override_of, values_in_effect
 from tai42_skeleton.operations.limits.models import CountedLimitFigure, MyLimits, PersonLimits
-from tai42_skeleton.operations.limits.person import NO_PRINCIPAL_ACTS, Person, person_named
+from tai42_skeleton.operations.limits.person import NO_PRINCIPAL_ACTS, KeyedPerson, person_named
 from tai42_skeleton.operations.limits.store import (
     OVERRIDE_FIELDS,
     PersonLimitsOverride,
@@ -49,9 +49,10 @@ _COUNT_FIELDS: Final[dict[str, int]] = {
 }
 
 
-def _person_limits(person: Person, override: PersonLimitsOverride, defaults: PersonSettingsDefaults) -> dict[str, Any]:
+def _person_limits(
+    person: KeyedPerson, override: PersonLimitsOverride, defaults: PersonSettingsDefaults
+) -> dict[str, Any]:
     """The answer of the two administrator doors: the override with its unset fields absent, over ``defaults``."""
-    assert person.key is not None  # noqa: S101 — person_named answers a person with a key
     return {
         "person": person.key,
         "override": override.model_dump(mode="json", exclude_none=True),
@@ -172,7 +173,6 @@ async def set_person_limits(person: str, patch: dict[str, Any]) -> dict[str, Any
     defaults = person_settings_defaults()
     checked = _checked_patch(patch, defaults)
     resolved = await person_named(person)
-    assert resolved.key is not None  # noqa: S101 — person_named answers a person with a key
     async with person_limits_store().held(resolved.key) as held:
         written = held.override.model_copy(update=checked)
         await held.put(written)

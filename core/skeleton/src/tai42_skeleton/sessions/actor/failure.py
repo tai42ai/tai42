@@ -125,7 +125,7 @@ async def write_error(held: HeldSession, number: int, code: str, message: str, *
         return await append_failure(write, held.session_id, number, "error", code, message, work_id=work_id)
 
 
-async def nothing_more(write: SessionWrite) -> None:
+async def nothing_more(write: SessionWrite) -> None:  # noqa: ARG001 - every ending is handed the write it may add to; this one adds nothing
     """The ending of a step that served nothing more: a take-over, a between-turn refresh."""
     return
 

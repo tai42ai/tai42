@@ -35,7 +35,7 @@ import yaml
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.mcp import McpClient, mcp_read_timeout
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 DEFAULT_KEY_ENV = "TAI_E2E_KEY"
 
@@ -94,10 +94,11 @@ def _origin(value: str, source: str) -> str:
     origin = value.strip().rstrip("/")
     parts = urlsplit(origin)
     try:
-        parts.port  # noqa: B018 - the property raises on a malformed port
+        # The port's read raises on a malformed one.
+        host, _port = parts.hostname, parts.port
     except ValueError as exc:
         raise TargetError(f"{source}: invalid port in {value!r}") from exc
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.path or parts.query or parts.fragment:
+    if parts.scheme not in ("http", "https") or not host or parts.path or parts.query or parts.fragment:
         raise TargetError(f"{source}: expected an http(s) origin like https://host:port, got {value!r}")
     if parts.username or parts.password:
         raise TargetError(f"{source}: the origin must not carry credentials")
@@ -236,12 +237,15 @@ class TargetStack(TaiStack):
         del port
         return self.target.url
 
-    def mcp(self, port: int | None = None, path: str = "/mcp", *, auth: str | None = None) -> McpClient:
+    def mcp(self, port: int | None = None, path: str | None = None, *, auth: str | None = None) -> McpClient:
         del port
         # The target's own apply timeout is not known here: the platform default stands for it.
         read_timeout = mcp_read_timeout({}, self._boot_timeout)
+        endpoint = "/mcp" if path is None else path
         return McpClient(
-            f"{self.target.url}{path}", auth=auth if auth is not None else self.auth_token, read_timeout=read_timeout
+            f"{self.target.url}{endpoint}",
+            auth=auth if auth is not None else self.auth_token,
+            read_timeout=read_timeout,
         )
 
     def api(self, port: int | None = None) -> ApiClient:

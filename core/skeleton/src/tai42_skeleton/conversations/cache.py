@@ -22,7 +22,7 @@ _CONVERSATIONS_MANAGER_LOCK = RLock()
 
 @cached(
     _CONVERSATIONS_MANAGER_CACHE,
-    key=lambda *args, **kwargs: _CONVERSATIONS_MANAGER_KEY,
+    key=lambda *_args, **_kwargs: _CONVERSATIONS_MANAGER_KEY,
     lock=_CONVERSATIONS_MANAGER_LOCK,
 )
 def get_conversations_manager() -> BaseConversationsManager:

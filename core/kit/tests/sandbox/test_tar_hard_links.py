@@ -7,6 +7,7 @@ import os
 import subprocess
 import tarfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tai42_contract.sandbox import SandboxPutFileBoundError, SandboxRefusedError
@@ -184,9 +185,9 @@ def test_no_copy_is_built_past_the_limit(monkeypatch: pytest.MonkeyPatch) -> Non
     built: list[str] = []
     tobuf = tarfile.TarInfo.tobuf
 
-    def counted(member: tarfile.TarInfo, *args: object, **kwargs: object) -> bytes:
+    def counted(member: tarfile.TarInfo, *args: Any, **kwargs: Any) -> bytes:
         built.append(member.name)
-        return tobuf(member, *args, **kwargs)  # pyright: ignore[reportArgumentType]
+        return tobuf(member, *args, **kwargs)
 
     monkeypatch.setattr(tarfile.TarInfo, "tobuf", counted)
     with pytest.raises(SandboxPutFileBoundError) as refused:

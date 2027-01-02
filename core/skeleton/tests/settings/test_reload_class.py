@@ -10,18 +10,21 @@ settings-schema API serves, so a drift is caught here rather than at apply.
 
 from __future__ import annotations
 
+from importlib import import_module
+
 import pytest
 from tai42_contract.config.manager import file_config_dir
 from tai42_kit.settings import SettingsClassInfo, SettingsFieldInfo, registered_settings
 
 # Import each module so its settings classes self-register in the kit registry.
-import tai42_skeleton.app.bus_settings
-import tai42_skeleton.backend.settings
-import tai42_skeleton.config.config_mode
-import tai42_skeleton.connectors.settings
-import tai42_skeleton.marketplace.environments.settings
-import tai42_skeleton.routers.metrics_settings
-import tai42_skeleton.settings.settings  # noqa: F401
+
+import_module("tai42_skeleton.settings.settings")
+import_module("tai42_skeleton.routers.metrics_settings")
+import_module("tai42_skeleton.marketplace.environments.settings")
+import_module("tai42_skeleton.connectors.settings")
+import_module("tai42_skeleton.config.config_mode")
+import_module("tai42_skeleton.backend.settings")
+import_module("tai42_skeleton.app.bus_settings")
 
 
 def _class(name: str) -> SettingsClassInfo:

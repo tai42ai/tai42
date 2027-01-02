@@ -57,16 +57,16 @@ storage_module: tai42_storage_github
 
 Configure through `STORAGE_GITHUB_`-prefixed environment variables:
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `STORAGE_GITHUB_USERNAME` | — | Repository owner (user or org). |
-| `STORAGE_GITHUB_REPO` | — | Repository name. |
-| `STORAGE_GITHUB_BRANCH` | `main` | Branch to read/write. |
-| `STORAGE_GITHUB_TOKEN` | — | Access token. Without one, a public repository can only be read: GitHub refuses every write and delete. |
-| `STORAGE_GITHUB_TIMEOUT_TOTAL` | `15.0` | HTTP timeout (seconds). |
-| `STORAGE_GITHUB_MAX_CONNECTIONS` | `200` | Connection-pool ceiling. |
-| `STORAGE_GITHUB_MAX_KEEPALIVE_CONNECTIONS` | `50` | Keep-alive pool size. |
-| `STORAGE_GITHUB_KEEPALIVE_EXPIRY` | `300.0` | Keep-alive expiry (seconds). |
+| Variable                                   | Default | Description                                                                                             |
+| ------------------------------------------ | ------- | ------------------------------------------------------------------------------------------------------- |
+| `STORAGE_GITHUB_USERNAME`                  | —       | Repository owner (user or org).                                                                         |
+| `STORAGE_GITHUB_REPO`                      | —       | Repository name.                                                                                        |
+| `STORAGE_GITHUB_BRANCH`                    | `main`  | Branch to read/write.                                                                                   |
+| `STORAGE_GITHUB_TOKEN`                     | —       | Access token. Without one, a public repository can only be read: GitHub refuses every write and delete. |
+| `STORAGE_GITHUB_TIMEOUT_TOTAL`             | `15.0`  | HTTP timeout (seconds).                                                                                 |
+| `STORAGE_GITHUB_MAX_CONNECTIONS`           | `200`   | Connection-pool ceiling.                                                                                |
+| `STORAGE_GITHUB_MAX_KEEPALIVE_CONNECTIONS` | `50`    | Keep-alive pool size.                                                                                   |
+| `STORAGE_GITHUB_KEEPALIVE_EXPIRY`          | `300.0` | Keep-alive expiry (seconds).                                                                            |
 
 The token is held as a `SecretStr`; it authenticates requests but never appears in
 a log line, repr, or error message.

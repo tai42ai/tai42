@@ -10,9 +10,8 @@ Two stand-ins, no real backends:
   prefix, snapshots/restores the tables on a transaction rollback, enforces the
   ``UNIQUE`` constraints, and takes an injectable ``fault``. It answers the statements that settle
   an owned record's cut transfers from the rows :meth:`FakeAccessControlPg.add_cut_transfer` seeds,
-  no principal's end on record, and the delete of an owner's own media conversions. Installed as
-  both of the store's pools, and as the pool of the skeleton's own transactions, by
-  :func:`install_access_control_pg`.
+  no principal's end on record, and the delete of an owner's own media conversions. Where
+  it is installed: :func:`install_access_control_pg`.
 """
 
 from __future__ import annotations
@@ -21,8 +20,8 @@ import asyncio
 import copy
 import fnmatch
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -31,7 +30,8 @@ import pytest
 from psycopg.errors import UniqueViolation
 from redis.exceptions import WatchError
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider
-from tai42_kit.clients.impl.postgres import Json, PostgresClient
+from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
@@ -377,12 +377,12 @@ _TRANSFER_COLUMNS = (
     "transferred_by, transferred_by_name, transferred_at, landed_at"
 )
 UNLANDED_TRANSFERS_SQL = (
-    f"SELECT {_TRANSFER_COLUMNS} FROM owner_transfers "  # noqa: S608 -- constant fragment
+    f"SELECT {_TRANSFER_COLUMNS} FROM owner_transfers "
     "WHERE told_at IS NULL AND landed_at IS NULL AND kind = %(kind)s AND name = ANY(%(names)s) "
     "ORDER BY former_owner"
 )
 TRANSFER_LANDED_SQL = "UPDATE owner_transfers SET landed_at = now() WHERE id = %(id)s"
-TRANSFER_READ_SQL = f"SELECT {_TRANSFER_COLUMNS} FROM owner_transfers WHERE id = %(id)s"  # noqa: S608 -- constant fragment
+TRANSFER_READ_SQL = f"SELECT {_TRANSFER_COLUMNS} FROM owner_transfers WHERE id = %(id)s"
 TRANSFER_DELETE_SQL = "DELETE FROM owner_transfers WHERE id = %(id)s"
 _OPEN_ENDS_READ = "SELECT id, principal, principal_name, principal_kind,"
 
@@ -452,8 +452,8 @@ class _PgCursor:
     async def __aexit__(self, *exc) -> bool:
         return False
 
-    async def execute(self, sql: str, params: tuple = ()) -> None:
-        norm = " ".join(sql.split())
+    async def execute(self, query: Query, params: tuple = ()) -> None:
+        norm = " ".join(statement_text(query).split())
         pg = self._pg
         pg.executed.append(norm)
         if pg.fault is not None and norm.startswith(pg.fault[0]):
@@ -753,9 +753,9 @@ class _PgConn:
     def cursor(self) -> _PgCursor:
         return _PgCursor(self._pg)
 
-    async def execute(self, sql: str, params: tuple = ()) -> _PgCursor:
+    async def execute(self, query: Query, params: tuple = ()) -> _PgCursor:
         cursor = _PgCursor(self._pg)
-        await cursor.execute(sql, params)
+        await cursor.execute(query, params)
         return cursor
 
     def transaction(self) -> _PgTxn:
@@ -877,17 +877,29 @@ class FakeAccessControlPg:
 
 
 def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessControlPg) -> FakeAccessControlPg:
-    """Make ``fake`` the access-control store's Postgres, its skeleton pool and its principal guard's pool, and the
-    Postgres of the skeleton's own transactions."""
+    """Make ``fake`` the Postgres of the access-control store and of the ownership rows it models, each opening
+    replaced in its own module."""
     import tai42_skeleton.access_control.store as store_module
-    import tai42_skeleton.db.transactions as transactions_module
+    from tai42_skeleton.ownership import end_rows, team_thing_transfer, transfer_rows, transfer_settle
+
+    @asynccontextmanager
+    async def _reading(conn: None) -> AsyncIterator[Any]:
+        async with read_connection(cast("Any", fake)) as own:
+            yield own
+
+    @asynccontextmanager
+    async def _transaction() -> AsyncIterator[Any]:
+        async with fake.connection() as conn, conn.transaction():
+            yield conn
 
     async def _guard_pool(role: str) -> FakeAccessControlPg:
         assert role == store_module.PRINCIPAL_GUARD_ROLE
         return fake
 
+    monkeypatch.setattr(store_module, "skeleton_reading", _reading)
+    for module in (store_module, end_rows, transfer_rows, transfer_settle, team_thing_transfer):
+        monkeypatch.setattr(module, "skeleton_transaction", _transaction)
     monkeypatch.setattr(store_module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
-    monkeypatch.setattr(transactions_module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
     monkeypatch.setattr(store_module, "dedicated_pool", _guard_pool)
     return fake
 
@@ -964,7 +976,7 @@ def operator_token(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def pg(monkeypatch) -> FakeAccessControlPg:
-    """A fake Postgres wired over the store module's ``client_ctx`` and ``dedicated_pool`` seams."""
+    """A fake Postgres installed by :func:`install_access_control_pg`."""
     return install_access_control_pg(monkeypatch, FakeAccessControlPg())
 
 

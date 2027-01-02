@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from tai42_contract.ownership import RecordOutOfReachError
@@ -24,6 +25,7 @@ from tai42_contract.states.ownership import StateOwnership
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app.facets.states import StatesFacet
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools.state_binding import apply_binding_injections, apply_binding_updates, run_attaches
@@ -31,7 +33,8 @@ from tai42_skeleton.tools.state_binding import apply_binding_injections, apply_b
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.live_principals import every_owner_live
 from .._fakes.ownership_check import every_role_reads_every_feature
-from ._binding_save_fixtures import STATE, InlineStorage, fake_store, guarded_service
+from ..states.fake_service_store import fake_store_of
+from ._binding_save_fixtures import STATE, InlineStorage, guarded_service
 
 _SUBJECT = StateSubject(target_kind="agent", target_name="helper", kind="thread", key="k-1")
 _BY_BOB = StateContext(
@@ -70,7 +73,7 @@ def svc(monkeypatch: pytest.MonkeyPatch, empty_jq_library: None) -> Iterator[Sta
 async def _run(svc: StatesService, owner: str) -> dict[str, Any]:
     """``bob``'s run of a door of ``owner``'s, its end delivered; answers what it was given."""
     app: Any = SimpleNamespace(
-        states=_AppliedAtOnce(SimpleNamespace(_states_service=svc)),  # type: ignore[arg-type]
+        states=_AppliedAtOnce(Mock(spec=TaiMCP, _states_service=svc)),
         storage=InlineStorage(),
     )
     arguments: dict[str, Any] = {"who": "k-1"}
@@ -83,11 +86,11 @@ async def _run(svc: StatesService, owner: str) -> dict[str, Any]:
 async def test_a_run_uses_the_state_as_its_door_s_owner_and_is_traced_as_who_ran_it(svc: StatesService) -> None:
     with bound_caller_identity("alice"), state_context(_BY_BOB.model_copy(update={"actor": "alice"})):
         await svc.put_declaration(STATE)
-        fake_store(svc).own_state(STATE.name, StateOwnership(owner="alice"))
+        fake_store_of(svc).own_state(STATE.name, StateOwnership(owner="alice"))
         await svc.replace(STATE.name, _SUBJECT, {"n": 1}, origin=WriteOrigin(consumer="c"))
 
     assert await _run(svc, "alice") == {"who": "k-1", "n": 1}
-    assert fake_store(svc).applied_origins[-1].actor == "bob"
+    assert fake_store_of(svc).applied_origins[-1].actor == "bob"
     with bound_caller_identity("alice"):
         record = await svc.read(STATE.name, _SUBJECT)
     assert record is not None

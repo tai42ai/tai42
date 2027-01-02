@@ -47,7 +47,7 @@ def run_gate_step(argv: list[str], *, what: str, timeout: float, **kwargs: Any) 
     :func:`subprocess.run`.
     """
     try:
-        return subprocess.run(argv, timeout=timeout, **kwargs)  # noqa: S603 fixed, trusted argv; no shell and no user input
+        return subprocess.run(argv, timeout=timeout, **kwargs)  # noqa: S603 - every caller is a step of the gate with a command of its own
     except subprocess.TimeoutExpired as stalled:
         for label, stream in (("stdout", stalled.stdout), ("stderr", stalled.stderr)):
             tail = _output_tail(stream)

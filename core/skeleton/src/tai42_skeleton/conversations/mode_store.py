@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 from tai42_contract.conversations import CONVERSATION_MODES, ConversationMode
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_key_text
 
 from tai42_skeleton.conversations.route_settings import thread_retention_ttl_seconds
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -45,7 +46,7 @@ def _validate_mode(mode: str) -> ConversationMode:
     """
     if mode not in CONVERSATION_MODES:
         raise ValueError(f"conversation mode must be one of {list(CONVERSATION_MODES)}, got {mode!r}")
-    return mode  # pyright: ignore[reportReturnType]
+    return mode
 
 
 class ConversationModeStore:
@@ -70,11 +71,8 @@ class ConversationModeStore:
         A stored value that is not a known mode is corruption and raises.
         """
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            raw = await awaited(r.get(self.settings.keyspace.mode_key(thread_id)))
-        if raw is None:
-            return None
-        value = raw.decode() if isinstance(raw, bytes) else raw
-        return _validate_mode(value)
+            value = await redis_key_text(r, self.settings.keyspace.mode_key(thread_id))
+        return None if value is None else _validate_mode(value)
 
     async def set_mode(self, thread_id: str, mode: str) -> ConversationMode:
         """Set ``thread_id``'s override to ``mode`` (validated), returning the stored value.

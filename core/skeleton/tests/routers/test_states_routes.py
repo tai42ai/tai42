@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -33,7 +32,6 @@ from tai42_contract.states.models import (
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.app.route_registry.scan import load_api_routes
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError
 from tai42_skeleton.operations import state_templates as template_ops
@@ -63,16 +61,6 @@ def _run[T](awaitable: Awaitable[T]) -> T:
         return await awaitable
 
     return asyncio.run(_await())
-
-
-def _routes_by_name() -> dict[str, tuple[str, str]]:
-    """``op name -> (method, path)`` for every registered states route."""
-    out: dict[str, tuple[str, str]] = {}
-    for meta in load_api_routes():
-        if meta.path.startswith("/api/states") or meta.path.startswith("/api/state-"):
-            for method in meta.methods:
-                out[f"{meta.name}:{method}"] = (method, meta.path)
-    return out
 
 
 _EXPECTED: set[tuple[str, str]] = {
@@ -677,7 +665,7 @@ def _real_states_door(monkeypatch: pytest.MonkeyPatch):
     a resource manager bound for the render at the save door, and return the service."""
     from tai42_skeleton.states.service import StatesService
 
-    from ..states.fake_service_store import FakeStatesStore
+    from ..states.fake_service_store import FakeStatesStore, states_facet_over
 
     class _App:
         storage = type("_S", (), {"resource_manager": _ProgramResourceManager()})()
@@ -685,8 +673,8 @@ def _real_states_door(monkeypatch: pytest.MonkeyPatch):
     set_states_service_gate(monkeypatch, configured=True)
     stored = InMemoryBytesStorage(dict.fromkeys((*_TEMPLATE_JQ_STORED, _STORED_BINARY_ID), b"."))
     install_held_stored_files(monkeypatch, stored)
-    svc = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
-    facet = StatesFacet(SimpleNamespace(_states_service=svc))  # type: ignore[arg-type]
+    svc = StatesService(store=FakeStatesStore())
+    facet = states_facet_over(svc)
     monkeypatch.setattr(template_ops, "states_facet", lambda: facet)
     monkeypatch.setattr(instance.app._serving_core, "_states_service", svc)
     monkeypatch.setattr(instance.app, "_bus", FakeBus())

@@ -189,7 +189,6 @@ class SignalStore:
         self.newest: dict[tuple[str, str | None, str], str] = {}
         self.fail_newest_reads = False
         self.record_reads: list[str] = []
-        self.newest_reads = 0
 
     async def get_record(self, message_id: str) -> ConversationRecord | None:
         self.record_reads.append(message_id)
@@ -198,7 +197,6 @@ class SignalStore:
     async def newest_inbound_message_id(
         self, channel: str, our_identity: str | None, client_address: str
     ) -> str | None:
-        self.newest_reads += 1
         if self.fail_newest_reads:
             raise RuntimeError("store is unreachable")
         return self.newest.get((channel, our_identity, client_address))

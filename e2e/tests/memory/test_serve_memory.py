@@ -91,7 +91,7 @@ from tai42_e2e.probe_records import record_values
 from tai42_e2e.rss import ServeMemory, serve_memory
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import run_result
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = [
     pytest.mark.backendless,

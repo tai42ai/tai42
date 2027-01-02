@@ -40,6 +40,7 @@ def sent_settings(body: Mapping[str, Any]) -> SettingsWithRunsAs:
     return validate_body(SettingsWithRunsAs, dict(body), "publication settings")
 
 
+# jscpd:ignore-start — a caller reads one tool's description alone, so this one says itself what the create's says too
 @operation(
     summary="Save a publication's settings",
     tags=["publications"],
@@ -63,6 +64,7 @@ async def save_publication_settings(
     call. Visitors of the page call the tools as the owner: as runs_as, a key of the owner's, or as the owner's
     account.
     """
+    # jscpd:ignore-end — the description is over
     given = {"tools": tools, "runs_as": runs_as, "domain": domain, "sandbox_profile": sandbox_profile, "target": target}
     sent = sent_settings(without_unset(given))
     async with publication_owner_write(name, OwnershipAct.EDIT):

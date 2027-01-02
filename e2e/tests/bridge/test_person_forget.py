@@ -48,7 +48,7 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_PHONE_ID,
 )
 from tai42_e2e.tai_cli import run_tai
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import (
     LINK_REPLY_PREFIX,

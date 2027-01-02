@@ -33,20 +33,18 @@ endpoint from ``__min``, which such an END then sends unbound; an ask's END send
 from __future__ import annotations
 
 import copy
-import datetime
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.channels import ChannelInputError
+from tai42_contract.interactions.models import is_iso_date
 from tai42_kit.interactions import FORM_WEEKDAYS, range_end_floors
 
 from tai42_channel_whatsapp.flows_choices import is_choice_field
 
-# Meta's ``CalendarPicker`` (Flow JSON ≥ 6.1) sets and returns a ``YYYY-MM-DD`` string. The regex
-# fixes the hyphenated calendar-date form; ``date.fromisoformat`` then rejects an impossible date
-# (e.g. ``2026-13-40``).
+# Meta's ``CalendarPicker`` (Flow JSON ≥ 6.1) sets and returns a ``YYYY-MM-DD`` string.
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 # Each platform weekday name an ``unavailableDates`` entry may carry (``tai42_kit.interactions``),
@@ -126,17 +124,6 @@ def draws_calendar_picker(name: str, prop: Any, option_fields: set[str]) -> bool
     builder decides it.
     """
     return is_date_field(prop) and not is_choice_field(name, prop, option_fields)
-
-
-def valid_iso_date(value: str) -> bool:
-    """Whether ``value`` is a ``YYYY-MM-DD`` calendar date the ``CalendarPicker`` accepts."""
-    if not _ISO_DATE_RE.match(value):
-        return False
-    try:
-        datetime.date.fromisoformat(value)
-    except ValueError:
-        return False
-    return True
 
 
 def date_bound_keys(prop: Any, range_end: Any = None) -> frozenset[str]:
@@ -465,7 +452,7 @@ def _sent_bounds(cname: str, keys: set[str], data: dict[str, Any]) -> dict[str, 
             continue
         name = carrier.name(cname)
         value = data[name]
-        if not (isinstance(value, str) and valid_iso_date(value)):
+        if not is_iso_date(value):
             raise ChannelInputError(f"date bound carrier {name!r} must be a 'YYYY-MM-DD' string, got {value!r}")
         bounds[carrier.key] = value
     if _UNAVAILABLE.key in keys:

@@ -2,18 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
+import importlib
 
-# Importing the tool modules runs their registration through the null app bound in
-# conftest, which records the declared tags.
-from tai42_toolbox.tools import (  # noqa: F401
-    current_time_info,
-    generate_embeddings,
-    generate_uuid,
-    pad_embeddings,
-    request,
-    zone_time_info,
-)
+import pytest
 
 _EXPECTED_TAGS = {
     "current_time_info": {"time"},
@@ -23,6 +14,11 @@ _EXPECTED_TAGS = {
     "request": {"http"},
     "zone_time_info": {"time"},
 }
+
+# Importing the tool modules runs their registration through the null app bound in conftest, which
+# records the declared tags.
+for _name in _EXPECTED_TAGS:
+    importlib.import_module(f"tai42_toolbox.tools.{_name}")
 
 
 @pytest.mark.parametrize(("name", "tags"), sorted(_EXPECTED_TAGS.items()))

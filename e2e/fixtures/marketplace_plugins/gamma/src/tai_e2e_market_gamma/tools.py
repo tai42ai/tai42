@@ -1,7 +1,8 @@
 """The gamma fixture's probe tool.
 
 Registers at import via ``@tai42_app.tools.tool``; returns a fixed marker payload
-so a test can confirm the gamma distribution is live once installed."""
+so a test can confirm the gamma distribution is live once installed.
+"""
 
 from __future__ import annotations
 

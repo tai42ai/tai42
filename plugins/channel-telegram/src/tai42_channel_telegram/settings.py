@@ -12,14 +12,13 @@ fields default ``None`` so importing never demands config, and the kit's
 
 from __future__ import annotations
 
-import json
 from typing import Annotated
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import NoDecode, SettingsConfigDict
 from tai42_contract.channels import ChannelAddressError
 from tai42_kit.clients import RedisConnectionSettings
-from tai42_kit.settings import NotConfiguredError, TaiBaseSettings, require, settings_cache
+from tai42_kit.settings import NotConfiguredError, TaiBaseSettings, read_string_list, require, settings_cache
 
 
 class TelegramSettings(TaiBaseSettings):
@@ -83,26 +82,8 @@ class TelegramSettings(TaiBaseSettings):
 
     @field_validator("allowed_recipients", mode="before")
     @classmethod
-    def _parse_allowed_recipients(cls, value: object) -> object:
-        """Parse the allowlist from a JSON list (bracketed string), a comma-separated string, or a list.
-
-        Entries must be strings, stripped, empties dropped. Any other shape raises
-        loudly.
-        """
-        if isinstance(value, str):
-            stripped = value.strip()
-            # JSON text opening with "[" parses to a list or raises loudly.
-            value = json.loads(stripped) if stripped.startswith("[") else stripped.split(",")
-        if not isinstance(value, list):
-            raise ValueError("allowed_recipients must be a comma-separated string or a list of chat addresses")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-        entries: list[str] = []
-        for item in value:
-            if not isinstance(item, str):
-                raise ValueError("allowed_recipients entries must be strings")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-            entry = item.strip()
-            if entry:
-                entries.append(entry)
-        return entries
+    def _parse_allowed_recipients(cls, value: object) -> list[str]:
+        return read_string_list(value)
 
 
 class TelegramCorrelationSettings(RedisConnectionSettings):

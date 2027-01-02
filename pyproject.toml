@@ -19,6 +19,8 @@ constraint-dependencies = [
 ]
 
 [dependency-groups]
+# The lint tools of every member, pinned once.
+lint = ["ruff==0.17.8", "pyright==1.1.414", "vulture==2.17", "import-linter==2.18"]
 # The whole-repo test closure: the root repo-integrity tests and the script tests
 # plus the cross-package test deps that a single ``uv sync --all-packages`` must
 # carry so every member's suite collects. ``fakeredis[lua]`` backs the skeleton's
@@ -27,6 +29,7 @@ constraint-dependencies = [
 # ``[project.optional-dependencies].dev`` for the scoped
 # ``--package <member> --extra dev`` CI leg.
 dev = [
+    { include-group = "lint" },
     "pytest>=8",
     "pytest-timeout>=2.3",
     "pyyaml>=6",
@@ -61,24 +64,370 @@ timeout = 120
 # that owns the signal, and a thread the test started keeps the process from exiting.
 timeout_method = "thread"
 
-# Lint config for the root-level scripts, their tests, the repo-integrity tests and the
-# repo-root conftest — the only Python here not owned by a workspace member. Mirrors every member's ruff
-# regime; src marks the script modules on the test import path as first-party.
+# The root's own files: the scripts, their tests, the repo-integrity tests and the repo-root
+# conftest. Each member lints and type-checks its own.
 [tool.ruff]
+extend = ".tai42-lint/ruff.toml"
+extend-exclude = ["./core", "./plugins", "./e2e"]
+# The script modules are first-party on the test import path.
 src = ["scripts"]
-target-version = "py313"
-line-length = 120
 
-[tool.ruff.lint]
-select = ["E", "W", "F", "I", "UP", "B", "C4", "SIM", "PIE", "PT", "RUF", "TID", "C901", "PLR0912", "PLR0915", "RET", "PERF", "FURB", "T20", "N", "A", "S", "TRY", "ERA", "D"]
-# N815: response models use camelCase field names to match the JSON wire shape.
-# TRY003: exception call sites carry rich contextual messages by design.
-ignore = ["N815", "TRY003"]
+[tool.pyright]
+extends = ".tai42-lint/pyrightconfig.json"
+include = ["scripts", "tests", "conftest.py"]
 
-[tool.ruff.lint.per-file-ignores]
-"tests/**" = ["C901", "PLR0912", "PLR0915", "RET", "PERF", "FURB", "T20", "D", "TRY", "ERA", "S101", "S102", "S104", "S105", "S106", "S107", "S108", "S112", "S113", "S311", "S324", "S603", "S607", "N801", "N802", "N806", "N814"]
-"scripts/tests/**" = ["C901", "PLR0912", "PLR0915", "RET", "PERF", "FURB", "T20", "D", "TRY", "ERA", "S101", "S102", "S104", "S105", "S106", "S107", "S108", "S112", "S113", "S311", "S324", "S603", "S607", "N801", "N802", "N806", "N814"]
-"scripts/**" = ["T201"]
+# The whole repo's one scan for unused code.
+[tool.vulture]
+paths = ["core", "plugins", "e2e", "scripts", "tests", "conftest.py"]
+# Installed packages, which the paths reach.
+exclude = ["plugins/channel-web/node_modules", "e2e/node_modules", "scripts/release-please/node_modules"]
+# What a library, the server or a schema reads, and no code of this repo names.
+ignore_decorators = [
+    # A test runner runs a fixture, or hands it to a test by its argument's name, and calls a hook.
+    "@pytest.fixture", "@pytest.hookimpl",
+    # pydantic runs a validator or a serializer.
+    "@field_validator", "@model_validator", "@field_serializer", "@model_serializer",
+    # typer and click run a command or a callback.
+    "@*.command", "@*.callback",
+    # The server calls what is registered with it: a tool, an operation, an extension, a route, a hook, a provider.
+    "@tool", "@*.tool", "@backend_tool", "@operation", "@*.extension", "@*.custom_route", "@*.middleware",
+    "@*.resource", "@*.prompt", "@*.on_startup", "@*.on_shutdown", "@*.on_reload", "@*._on_reload",
+    "@*.on_post_swap", "@*.register_storage", "@*.register_monitoring", "@register_checkpoint_provider",
+    # The server calls a route registered on the surface a call answers, `@http_surface().custom_route`: vulture
+    # names a decorator that starts with a call by its "@" alone.
+    "@",
+    # The kit calls it at a settings reset.
+    "@register_settings_reset",
+    # functools.singledispatch calls the function registered for a type.
+    "@_content.register",
+    # A base class of a library calls the method.
+    "@override",
+    # celery runs a registered task by its name.
+    "@celery_app.task", "@app.task",
+    # FastAPI calls a route of a vendor stub.
+    "@app.get", "@app.post", "@app.put", "@app.delete", "@app.api_route",
+    # A fake store calls the answer registered for a statement.
+    "@_on", "@_exact",
+]
+ignore_names = [
+    # pytest reads the name, or calls the hook.
+    "pytestmark", "pytest_*", "collect_ignore_glob",
+    # A test or a fixture takes the fixture by its argument's name, for what it sets up.
+    "a_logged_in_caller", "access_control_off", "acting_as_alice", "acting_deployment", "admin_caller",
+    "admitting_epoch", "allow_loopback", "applied_sibling_key", "as_the_person", "as_the_platform", "bound_of_two",
+    "bounded_pool", "check_resources_held", "definition_stores", "delivery_spawns_closed",
+    "deployment_grant", "door_routes_registered", "durable_env", "empty_jq_library", "every_preset_has_an_owner",
+    "execution_gate_off", "fastmcp_docket_restored", "fenced_template_route", "flow_env", "fresh_caps_singleton",
+    "gated_off", "groups_kept_briefly", "handle_allowed", "held_thread", "holds_around_the_medium_past_the_lease",
+    "holds_past_the_lease", "holds_past_the_send_bound", "hook_plugin", "horizon_app",
+    "host_store", "http_edge", "in_memory_env", "in_run",
+    "installed_logging", "isolated_imports", "isolated_registry", "job_app", "library_evictions_land",
+    "monitoring_registry_cleared", "no_full_listing", "no_skeleton_database", "no_slack_env",
+    "no_twilio_env", "no_web_env", "no_whatsapp_env", "non_admin_caller", "noop_monitoring", "operator_token",
+    "ownership_gate_off", "ownership_gate_on", "park_drivers_isolated", "parkable_tool_call",
+    "parked_facet", "platform_defaults", "platform_write", "preset_manager_restored", "preset_use_admitted",
+    "presets_restored_unchecked", "probe_plugin", "process_env_restored", "provider_g", "provider_installed",
+    "quick_retry", "reacting_env", "real_catalog", "redis_broker", "redis_conversations_backend",
+    "refreshed_at_once", "restored_checkpoint_providers", "route_registry_restored", "run_index", "sealing_key",
+    "short_bound", "short_deployment_turns", "short_lease", "short_reload_wait", "short_turns",
+    "signal_handlers_restored", "slack_env", "small_pool", "states_fake_app_bound", "stock_future_chaining",
+    "store_less", "store_off", "stored_results", "streamable_http_mounted", "unbound_with_registries_restored",
+    "unreadable_store", "web_env", "whole_package_building", "widgets_installed", "wire_bus_client",
+    "wire_pooled_bus_client", "wired_composer_already_broken", "wired_composing",
+    # Python calls a module's or a class's hook for a missing name.
+    "__getattr__", "__dir__",
+    # A manifest may write the key, and one the contract's model does not name is refused.
+    "static_dir", "tools_module_title_map",
+    # The manifest reads the map by a name it builds from the section's.
+    "exclude_module_tools_map", "include_module_agents_map", "exclude_module_agents_map",
+    # pydantic calls the method after a model is built.
+    "model_post_init",
+    # The kit's settings registry reads the flag, or every subclass of the settings base.
+    "registry_exclude", "E2eProbeSecretSettings", "ShapedSettings", "HandledSettings",
+    # A settings class takes the field from the environment.
+    "other_prompt", "nullable_handler",
+    # A fake Redis client or pipeline runs a command by its name.
+    "_xdel", "_decr", "_rpush",
+    # http.server and socketserver read the attribute, or call the method.
+    "do_*", "protocol_version", "daemon_threads",
+    # unittest.mock reads the attribute.
+    "side_effect",
+    # asyncio calls the method of a protocol.
+    "pipe_data_received", "process_exited", "data_received", "eof_received",
+    "pause_writing", "resume_writing",
+    # The agents' model dump or schema carries the field.
+    "deployment_credential", "thinking", "budget_tokens", "disallowed_tools", "mcpServers", "engine_tools",
+    "slash_commands", "task_budget",
+    # A caller reads the code by its value on the wire.
+    "ENGINE_TURN_REFUSED",
+    # The agent SDK's transport calls the method.
+    "is_ready",
+    # The platform reads the flag off a registered channel.
+    "supports_*_notifications",
+    # An answer model's schema carries the field.
+    "reacted", "colour",
+    # A script reads the key of the projection's JSON.
+    "releasePlease",
+    # The harness reads the setting by the name its marker gives.
+    "pin_limitations",
+    # celery, kombu and redbeat read the option off the application's configuration.
+    "redbeat_redis_options", "redbeat_lock_key", "broker_connection_retry_on_startup", "task_publish_retry",
+    # celery's worker or loader reads the name, or imports the class by its path in a setting.
+    "should_terminate", "override_backends", "ProgressReportingScheduler",
+    # celery's result calls the method of the result backend.
+    "get_task_meta", "meta_from_decoded", "add_pending_result", "wait_for_pending",
+    # redis-py's lock runs the script.
+    "lua_extend",
+    # urllib.request calls the function in the worker process.
+    "getproxies",
+    # rq's worker reads the class, or passes the argument by its name.
+    "death_penalty_class", "max_idle_time",
+    # celery's worker, kombu's channel, rq's worker and rq-scheduler read the attribute.
+    "_isatty", "_in_listen", "_in_poll", "last_cleaned_at", "utcnow",
+    # The Studio reads the field off an answer.
+    "result_schema", "action_keys", "accepted_at", "env_keys", "holds_slot", "unreachable_sub_services", "ask_held",
+    "ask_confirm", "ask_closed", "secret_set", "client_set", "linked_at", "answered_at", "review_empty",
+    "step_progress", "group_label", "decline", "one_second_left", "under_minute", "under_half_minute",
+    "under_ten_seconds", "declared_at", "closed_at", "login_attached", "declarations_schema", "close_input_schema",
+    "applied_at", "canonical_subject", "folded_from", "has_value", "recycle_stopped", "redirect_uris", "help",
+    "studio_page", "back", "route_missing", "timed_out_attempts", "own_of", "live_version", "is_test",
+    "open_prefix", "access_pattern", "access_control_enabled", "absorbed_person_ids", "attached_to_others",
+    "attached_to_own", "averageLatencyMs", "avgCostPerRun", "avgLatencyMs", "avgTokensPerRun", "awaiting_outcome",
+    "byModel", "byModelAvailable", "client_credentials", "clients_failed", "clients_reencrypted", "clients_scanned",
+    "clients_skipped", "compute_cause", "compute_detail", "conflicted", "conflicted_reason",
+    "connection_settings_schema", "costUsd", "custom_connectors", "declared_public", "delete_refusal",
+    "emptied_scope", "endedAt", "extension_settings", "failed_client_row_ids", "failed_connection_ids",
+    "failed_variable_names", "flattened", "inputTokens", "interactionId", "merged_members", "name_hint",
+    "new_public_routes", "others_connected", "outputTokens", "parentId", "pruned_count", "recycle_keys",
+    "renamed_from", "replaced_connection_id", "requires_public_acceptance", "resumedInteractions", "rewritten_keys",
+    "runId", "schedulable", "shipped_default", "spanId", "startedAt", "statusMessage", "swept_count",
+    "tiers_enforced", "timeSeries", "timeToFirstTokenMs", "totalCost", "totalRuns", "totalTokens", "traceId",
+    "trigger_path", "unadvertised", "unavailable_reason", "unbound_reason", "uninstalled", "value_source",
+    "variables_failed", "variables_reencrypted", "variables_scanned", "variables_skipped", "endpoint_url",
+    # The Studio reads the key off the listing of the plugins.
+    "tool_panels", "settings_tabs", "route_panels", "api_version", "contributions",
+    # The Studio, the marketplace or the docs read the key of a plugin's or a connector's description.
+    "href", "example", "autocomplete", "homepage", "license", "filesystem", "spec_version", "premium",
+    # An OAuth client reads the field of the metadata document the server answers.
+    "response_types_supported", "grant_types_supported", "client_uri", "grant_types", "response_types",
+    "bearer_methods_supported",
+    # A tool's answer carries the field to its caller.
+    "timezone_name", "utc_offset", "epoch_seconds", "epoch_nanoseconds",
+    # The kit offers the name to an accounts or a sandbox plugin.
+    "fetch_discovery", "verify_jwt", "end_session_endpoint", "userinfo_endpoint", "public_resolver", "service_name",
+    "tar_members",
+    # The platform offers the name to a plugin: a registration, a durable run's bookkeeping, a classifier's answer.
+    "register_write_validator", "register_activation_cascade", "on_template_evicted", "register_target_validator",
+    "__tai_error_kind__", "SUB_STEP", "outbox_id", "deferred_calls", "defer_call", "defer_call_on_outcome",
+    "get_meta", "register_rename_cascade", "register_delete_cascade", "register_registration_tier",
+    "surface_generation", "hold_cut", "cancelled_elsewhere", "set_barrier_fields", "drop_run_resolutions",
+    "confidence", "noul", "false", "true",
+    # The platform offers the method of the monitoring writer or the span to a plugin.
+    "record_span", "set_trace_metadata",
+    # A generated document reads the field.
+    "off_behavior",
+    # The platform offers the call to a plugin.
+    "withdraw_question",
+    # A plugin registers a seed through the facet: the e2e suite's plugin does, and the presets page teaches it.
+    "register_seed",
+    # The e2e suite's tools and tests read the name.
+    "retired_generations", "surface_alive",
+    # A script answers the value, and the enum builds the member from it.
+    "RESULT_STANDS", "STANDING", "DURABLE_DISKS", "NOT_CREATING", "ASLEEP", "CHANGED", "ENDING",
+    # typer offers the enum's members as an option's or an argument's choices.
+    "NETWORK", "CPU", "MEMORY_MB", "DISK_CLASS", "bash", "zsh", "fish",
+    # A schema lists the enum's member.
+    "HIGH", "EXACT",
+    # The model settings' dump hands the field to the vendor's client.
+    "user_agent", "top_p", "top_k", "reasoning_effort", "model_kwargs", "include_system", "allow_partial",
+    # redis-py's client or connection reads the attribute.
+    "auto_close_connection_pool", "next_health_check",
+    # pebble's pool starts and stops its loops on the attribute.
+    "_pool_manager",
+    # fastmcp's client calls the method of its transport.
+    "connect_session",
+    # fastmcp reads the attribute off a server or a function.
+    "provider_error_strategy", "__fastmcp__",
+    # The MCP SDK's request limit or its session reads the attribute.
+    "max_body_size", "_receive_request_type",
+    # jinja2's environment reads the attribute.
+    "template_class",
+    # langchain's callback manager reads the flag off a handler.
+    "run_inline",
+    # langchain's agent reads a middleware's state schema and its keys.
+    "loaded_tools", "state_schema",
+    # langchain reads a model's hook by its name.
+    "_stream_chat_model_events", "_astream_chat_model_events",
+    # langgraph's store reads the attribute it is handed.
+    "is_setup",
+    # ruamel.yaml reads the attribute off its engine.
+    "Constructor", "Representer", "preserve_quotes",
+    # uvicorn imports the application by its path.
+    "_no_app",
+    # http.server and socketserver read the attribute, or call the method.
+    "close_connection", "block_on_close", "handle_error",
+    # Python's import system reads the attribute off a module.
+    "__package__",
+    # inspect.signature reads the attribute off a callable.
+    "__signature__",
+    # A type checker reads the name in a type written as text.
+    "DictRow",
+    # The comparison of a dataclass reads the field.
+    "shared_by",
+    # pydantic's settings source resolves the fields from the attribute.
+    "env_vars",
+    # pydantic tells the models of a union apart by the field.
+    "via",
+    # A process prelude names the function by its path.
+    "remove_poll",
+    # The scheduled preparer, the operations' door, or a tool's schema reads the argument off the signature.
+    "backend_tool_name", "widget_name", "user_message",
+    # The session registry sends a notice by the method's name.
+    "send_*_list_changed",
+    # The settings registry reads every field and every subclass of a test's settings base.
+    "knob", "made_by", "opt_enum", "opt_int_enum", "plain_enum", "plain_int_enum", "state_path", "mime_allowlist",
+    "marked_group", "plain_group", "required_prompt", "demo_secret",
+    "LateExcludedSettings", "_AliasedEnvDemoSettings", "_SecretDemoSettings", "_SecretRootSettings",
+    "AliasNamedSettings", "AliasingSettings", "BadReloadSettings", "BoundHotSettings", "BoundParentSettings",
+    "BoundPinnedSettings", "BrokenFactorySettings", "DeclaresEnvFile", "DeepSettings", "KeptOutSettings",
+    "LinkShapedSettings", "MarkedTextSettings", "NoPrefixSettings", "OptionalMarkedSettings", "PathAliasSettings",
+    "SecondPoolSettings", "SynthRedisSettings", "SynthSubSettings", "TopPairSettings", "UnmarkedHandlerSettings",
+    "_ReachSettings", "NeutralWideSettings", "NeutralLateSettings", "NeutralPairSettings", "NeutralSizeSettings",
+    "NeutralFeatureSettings", "NeutralGuardedSettings", "_AliasedGroup",
+    # A test reads the field through the schema of its model.
+    "color", "street", "qty", "row_items", "ids_",
+    # The kit sets or reads the name on a test's stand-in for a vendor's model.
+    "client_args", "http_async_client", "sync_client_kwargs", "async_client_kwargs", "num_ctx", "num_gpu",
+    "encode_kwargs", "query_encode_kwargs", "multi_process", "truncate_dim", "processor_kwargs",
+    # A test's probe of the fork gate: the spans that hold it, and its guard.
+    "live_spans", "fork_guard", "without_fork_guard",
+    # A test's sandbox provider reads back the command the kit wrapped.
+    "unwrap_exec",
+    # A test's probe of a signal's chain.
+    "subscribers",
+    # A test's probe of the loop's resources: whether any is live.
+    "has_live_resources",
+    # A test's probe of a worker's graceful exit: what it waits for, and a wait of the test's own.
+    "exit_deferred", "defer_exit",
+    # A test's probe of the access policy in force.
+    "get_policy",
+    # A test's probe of the live sessions' count.
+    "active_count",
+    # A test's probe of the preset manager: the presets it serves, and those it holds back.
+    "registered_names", "quarantined_names",
+    # A test's probe of the template cache's hits.
+    "get_cache_info",
+    # A test's probe of the recorder of the monitoring health.
+    "active_recorder",
+    # A test's probe of a group's open questions.
+    "count_open",
+    # A test's probe of a thread's writers in the conversation store.
+    "writer_threads_key",
+    # A test restores the settings' declarations it changed.
+    "declarations_kept",
+    # A test empties a process-wide cache: the deployment's environment, the OAuth discovery, the route matchers.
+    "reset_deployment_env", "reset_discovery_cache", "_reset_body_limit_route_matchers_cache",
+    "_reset_route_matchers_cache",
+    # A base's parameter, which an overriding method or a test's stand-in takes and does not read.
+    "parent_context", "tool_choice", "model_preferences", "tool_concurrency",
+]
 
-[tool.ruff.lint.pydocstyle]
-convention = "google"
+# The code whose readers are tests: the scan for dead product code leaves it out with them. Each
+# is a path pattern whose "*" crosses folders.
+[tool.tai42-lint]
+test-support = [
+    # The kit's doubles and recorders, read by the members' tests and by other repos' plugin tests.
+    "core/kit/src/tai42_kit/*testing.py",
+    # The backend and sandbox conformance suites, run by the providers' tests.
+    "core/kit/src/tai42_kit/*conformance*.py",
+    # A sandbox provider's side of the conformance suite, read by its own tests and the e2e tests.
+    "plugins/*/testing.py",
+    # The import-graph check, called by the plugins' tests.
+    "scripts/check_import_graph.py",
+    # The harness, and the plugins and servers it installs, read by the e2e tests.
+    "e2e/src/*",
+    "e2e/fixtures/*",
+]
+
+# Every package of the members' src folders.
+[tool.importlinter]
+root_packages = [
+    "tai42_accounts_postgres",
+    "tai42_agents",
+    "tai42_backend_arq",
+    "tai42_backend_celery",
+    "tai42_backend_rq",
+    "tai42_channel_slack",
+    "tai42_channel_telegram",
+    "tai42_channel_twilio",
+    "tai42_channel_web",
+    "tai42_channel_whatsapp",
+    "tai42_cli",
+    "tai42_contract",
+    "tai42_e2e",
+    "tai42_e2e_fixtures",
+    "tai42_e2e_kinds",
+    "tai42_e2e_waiting",
+    "tai42_identity_redis",
+    "tai42_kit",
+    "tai42_monitoring_langfuse",
+    "tai42_sandbox_docker",
+    "tai42_sandbox_local",
+    "tai42_skeleton",
+    "tai42_storage_github",
+    "tai42_storage_local",
+    "tai42_storage_s3",
+    "tai42_toolbox",
+    "tai42_tools_elevenlabs",
+    "tai42_tools_github",
+    "tai42_tools_stripe",
+    "tai42_tools_twilio",
+    "tai42_tools_whatsapp",
+    "tai42_webhook_verifier_github",
+    "tai42_webhook_verifier_stripe",
+]
+exclude_type_checking_imports = false
+
+# Who imports whom, highest first: a layer imports only the layers below it. Beside a ":" the
+# packages of a layer may import one another; beside a "|" they may not.
+[[tool.importlinter.contracts]]
+name = "The workspace's packages import downwards only"
+type = "layers"
+layers = [
+    "tai42_e2e",
+    """
+    tai42_e2e_fixtures
+    : tai42_e2e_kinds
+    """,
+    "tai42_e2e_waiting",
+    """
+    tai42_skeleton
+    | tai42_accounts_postgres
+    | tai42_agents
+    | tai42_backend_arq
+    | tai42_backend_celery
+    | tai42_backend_rq
+    | tai42_channel_slack
+    | tai42_channel_telegram
+    | tai42_channel_twilio
+    | tai42_channel_web
+    | tai42_channel_whatsapp
+    | tai42_identity_redis
+    | tai42_monitoring_langfuse
+    | tai42_sandbox_docker
+    | tai42_sandbox_local
+    | tai42_storage_github
+    | tai42_storage_local
+    | tai42_storage_s3
+    | tai42_toolbox
+    | tai42_tools_elevenlabs
+    | tai42_tools_github
+    | tai42_tools_stripe
+    | tai42_tools_twilio
+    | tai42_tools_whatsapp
+    | tai42_webhook_verifier_github
+    | tai42_webhook_verifier_stripe
+    """,
+    "tai42_cli | tai42_kit",
+    "tai42_contract",
+]

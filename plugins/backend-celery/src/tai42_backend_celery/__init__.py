@@ -17,7 +17,6 @@ from tai42_kit.backend import (
     register_task_branches,
 )
 
-import tai42_backend_celery.core.tasks  # noqa: F401  (registers the Celery task surface)
 from tai42_backend_celery.core.backend import CeleryBackend
 from tai42_backend_celery.core.inspection import CeleryInspection
 from tai42_backend_celery.core.schedule_store import CeleryScheduleStore

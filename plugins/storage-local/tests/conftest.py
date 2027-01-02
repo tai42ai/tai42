@@ -55,6 +55,6 @@ def storage_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pa
 
     monkeypatch.setenv("STORAGE_LOCAL_ROOT_PATH", str(tmp_path))
     monkeypatch.setenv("STORAGE_LOCAL_CREATE_DIRS", "true")
-    storage_settings.cache_clear()  # type: ignore[attr-defined]
+    storage_settings.cache_clear()
     yield tmp_path
-    storage_settings.cache_clear()  # type: ignore[attr-defined]
+    storage_settings.cache_clear()

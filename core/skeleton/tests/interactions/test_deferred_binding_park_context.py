@@ -37,6 +37,7 @@ from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 
 from tai42_skeleton.app import instance as app_instance
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import continuation_frame, giveup_delivery
@@ -114,7 +115,7 @@ def states(monkeypatch: pytest.MonkeyPatch) -> _AmbientStates:
 def _bind_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     @asynccontextmanager
     async def _bind(identity: str, *, bound_fingerprint: str, door: str, owner: str | None):
-        token = set_execution_identity(SimpleNamespace(user_id=identity))  # type: ignore[arg-type]
+        token = set_execution_identity(CallerIdentity(user_id=identity))
         try:
             yield
         finally:

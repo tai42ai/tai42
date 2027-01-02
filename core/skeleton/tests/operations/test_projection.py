@@ -21,7 +21,6 @@ from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.projection import (
     curated_operation,
-    is_tier1,
     is_tier2,
     project_operations,
     refuse_curation_naming_no_face,
@@ -30,6 +29,7 @@ from tai42_skeleton.operations.projection import (
 from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._fakes.served_routes import routes_serving, routes_serving_every_operation_of
 from .._operation_faces import faced_operation
+from ._hardcode_blocked import hardcode_blocked
 
 
 def _reg_with(*ops) -> OperationRegistry:
@@ -194,8 +194,8 @@ def test_tier1_meta_executor_never_projected_even_when_included():
     reg = _reg_with(("run_tool", {}), ("alpha", {"meta_executor": True}))
     _, names = _project(reg, ApiToolsConfig(include=["run_tool", "alpha"]))
     assert names == []
-    assert is_tier1(faced_operation(reg, "run_tool"))
-    assert is_tier1(faced_operation(reg, "alpha"))
+    assert hardcode_blocked(faced_operation(reg, "run_tool"), reg)
+    assert hardcode_blocked(faced_operation(reg, "alpha"), reg)
 
 
 def test_tier2_default_excluded_but_includable():
@@ -320,13 +320,13 @@ def test_boot_projection_is_one_to_one_over_every_eligible_op():
             fake = SimpleNamespace(tools=ProjectedToolsRecorder())
             faces = sorted(op.face_name for op in ops)
             projected = project_operations(fake, ApiToolsConfig(include=faces, expose_destructive=True), registry=reg)
-            eligible = sorted(op.face_name for op in ops if not is_tier1(op))
+            eligible = sorted(op.face_name for op in ops if not hardcode_blocked(op, reg))
 
             assert sorted(projected) == eligible  # no eligible op missing
             assert len(projected) == len(set(projected))  # no op yields two tools
             assert len(fake.tools.registered) == len(projected)  # one registration per projected op
 
-            tier1 = {op.name for op in ops if is_tier1(op)}
+            tier1 = {op.name for op in ops if hardcode_blocked(op, reg)}
             assert "run_tool" in tier1  # the named meta-executor
             assert "submit_run" in tier1  # the flagged meta-executor
             assert not (tier1 & set(projected))  # tier-1 blocked even when included
@@ -345,7 +345,7 @@ def test_exposure_tier_fail_safe_predicates_match_projection():
     )
     _, names = _project(reg, ApiToolsConfig())
     for op in reg.all():
-        if is_tier1(op) or is_tier2(op):
+        if hardcode_blocked(op, reg) or is_tier2(op):
             assert op.name not in names, f"{op.name} matched a tier predicate but was projected default-in"
         else:
             assert op.name in names

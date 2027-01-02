@@ -1,0 +1,7 @@
+pnpm-lock.yaml
+
+# The build that playwright-target's `prepare` script writes at the install.
+playwright-target/dist/
+
+# Written by pytest.
+.pytest_cache/

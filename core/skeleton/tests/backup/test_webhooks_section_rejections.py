@@ -7,10 +7,11 @@ import pytest
 from pydantic import ValidationError
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.hooks import HookParams
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup import webhooks_section
-from tai42_skeleton.hooks import trigger_link_backup, trigger_links
+from tai42_skeleton.hooks import trigger_link_backup
 
 from .._fakes.memory_storage import InMemoryTextStorage
 from .conftest import _link_record
@@ -213,7 +214,7 @@ async def test_non_string_name_or_hash_per_item_error_valid_entries_restored(sto
     # The hook and the valid trigger link were restored despite the two bad rows.
     assert set(await store.manager.list_hooks()) == {"h"}
     assert store.settings.trigger_record_key("b" * 64) in store.redis._strings
-    assert trigger_links.as_str(store.redis._get_str(store.settings.trigger_name_key("good"))) == "b" * 64
+    assert redis_text(store.redis._get_str(store.settings.trigger_name_key("good"))) == "b" * 64
 
 
 async def test_non_string_tombstone_per_item_error_section_proceeds(store) -> None:

@@ -38,6 +38,7 @@ from tai42_contract.conversations import DeliveryReceipt
 from tai42_contract.monitoring import MonitoringLevel, TraceContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_key_text
 
 from tai42_skeleton.channels.settings import channels_settings
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
@@ -104,7 +105,7 @@ async def record_send_receipt(
         return False
     try:
         async with client_ctx(RedisClient, interactions_settings().redis) as r:
-            raw = await awaited(r.get(_index_key(interactions_settings().key_prefix, channel, provider_message_id)))
+            raw = await redis_key_text(r, _index_key(interactions_settings().key_prefix, channel, provider_message_id))
     except Exception:
         # A monitoring-store (interactions Redis) outage must never break receipt ingestion:
         # this resolves in the webhook's ``except LookupError`` fallback, so a raised error
@@ -118,7 +119,7 @@ async def record_send_receipt(
         return False
     if raw is None:
         return False
-    entry = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+    entry = json.loads(raw)
     failed = receipt is DeliveryReceipt.FAILED
     get_monitoring().writer.create_event(
         name=_RECEIPT_EVENT_NAME,

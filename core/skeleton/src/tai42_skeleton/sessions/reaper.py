@@ -18,6 +18,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Final
 
+from psycopg import sql
 from tai42_contract.app import tai42_app
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.db import component_store_configured
@@ -34,7 +35,7 @@ from tai42_skeleton.sessions.writes import session_write
 
 logger = logging.getLogger(__name__)
 
-_WALK_SQL: Final = f"SELECT {RECORD_COLUMNS} FROM sessions ORDER BY id"  # noqa: S608 -- constant fragment
+_WALK_SQL: Final = sql.SQL("SELECT {columns} FROM sessions ORDER BY id").format(columns=RECORD_COLUMNS)
 
 _PENDING_SQL: Final = "SELECT kind FROM session_commands WHERE session_id = %s AND done_at IS NULL"
 

@@ -9,7 +9,7 @@ import asyncio
 import dataclasses
 import threading
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from tai42_contract.ownership import EVERYONE, OwnedRecord
@@ -73,7 +73,7 @@ class _Stored:
     def __init__(self, items: dict[str, str]) -> None:
         registry = StorageRegistry()
         self.store = _InMemoryStorage(items)
-        registry.register_storage(lambda: self.store)  # type: ignore[arg-type]
+        registry.register_storage(cast("Any", lambda: self.store))
         self.attached: list[StoredAttachedPrograms] = []
         self.ownership: dict[str, OwnedRecord] = {}
         self.unrecorded: set[str] = set()
@@ -224,7 +224,7 @@ async def test_an_eviction_from_another_thread_as_a_load_lands_keeps_that_load_f
                 evictor.start()
                 poll_until_blocking(lambda: evictor.ident in lock.waiting or not evictor.is_alive())
 
-    holder._lock = lock  # type: ignore[assignment]
+    holder._lock = cast("Any", lock)
     holder._watching = _EvictedAsTheLoadStopsWatching()
     await holder.current()
     poll_until_blocking(lambda: not evictor.is_alive())

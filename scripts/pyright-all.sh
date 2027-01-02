@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Run pyright per member of the CI check matrix, the way CI does.
 #
-# There is no root pyright config, so a `pyright` run from the repo root falls
-# back to its defaults (standard mode, reportMissingImports=error) and reports
-# hundreds of false positives. Each member carries its own `[tool.pyright]`; it
-# only binds when pyright runs from that member's directory. This script scopes
-# the venv to each member (`uv sync --locked --package <name> <extras>`) then
+# The root `[tool.pyright]` reads the root's own files alone. Each member carries
+# its own `[tool.pyright]`; it only binds when pyright runs from that member's
+# directory. This script scopes the venv to each member
+# (`uv sync --locked --package <name> <extras>`) then
 # runs `uv run --no-sync pyright` from its directory — the exact per-member
 # recipe the ci.yml `check` matrix uses.
 #

@@ -29,7 +29,7 @@ def test_incomplete_backend_cannot_instantiate() -> None:
         pass
 
     with pytest.raises(TypeError):
-        Partial()  # pyright: ignore[reportAbstractUsage]
+        Partial()  # pyright: ignore[reportAbstractUsage] - the refusal to build an incomplete backend is what is tested
 
 
 def test_complete_backend_satisfies_contract() -> None:

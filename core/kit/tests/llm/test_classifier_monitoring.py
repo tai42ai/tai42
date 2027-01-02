@@ -35,7 +35,7 @@ from tai42_kit.llm.classifier import (
 )
 from tai42_kit.llm.run_trace import bind_run_trace
 
-from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
+from ..bound_monitoring import bound_monitoring_writer
 from .typesafe_vendor_stub import sample_classify_request, vendor_clients
 
 # ``TypeSafeClassifier`` is marked ``@beta`` by the vendor and warns on construction;

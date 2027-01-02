@@ -26,7 +26,7 @@ from tai42_skeleton.connectors.runtime.refresh import (
 )
 from tai42_skeleton.connectors.settings import connector_adapter_settings
 
-_TOKEN_EXPIRED_CODE = "token_expired"  # noqa: S105 constant identifier, not a secret value
+_TOKEN_EXPIRED_CODE = "token_expired"  # noqa: S105 - the error code a server sends, no credential
 
 # Outbound structured-error codes — the client-facing half of the connector-error
 # wire contract. When a managed tool call cannot proceed until the user acts, the

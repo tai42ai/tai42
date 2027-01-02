@@ -44,6 +44,7 @@ from tai42_contract.sandbox import (
     SandboxSleepCause,
 )
 
+from tai42_kit.clients.redis_text import redis_key_text
 from tai42_kit.sandbox.claims import CLAIM_LUA, RENEW_SCRIPT, Claim
 
 if TYPE_CHECKING:
@@ -488,7 +489,7 @@ class SessionLedger:
     async def read_workspace_row(self, workspace_key: str) -> SessionRow | None:
         """The row holding ``workspace_key``, or ``None`` where none does."""
         async with self._store.client() as redis:
-            row_id = await cast("Any", redis.get(self._index_key(workspace_key)))
+            row_id = await redis_key_text(redis, self._index_key(workspace_key))
         return None if row_id is None else await self.read_row(row_id)
 
     async def create_in_flight(self, row_id: str) -> bool:

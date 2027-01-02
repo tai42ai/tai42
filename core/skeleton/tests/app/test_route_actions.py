@@ -122,7 +122,7 @@ def test_route_action_violations_flags_an_unclassified_action() -> None:
 
     load_all_routes()  # populate the registry (import routers offline)
     meta = route_registry.routes()[0]
-    bad = dataclasses.replace(meta, path="/api/__none__", methods=("GET",), action=None, authed=True)  # type: ignore[arg-type]
+    bad = dataclasses.replace(meta, path="/api/__none__", methods=("GET",), action=None, authed=True)
     route_registry._routes["/api/__none__", ("GET",)] = bad
     try:
         violations = route_action_violations()

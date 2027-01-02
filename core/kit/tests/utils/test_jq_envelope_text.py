@@ -14,7 +14,9 @@ import numpy as np
 import pytest
 
 from tai42_kit.utils.data.jq_util import run_jq_bounded, run_jq_first
-from tai42_kit.utils.data.jq_worker import JqSource, compile_jq, envelope
+from tai42_kit.utils.data.jq_worker import JqSource, envelope
+
+from ._compiled_source import compiled
 
 pytestmark = pytest.mark.usefixtures("empty_jq_library")
 
@@ -22,7 +24,7 @@ pytestmark = pytest.mark.usefixtures("empty_jq_library")
 def _through_json_dumps(payload: Any, expression: str = ".") -> Any:
     """The result jq gives when the envelope is encoded by ``json.dumps``."""
     text = json.dumps(envelope(payload, {}, 1))
-    return json.loads(compile_jq(JqSource(expression, "", ())).input_text(text).first())
+    return json.loads(compiled(JqSource(expression, "", ())).input_text(text).first())
 
 
 class _Str(str):

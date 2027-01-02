@@ -18,7 +18,7 @@ from fastapi.responses import PlainTextResponse, Response
 from tai42_e2e._threaded import ThreadedServer
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.ports import allocate_port
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 
 @dataclass
@@ -74,7 +74,7 @@ class TargetServer:
             self.records.append(RequestRecord(path="/slow", headers=dict(request.headers)))
             # A bounded server-side delay for the interleaving test; not a client
             # wait, so it is not the banned kind of sleep.
-            time.sleep(ms / 1000.0)  # noqa: TID251 — server-side response latency, not a client poll
+            time.sleep(ms / 1000.0)  # noqa: TID251 - the route's latency, as long as the caller asks
             return PlainTextResponse("target-slow")
 
         return app
@@ -97,7 +97,8 @@ class _ConnectHandler(socketserver.BaseRequestHandler):
         target = parts[1]
         host, _, port_str = target.partition(":")
         port = int(port_str or "80")
-        self.server.records.append(target)  # type: ignore[attr-defined]
+        assert isinstance(self.server, _ThreadingProxyServer)
+        self.server.records.append(target)
         try:
             upstream = socket.create_connection((host, port), timeout=10.0)
         except OSError:

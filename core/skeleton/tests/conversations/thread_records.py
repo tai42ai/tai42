@@ -21,7 +21,7 @@ ADDRESS = "+15550002222"
 IDENTITY = "+15550001111"
 
 # The fields each outcome a participant's message ends in sets on its record.
-OUTCOMES: dict[str, dict[str, object]] = {
+OUTCOMES: dict[str, dict[str, Any]] = {
     "answered": {"answer_status": "answered", "delivery_status": DeliveryStatus.PENDING_DELIVERY},
     "error": {"answer_status": "error", "delivery_status": DeliveryStatus.PENDING_DELIVERY, "error": "internal detail"},
     "silent": {"answer_status": None, "delivery_status": DeliveryStatus.SILENT},
@@ -40,10 +40,10 @@ def client_record(
     target_action: str | None,
     route_name: str = "line",
     thread_id: str = THREAD,
-    **over: object,
+    **over: Any,
 ) -> ConversationRecord:
     """A participant's message at ``at`` with the outcome ``status`` names, its turn's ``target`` and action."""
-    fields: dict[str, object] = {
+    fields: dict[str, Any] = {
         "message_id": message_id,
         "route_name": route_name,
         "door": channel_door("twilio"),
@@ -63,7 +63,7 @@ def client_record(
     if target is not None:
         fields["target_kind"], fields["target_name"] = target
     fields.update(over)
-    return ConversationRecord(**fields)  # type: ignore[arg-type]
+    return ConversationRecord(**fields)
 
 
 def operator_record(
@@ -74,10 +74,10 @@ def operator_record(
     target: TurnTarget | None = None,
     status: str = "answered",
     caller_principal: str = "operator-1",
-    **over: object,
+    **over: Any,
 ) -> ConversationRecord:
     """An ``operator`` line at ``at``: a hand send, or a line of ``target``'s that no participant's turn carried."""
-    fields: dict[str, object] = {
+    fields: dict[str, Any] = {
         "message_id": message_id,
         "route_name": "line",
         "door": channel_door("twilio"),
@@ -98,7 +98,7 @@ def operator_record(
     if target is not None:
         fields["target_kind"], fields["target_name"] = target
     fields.update(over)
-    return ConversationRecord(**fields)  # type: ignore[arg-type]
+    return ConversationRecord(**fields)
 
 
 def started_record(

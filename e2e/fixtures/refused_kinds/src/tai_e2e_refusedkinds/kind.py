@@ -1,5 +1,7 @@
-"""The fixture's kind class: a scripted engine whose items are this plugin's, since a kind's item is read from the
-spec packaged beside its class."""
+"""The fixture's kind class: a scripted engine whose items are this plugin's.
+
+A kind's item is read from the spec packaged beside its class.
+"""
 
 from __future__ import annotations
 

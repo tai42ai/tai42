@@ -10,17 +10,18 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
+from psycopg import sql
 from psycopg.rows import dict_row
 from tai42_contract.variables import Variable
 from tai42_kit.clients.impl.postgres import read_connection
 from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.db.owned_rows import owned_rows_pool, ownership_column, remove_owned_rows
+from tai42_skeleton.db.owned_rows import owned_rows_pool, ownership_column, read_owned_rows, remove_owned_rows
 
 _STORE: Final = "variable store"
 
-_COLUMNS: Final = "name, value, secret, ownership, created_at, updated_at"
+_COLUMNS: Final = sql.SQL("name, value, secret, ownership, created_at, updated_at")
 
 _INSERT: Final = (
     "INSERT INTO variables (name, value, secret, sealed_value, ownership, created_at, updated_at) "
@@ -71,18 +72,15 @@ def _row(stored: StoredVariable) -> dict[str, Any]:
 
 async def list_variables() -> list[Variable]:
     """Every variable, in name order; a deployment with no skeleton database holds none."""
-    if not component_store_configured(SKELETON_COMPONENT):
-        return []
-    async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(f"SELECT {_COLUMNS} FROM variables ORDER BY name")  # noqa: S608 -- constant fragment
-        return [_record(row) for row in await cur.fetchall()]
+    statement = sql.SQL("SELECT {columns} FROM variables ORDER BY name").format(columns=_COLUMNS)
+    return [_record(row) for row in await read_owned_rows(_STORE, statement)]
 
 
 async def read_variables(names: Collection[str]) -> dict[str, StoredVariable]:
     """The variables among ``names`` that stand, by name, each with its sealed value, in one read."""
     async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            f"SELECT {_COLUMNS}, sealed_value FROM variables WHERE name = ANY(%s)",  # noqa: S608 -- constant fragment
+            sql.SQL("SELECT {columns}, sealed_value FROM variables WHERE name = ANY(%s)").format(columns=_COLUMNS),
             (list(names),),
         )
         return {row["name"]: StoredVariable(_record(row), row["sealed_value"]) for row in await cur.fetchall()}
@@ -91,7 +89,9 @@ async def read_variables(names: Collection[str]) -> dict[str, StoredVariable]:
 async def read_every_variable() -> list[StoredVariable]:
     """Every variable with its sealed value, in name order, in one read."""
     async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(f"SELECT {_COLUMNS}, sealed_value FROM variables ORDER BY name")  # noqa: S608 -- constant fragment
+        await cur.execute(
+            sql.SQL("SELECT {columns}, sealed_value FROM variables ORDER BY name").format(columns=_COLUMNS)
+        )
         return [StoredVariable(_record(row), row["sealed_value"]) for row in await cur.fetchall()]
 
 

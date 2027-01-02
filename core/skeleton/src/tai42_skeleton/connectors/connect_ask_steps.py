@@ -7,8 +7,6 @@ promoted with the build, and a start clears the generation it registers into.
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
-
 from tai42_contract.connectors.connect_ask import ConnectAskStep
 from tai42_kit.registry import StagedGeneration
 
@@ -33,21 +31,11 @@ def reset_registry() -> None:
     _GENERATION.write_target().clear()
 
 
-def registrations_fresh() -> AbstractContextManager[None]:
-    """Run the block on no registered steps and no staging; on exit those of entry are back."""
-    return _GENERATION.fresh()
+#: Runs its block on no registered steps and no staging; on exit those of entry are back.
+registrations_fresh = _GENERATION.fresh
 
 
-def begin_staging() -> None:
-    """Open a fresh staged generation the epoch build registers into."""
-    _GENERATION.begin()
-
-
-def commit_staging() -> None:
-    """Promote the staged generation to committed in one reference assignment; a no-op when none is open."""
-    _GENERATION.commit()
-
-
-def abort_staging() -> None:
-    """Drop the staged generation on a failed build; a no-op when none is open."""
-    _GENERATION.abort()
+#: The staged generation an epoch build registers into: opened, promoted, or dropped on a failed build.
+begin_staging = _GENERATION.begin
+commit_staging = _GENERATION.commit
+abort_staging = _GENERATION.abort

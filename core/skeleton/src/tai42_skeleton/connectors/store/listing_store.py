@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 import mcp.types
-from psycopg import AsyncConnection, AsyncCursor
+from psycopg import AsyncConnection, AsyncCursor, sql
 from psycopg.types.json import Json
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
@@ -29,13 +29,15 @@ from tai42_skeleton.db.reads import skeleton_reading
 
 type RestoreListingOutcome = Literal["created", "updated", "skipped_existing"]
 
-_COLUMNS = "title, connector_id, tools, listed_at"
-_INSERT = f"INSERT INTO managed_entry_listings ({_COLUMNS}) VALUES (%s, %s, %s, %s) ON CONFLICT (title) "  # noqa: S608 constant fragment
-_INSERT_ABSENT = f"{_INSERT} DO NOTHING"
-_UPSERT = (
-    f"{_INSERT} DO UPDATE SET connector_id = EXCLUDED.connector_id, tools = EXCLUDED.tools, "
-    "listed_at = EXCLUDED.listed_at"
+_COLUMNS = sql.SQL("title, connector_id, tools, listed_at")
+_INSERT = sql.SQL("INSERT INTO managed_entry_listings ({columns}) VALUES (%s, %s, %s, %s) ON CONFLICT (title) ").format(
+    columns=_COLUMNS
 )
+_INSERT_ABSENT = sql.SQL("{insert} DO NOTHING").format(insert=_INSERT)
+_UPSERT = sql.SQL(
+    "{insert} DO UPDATE SET connector_id = EXCLUDED.connector_id, tools = EXCLUDED.tools, "
+    "listed_at = EXCLUDED.listed_at"
+).format(insert=_INSERT)
 
 
 class ListingStoreNotConfiguredError(RuntimeError):
@@ -103,7 +105,9 @@ def _values(kept: KeptListing) -> tuple[Any, ...]:
 async def read_kept_listing(title: str) -> KeptListing | None:
     """The kept listing of the managed entry ``title``, or ``None`` when none is kept."""
     async with _read_cursor(None) as cur:
-        await cur.execute(f"SELECT {_COLUMNS} FROM managed_entry_listings WHERE title = %s", (title,))  # noqa: S608 constant fragment
+        await cur.execute(
+            sql.SQL("SELECT {columns} FROM managed_entry_listings WHERE title = %s").format(columns=_COLUMNS), (title,)
+        )
         row = await cur.fetchone()
     return None if row is None else _listing(row)
 
@@ -112,7 +116,9 @@ async def read_connector_listings(connector_id: str, *, conn: AsyncConnection[An
     """Every kept listing of the connector ``connector_id``, ordered by title."""
     async with _read_cursor(conn) as cur:
         await cur.execute(
-            f"SELECT {_COLUMNS} FROM managed_entry_listings WHERE connector_id = %s ORDER BY title",  # noqa: S608 constant fragment
+            sql.SQL("SELECT {columns} FROM managed_entry_listings WHERE connector_id = %s ORDER BY title").format(
+                columns=_COLUMNS
+            ),
             (connector_id,),
         )
         return [_listing(row) for row in await cur.fetchall()]
@@ -121,7 +127,9 @@ async def read_connector_listings(connector_id: str, *, conn: AsyncConnection[An
 async def read_all_listings(*, conn: AsyncConnection[Any] | None = None) -> list[KeptListing]:
     """Every kept listing of the deployment, ordered by title."""
     async with _read_cursor(conn) as cur:
-        await cur.execute(f"SELECT {_COLUMNS} FROM managed_entry_listings ORDER BY title")  # noqa: S608 constant fragment
+        await cur.execute(
+            sql.SQL("SELECT {columns} FROM managed_entry_listings ORDER BY title").format(columns=_COLUMNS)
+        )
         return [_listing(row) for row in await cur.fetchall()]
 
 

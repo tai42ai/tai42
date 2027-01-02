@@ -210,7 +210,7 @@ class ClaudeCodeSettings(TaiBaseSettings):
 @settings_cache
 def claude_code_settings() -> ClaudeCodeSettings:
     """The deployment's :class:`ClaudeCodeSettings`, as the settings now read."""
-    return ClaudeCodeSettings()  # type: ignore[call-arg]  # base_image comes from the env
+    return ClaudeCodeSettings.model_validate({})
 
 
 def _reasons(error: ErrorDetails) -> list[str]:

@@ -17,12 +17,12 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cached_property
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, NoReturn, cast
 
 import pytest
 from fakeredis import aioredis
 from tai42_contract.access_control import acting_principal
-from tai42_contract.channels import ChannelDeliveryError, ReplyWindow
+from tai42_contract.channels import ChannelDelivery, ChannelDeliveryError, ReplyWindow, SendOutcome
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
     CONVERSATION_DOOR_RULE,
@@ -48,7 +48,6 @@ from tai42_kit.utils import render as door_contract_module
 from tai42_kit.utils.data import jq_util
 from tests._fakes.addressing_channels import AddressingChannel
 
-from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.conversations import cache as cache_module
@@ -76,7 +75,6 @@ from tai42_skeleton.conversations.route_ownership import RouteOwnership
 from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.send_models import SentMessage
 from tai42_skeleton.conversations.settings import ConversationsSettings, conversations_settings
-from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
@@ -110,21 +108,6 @@ from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._interactions_store import configure_interactions_store
 from .fake_record_redis import FakeRecordRedis
-
-
-def rendered_user_message(user_message: TemplatedText | None) -> str:
-    """The inline text an agent double receives as its ``user_message``.
-
-    ``None`` is the no-message call shape and renders to the empty string. A
-    :class:`TemplatedText` in the stored-``id`` form carries ``content is None``; the
-    doubles resolve no stored resource, so that shape raises rather than reading as
-    empty text and blessing a message that never arrived.
-    """
-    if user_message is None:
-        return ""
-    if user_message.content is None:
-        raise ValueError(f"agent double received a stored-id templated text with no inline content: {user_message!r}")
-    return user_message.content
 
 
 async def _connected() -> bool:
@@ -379,7 +362,7 @@ def _model_call_face_tool() -> Any:
     """A base tool shaped as the model call's face: it takes its ``input`` and its ``thread``."""
     from fastmcp.tools import Tool
 
-    def model_call(input: dict[str, Any] | None = None, thread: str | None = None) -> str:  # noqa: A002
+    def model_call(input: dict[str, Any] | None = None, thread: str | None = None) -> str:  # noqa: A002 - the tool's schema is its signature, and the turn writes its `input`
         return ""
 
     return Tool.from_function(model_call, name=MODEL_CALL_BASE)
@@ -492,23 +475,24 @@ class _OpsFakeApp:
         by_id: dict[str, str] | None = None,
         branches: dict[str, str] | None = None,
     ) -> None:
-        from tai42_skeleton.app.facets import StatesFacet
-        from tai42_skeleton.states.service import StatesService
+        from tai42_skeleton.app.server import TaiMCP
 
+        # The real app whose conversations and states facets, and what they reach, this fake serves.
+        core = TaiMCP(name="conversation-operations")
         self.tools = _OpsFakeTools(tools, branches)
         self.channels = _FakeChannels(FakeChannel())
         self.presets = _OpsFakePresets()
         self.preset_manager = _OpsFakePresetManager(tools)
-        self._target_validator_registry = TargetBindValidatorRegistry()
-        self.conversations = ConversationsFacet(self)  # pyright: ignore[reportArgumentType]
+        self._target_validator_registry = core._target_validator_registry
+        self.conversations = core.conversations
         # The provider holds what the resource manager serves, so the stored-id check finds it.
         self.storage = _FakeStorage(FakeTemplateRenderer(by_id or {}), InMemoryTextStorage(dict(by_id or {})))
         # The ``app.states`` seam the widened thread/person delete ops reach to forget a
         # forgotten subject's declared state. Inert while the states feature is unconfigured
         # (the delete's state-erase step no-ops then); a test that wires the fake state store
         # drives it through this real service.
-        self._states_service = StatesService()
-        self.states = StatesFacet(self)  # pyright: ignore[reportArgumentType]
+        self._states_service = core._states_service
+        self.states = core.states
 
     def target_validator(self, target_kind, target_name):
         return self._target_validator_registry.get(target_kind, target_name)
@@ -825,8 +809,8 @@ class FakeManager(BaseConversationsManager):
     async def list_routes(self):
         return dict(self._routes), 0
 
-    async def get_route(self, name: str):
-        return self._routes.get(name)
+    async def get_route(self, route_name: str):
+        return self._routes.get(route_name)
 
     async def route_ownership(self, route_name: str) -> RouteOwnership | None:
         row = await self.get_route(route_name)
@@ -849,6 +833,9 @@ class FakeChannel(AddressingChannel):
 
     def __init__(self) -> None:
         self.sends: list = []
+
+    async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:  # pragma: no cover - unused
+        return self.outcome(delivery, [])
 
     async def notify(self, notification):
         self.sends.append(notification)
@@ -1218,11 +1205,9 @@ async def _fake_bind(runs_as, *, bound_fingerprint, door, owner=None):
     yield CallerIdentity(user_id=runs_as)
 
 
-@asynccontextmanager
-async def denying_bind(runs_as, *, bound_fingerprint, door, owner=None):
+def denying_bind(runs_as, *, bound_fingerprint, door, owner=None) -> NoReturn:
     """An execution-identity bind that refuses every key."""
     raise PermissionDeniedError("the key carries no authority")
-    yield  # pragma: no cover - makes this an async generator
 
 
 @dataclass
@@ -1360,8 +1345,8 @@ class RecordingSaver:
         self.deleted.append(thread_id)
 
     async def alist(self, config: Any, *, limit: int | None = None) -> AsyncIterator[Any]:
-        return
-        yield
+        for checkpoint in ():
+            yield checkpoint
 
 
 def answer_checkpoints_with(monkeypatch: pytest.MonkeyPatch, saver: object) -> None:

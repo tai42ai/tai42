@@ -17,7 +17,7 @@ from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._claude_support import (
     DONE,
@@ -30,7 +30,9 @@ from ._claude_support import (
     turn_ended,
 )
 
+# The stack runs no backend, so the module is ``backendless``.
 pytestmark = [
+    pytest.mark.backendless,
     pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files", "process:restart", "mutable"),
     SCRIPTED_LEG,
 ]

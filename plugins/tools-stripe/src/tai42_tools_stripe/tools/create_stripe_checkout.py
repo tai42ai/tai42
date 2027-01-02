@@ -12,7 +12,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.connectors import call_connection
 from tai42_contract.secrets import SecretText
 
-from tai42_tools_stripe._internal.tools.stripe_client import create_checkout_session
+from tai42_tools_stripe._internal.tools.stripe_client import create_checkout_session, require_charge
 
 
 @tai42_app.tools.tool(tags={"stripe", "payments"})
@@ -65,10 +65,7 @@ async def create_stripe_checkout(
     Returns:
         The Stripe-hosted payment URL for the session.
     """
-    if amount < 1:
-        raise ValueError(f"amount must be at least 1 (currency's smallest unit); got {amount}")
-    if not (isinstance(currency, str) and len(currency) == 3 and currency.isalpha() and currency.islower()):
-        raise ValueError(f"currency must be a 3-letter lowercase ISO code; got {currency!r}")
+    require_charge(amount, currency)
     if not success_url:
         raise ValueError("success_url is required and must be non-empty")
 

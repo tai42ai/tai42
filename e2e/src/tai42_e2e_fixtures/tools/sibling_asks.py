@@ -137,5 +137,5 @@ async def e2e_sibling_asks_resume(interaction_id: str, ask_result: Any, answered
         await cast(Awaitable[int], client.rpush(f"e2e:rec:sibling_asks_resume:{route['marker']}", record))
     if buffered:
         return ResumeBuffered(remaining_ids=[route["other"]])
-    await asyncio.sleep(route["hold_seconds"])  # noqa: TID251 — holds the run open while it owes its reply
+    await asyncio.sleep(route["hold_seconds"])  # noqa: TID251 - holds the run open while it owes its reply
     return {"result": {"answer": "+".join(str(json.loads(answers[slot])) for slot in _SLOTS)}}

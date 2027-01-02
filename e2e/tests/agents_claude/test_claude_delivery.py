@@ -37,7 +37,12 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [
+    pytest.mark.backendless,
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"),
+    SCRIPTED_LEG,
+]
 
 #: The kind's bounds of one relay's output and of one frame, small enough for a turn to pass them.
 _RELAY_OUTPUT_BYTES = 16384
@@ -70,7 +75,7 @@ async def test_a_turn_across_a_take_over_hands_its_answer_once(
     session_id = await claude_session(api, uniq, keep_running=True)
     number = await sent_turn(api, session_id, "go")
     ask_id = (await event(api, session_id, "ask"))["data"]["ask_id"]
-    api = await answered_by_the_next_holder(takeover_stack, api, ask_id, GO_ON)
+    api = await answered_by_the_next_holder(takeover_stack, api, session_id, ask_id, GO_ON)
 
     ended = await turn_ended(api, session_id, number, deadline=TAKE_OVER_DEADLINE)
     assert ended["data"]["stopped"] is False
@@ -100,7 +105,7 @@ async def test_a_mid_turn_result_s_figures_presented_again_to_the_next_holder_ar
     # reply with no tool call takes in no queued prompt, so that turn's result is a result in the middle of ``two``.
     number = await queued_two(takeover_stack, api, llm_stub, session_id, go)
     ask_id = (await event(api, session_id, "ask"))["data"]["ask_id"]
-    api = await answered_by_the_next_holder(takeover_stack, api, ask_id, GO_ON)
+    api = await answered_by_the_next_holder(takeover_stack, api, session_id, ask_id, GO_ON)
 
     await turn_ended(api, session_id, number, deadline=TAKE_OVER_DEADLINE)
     logged = await kind_events(api, session_id, number)

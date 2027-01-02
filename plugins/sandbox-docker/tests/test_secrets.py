@@ -25,13 +25,13 @@ def test_timeout_error_carries_lengths_not_content() -> None:
     assert _SECRET not in message
 
 
-async def test_connection_error_never_leaks_env(fake_docker: FakeDocker) -> None:
+async def test_connection_error_never_leaks_env(fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch) -> None:
     fake_docker.seed_image("img:1")
 
     async def _refuse(config, *, name=None):
         raise OSError("connection reset")
 
-    fake_docker.containers.create = _refuse  # type: ignore[method-assign]
+    monkeypatch.setattr(fake_docker.containers, "create", _refuse)
     sandbox = docker_sandbox(fake_docker)
 
     spec = session_spec(workspace_key="wsSec", env={"TOKEN": SecretStr(_SECRET)})

@@ -27,8 +27,8 @@ import pytest
 
 from tai42_e2e.probe_records import record_values
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import (
     BridgeHarness,

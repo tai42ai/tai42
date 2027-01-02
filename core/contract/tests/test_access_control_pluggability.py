@@ -6,8 +6,6 @@ from __future__ import annotations
 import asyncio
 from typing import get_protocol_members
 
-import pytest
-
 from tai42_contract.access_control.identity import (
     ApiKeyIdentityProvider,
     AuthIdentity,
@@ -15,6 +13,8 @@ from tai42_contract.access_control.identity import (
     IdentityProviderSettings,
     ReadinessTarget,
 )
+
+from ._refusals import assert_cannot_be_built
 
 
 class _FakeProvider(IdentityProvider):
@@ -121,8 +121,7 @@ def test_readiness_target_declares_name_client_and_settings():
 
 def test_incomplete_subclass_cannot_instantiate():
     assert ApiKeyIdentityProvider.__abstractmethods__
-    with pytest.raises(TypeError):
-        _PartialApiKeyProvider()  # pyright: ignore[reportAbstractUsage]
+    assert_cannot_be_built(_PartialApiKeyProvider)
 
 
 # -- IdentityProviderSettings Protocol -----------------------------------------

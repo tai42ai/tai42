@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from unittest.mock import create_autospec
+
 import pytest
 
 from tai42_skeleton.sessions import route_turn
+from tai42_skeleton.sessions.route_turn import RouteTurnHooks
 
 
 def test_a_route_turn_with_no_hooks_set_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -16,8 +19,8 @@ def test_a_route_turn_with_no_hooks_set_raises(monkeypatch: pytest.MonkeyPatch) 
 
 def test_the_hooks_set_are_the_ones_served(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(route_turn, "_hooks", None)
-    hooks = object()
+    hooks = create_autospec(RouteTurnHooks, instance=True)
 
-    route_turn.set_route_turn_hooks(hooks)  # type: ignore[arg-type]
+    route_turn.set_route_turn_hooks(hooks)
 
     assert route_turn.route_turn_hooks() is hooks

@@ -48,7 +48,7 @@ from tai42_e2e.tcprelay import TcpRelay, wait_relay_ready
 from tai42_e2e.tool_calls import result_map
 from tai42_e2e.topology import StackConfig, StackResources
 from tai42_e2e.variants import Variants
-from tai42_e2e.waiting import wait_absent_async
+from tai42_e2e_waiting import wait_absent_async
 
 from ._backend_support import queue_async_task, task_result
 

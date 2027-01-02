@@ -83,7 +83,6 @@ async def test_one_item_per_step_newest_first(fake, reader):
     assert tool.parent_id == "root"
     assert tool.name == "echo"
     assert tool.tags == ["a"]
-    assert tool.tags_available is True
     assert tool.input == {"x": 1}
     assert tool.output == "ok"
     assert tool.metadata == {"k": "v" * 300, "tai42.step_role": "tool-call"}

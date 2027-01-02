@@ -18,7 +18,9 @@ from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, workspace_disk
 
 from ._claude_support import CLAUDE_CODE, SCRIPTED_LEG, engine_home, files_under, signed_in, stored_folder
 
+# The stack runs no backend, so the module is ``backendless``.
 pytestmark = [
+    pytest.mark.backendless,
     pytest.mark.needs("kind:versioning", "kind:storage", "setting:agent-kind:claude_code", "files"),
     SCRIPTED_LEG,
 ]

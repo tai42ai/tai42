@@ -23,7 +23,6 @@ from tai42_contract.interactions import MediaKind, MediaNotFoundError
 from tai42_kit.conversations.inbound_media import inbound_media_placeholder
 from tai42_kit.interactions import form_with_times_written
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.channel import WebChannel
 
 from .conftest import (

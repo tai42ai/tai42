@@ -41,7 +41,7 @@ class BackendInspection:
     def _unsupported(self, tool: str) -> UnsupportedBackendTool:
         return UnsupportedBackendTool(self.label, tool)
 
-    async def ping(self, worker_name: str | None) -> dict[str, Any]:
+    async def ping(self, worker_name: str | None) -> dict[str, Any]:  # noqa: ARG002 - a backend that pings reads which worker to ask
         """Ask the workers whether they are alive, and return their answers."""
         raise self._unsupported("backend_ping_worker")
 
@@ -49,19 +49,19 @@ class BackendInspection:
         """The names of the workers alive now."""
         raise self._unsupported("backend_list_active_workers")
 
-    async def task_status(self, task_id: str) -> str:
+    async def task_status(self, task_id: str) -> str:  # noqa: ARG002 - a backend that reports status reads the task asked about
         """The vendor's status word for the task ``task_id``."""
         raise self._unsupported("backend_task_status")
 
-    async def task_result(self, task_id: str, timeout: float | None) -> tuple[bool, str, Any]:
+    async def task_result(self, task_id: str, timeout: float | None) -> tuple[bool, str, Any]:  # noqa: ARG002 - a backend that returns results reads the task and how long to wait
         """The task's ``(ready, status, value)``."""
         raise self._unsupported("backend_task_result")
 
-    async def cancel(self, task_id: str, terminate: bool) -> str:
+    async def cancel(self, task_id: str, terminate: bool) -> str:  # noqa: ARG002 - a backend that cancels reads the task and whether to stop it running
         """Cancel the task ``task_id``; return what was done."""
         raise self._unsupported("backend_cancel_task")
 
-    async def active_tasks(self, worker_name: str | None) -> dict[str, Any]:
+    async def active_tasks(self, worker_name: str | None) -> dict[str, Any]:  # noqa: ARG002 - a backend that lists running tasks reads which worker to ask
         """The tasks running now."""
         raise self._unsupported("backend_active_tasks")
 
@@ -77,7 +77,7 @@ class BackendInspection:
         """The tasks waiting for a later time: each by its id, with the POSIX timestamp it is due at."""
         raise self._unsupported("backend_scheduled_tasks")
 
-    async def registered_tasks(self, worker_name: str | None) -> dict[str, Any]:
+    async def registered_tasks(self, worker_name: str | None) -> dict[str, Any]:  # noqa: ARG002 - a backend that lists task names reads which worker to ask
         """The task names the workers can run."""
         raise self._unsupported("backend_registered_tasks")
 
@@ -85,37 +85,40 @@ class BackendInspection:
         """The tasks that failed."""
         raise self._unsupported("backend_list_failed_tasks")
 
-    async def worker_stats(self, worker_name: str | None) -> dict[str, Any]:
+    async def worker_stats(self, worker_name: str | None) -> dict[str, Any]:  # noqa: ARG002 - a backend that reports statistics reads which worker to ask
         """The workers' runtime statistics."""
         raise self._unsupported("backend_worker_stats")
 
-    async def worker_queues(self, worker_name: str | None) -> dict[str, Any]:
+    async def worker_queues(self, worker_name: str | None) -> dict[str, Any]:  # noqa: ARG002 - a backend that reports queues reads which worker to ask
         """The queues the workers consume."""
         raise self._unsupported("backend_worker_queues")
 
 
-def register_inspection_tools(inspection: BackendInspection, module: str) -> None:  # noqa: C901 - one closure per tool
-    """Register the twelve task and worker tools of one backend over ``inspection``.
+def _addressed(inspection: BackendInspection, tool_name: str, worker_name: str | None) -> str | None:
+    """``worker_name``, refused where the backend addresses no worker by its name."""
+    if worker_name is not None and not inspection.addresses_workers:
+        raise UnsupportedBackendTool(inspection.label, f"{tool_name} with a worker_name")
+    return worker_name
 
-    ``module`` is the backend package the tools are registered as tools of
-    (:func:`~tai42_kit.backend.tool_surface.backend_tool`).
-    """
+
+def _register_liveness_tools(inspection: BackendInspection, module: str) -> None:
+    """Register the tools that say which workers are alive."""
     tool = backend_tool(module)
-
-    def addressed(tool_name: str, worker_name: str | None) -> str | None:
-        if worker_name is not None and not inspection.addresses_workers:
-            raise UnsupportedBackendTool(inspection.label, f"{tool_name} with a worker_name")
-        return worker_name
 
     @tool
     async def backend_ping_worker(worker_name: str | None = None) -> dict[str, Any]:
         """Ping every worker, or the one named, and reply the answers of those alive."""
-        return await inspection.ping(addressed("backend_ping_worker", worker_name))
+        return await inspection.ping(_addressed(inspection, "backend_ping_worker", worker_name))
 
     @tool
     async def backend_list_active_workers() -> list[str]:
         """List the names of the workers alive now."""
         return await inspection.active_workers()
+
+
+def _register_task_tools(inspection: BackendInspection, module: str) -> None:
+    """Register the tools over one task."""
+    tool = backend_tool(module)
 
     @tool
     async def backend_task_status(task_id: str) -> str:
@@ -155,10 +158,15 @@ def register_inspection_tools(inspection: BackendInspection, module: str) -> Non
             raise UnsupportedBackendTool(inspection.label, "backend_cancel_task with terminate")
         return await inspection.cancel(task_id, terminate)
 
+
+def _register_fleet_tools(inspection: BackendInspection, module: str) -> None:
+    """Register the tools over what the workers run, hold and retain."""
+    tool = backend_tool(module)
+
     @tool
     async def backend_active_tasks(worker_name: str | None = None) -> dict[str, Any]:
         """List the tasks running now, on every worker or the one named."""
-        return await inspection.active_tasks(addressed("backend_active_tasks", worker_name))
+        return await inspection.active_tasks(_addressed(inspection, "backend_active_tasks", worker_name))
 
     @tool
     async def backend_reserved_tasks() -> dict[str, Any]:
@@ -179,7 +187,7 @@ def register_inspection_tools(inspection: BackendInspection, module: str) -> Non
     @tool
     async def backend_registered_tasks(worker_name: str | None = None) -> dict[str, Any]:
         """List the task names the workers can run, on every worker or the one named."""
-        return await inspection.registered_tasks(addressed("backend_registered_tasks", worker_name))
+        return await inspection.registered_tasks(_addressed(inspection, "backend_registered_tasks", worker_name))
 
     @tool
     async def backend_list_failed_tasks() -> list[dict[str, Any]]:
@@ -189,9 +197,20 @@ def register_inspection_tools(inspection: BackendInspection, module: str) -> Non
     @tool
     async def backend_worker_stats(worker_name: str | None = None) -> dict[str, Any]:
         """Reply the workers' runtime statistics, for every worker or the one named."""
-        return await inspection.worker_stats(addressed("backend_worker_stats", worker_name))
+        return await inspection.worker_stats(_addressed(inspection, "backend_worker_stats", worker_name))
 
     @tool
     async def backend_worker_queues(worker_name: str | None = None) -> dict[str, Any]:
         """List the queues the workers consume, for every worker or the one named."""
-        return await inspection.worker_queues(addressed("backend_worker_queues", worker_name))
+        return await inspection.worker_queues(_addressed(inspection, "backend_worker_queues", worker_name))
+
+
+def register_inspection_tools(inspection: BackendInspection, module: str) -> None:
+    """Register the twelve task and worker tools of one backend over ``inspection``.
+
+    ``module`` is the backend package the tools are registered as tools of
+    (:func:`~tai42_kit.backend.tool_surface.backend_tool`).
+    """
+    _register_liveness_tools(inspection, module)
+    _register_task_tools(inspection, module)
+    _register_fleet_tools(inspection, module)

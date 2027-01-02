@@ -12,6 +12,8 @@ from collections.abc import Collection, Sequence
 from datetime import UTC
 from typing import Final, cast
 
+from psycopg import sql
+from psycopg.abc import QueryNoTemplate
 from tai42_contract.ownership import ExistenceQuery, OwnedKindRegistration, OwnedRecord, OwnedRecordRow, OwnerRewrite
 from tai42_contract.sessions import SESSION_KIND, SessionRecord
 from tai42_kit.ownership import records_to_remove
@@ -20,17 +22,18 @@ from tai42_skeleton.access_control.user import restricted_identity
 from tai42_skeleton.sessions.expire_now import remove_session_now
 from tai42_skeleton.sessions.store import RECORD_COLUMNS, list_records, record_of, sessions_read
 
-_NAMED_SQL: Final = f"SELECT {RECORD_COLUMNS} FROM sessions WHERE id = ANY(%s) ORDER BY id"  # noqa: S608 -- constant fragment
-
-_OF_OWNERS_SQL: Final = (
-    f"SELECT {RECORD_COLUMNS} FROM sessions "  # noqa: S608 -- constant fragment
-    "WHERE (%(owners)s::text[] IS NULL OR owner = ANY(%(owners)s)) ORDER BY id"
+_NAMED_SQL: Final = sql.SQL("SELECT {columns} FROM sessions WHERE id = ANY(%s) ORDER BY id").format(
+    columns=RECORD_COLUMNS
 )
 
+_OF_OWNERS_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM sessions WHERE (%(owners)s::text[] IS NULL OR owner = ANY(%(owners)s)) ORDER BY id"
+).format(columns=RECORD_COLUMNS)
 
-async def _records(sql: str, params: object) -> list[tuple[str, SessionRecord]]:
+
+async def _records(statement: QueryNoTemplate, params: object) -> list[tuple[str, SessionRecord]]:
     async with sessions_read() as conn:
-        cursor = await conn.execute(sql, params)
+        cursor = await conn.execute(statement, params)
         return [(record.id, record) for record in (record_of(row) for row in await cursor.fetchall())]
 
 
@@ -51,7 +54,7 @@ async def _rewrite_owner(move: OwnerRewrite, _record: OwnedRecord) -> None:
     raise ValueError(f"session {move.name}: a session's owner is never rewritten")
 
 
-async def _write_enabled(name: str, _record: OwnedRecord, enabled: bool) -> None:
+async def _write_enabled(name: str, _record: OwnedRecord, _enabled: bool) -> None:
     raise ValueError(f"session {name}: a session is enabled for its whole life")
 
 

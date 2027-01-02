@@ -332,12 +332,6 @@ async def test_a_channel_delivery_suspended_in_its_send_holds_no_retired_setting
             [],
         ),
         (
-            lambda: kill_module.kill_parks_for_subject("person", "p-1", reason="erased"),
-            InteractionStore,
-            "subject_members",
-            [],
-        ),
-        (
             lambda: reaction_module.react("i-1", {"kind": "change"}, {}, locale=None),
             InteractionStore,
             "get_state",
@@ -390,7 +384,6 @@ async def test_a_channel_delivery_suspended_in_its_send_holds_no_retired_setting
         "cancel_parks_for_thread",
         "cancel_parks_for_thread_also_subjects",
         "rekey_park_subjects",
-        "kill_parks_for_subject",
         "react",
         "stored_run_delivery_id",
         "threads_with_live_parks",

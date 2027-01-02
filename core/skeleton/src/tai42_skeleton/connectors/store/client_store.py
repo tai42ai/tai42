@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, LiteralString, cast, get_args
 
-from psycopg import AsyncConnection, AsyncCursor
+from psycopg import AsyncConnection, AsyncCursor, sql
 from tai42_contract.connectors.errors import ConnectorError
 from tai42_contract.errors import ErrorKind
 from tai42_kit.clients import client_ctx
@@ -48,7 +48,7 @@ RestoreClientOutcome = Literal["created", "replaced", "skipped_existing"]
 
 _SOURCES: tuple[str, ...] = get_args(StoredClientSource)
 
-_COLUMNS: LiteralString = (
+_COLUMNS = sql.SQL(
     "client_row_id, connector_id, issuer, client_id, source, redirect_uri, secret_expires_at, dead, "
     "encrypted_blob, created_at, updated_at"
 )
@@ -222,8 +222,10 @@ class ConnectorClientStore:
         self._require_configured()
         async with self._pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
             await cur.execute(
-                f"SELECT {_COLUMNS} FROM connector_oauth_clients WHERE {where} "  # noqa: S608 constant fragments
-                "ORDER BY created_at DESC, client_row_id",
+                sql.SQL(
+                    "SELECT {columns} FROM connector_oauth_clients WHERE {where} "
+                    "ORDER BY created_at DESC, client_row_id"
+                ).format(columns=_COLUMNS, where=sql.SQL(where)),
                 params,
             )
             return [_row(values) for values in await cur.fetchall()]
@@ -272,8 +274,10 @@ class ConnectorClientStore:
         """Delete the connector's manual client; returns the row deleted, still sealed, or ``None`` when none was."""
         async with self._write_cursor(conn) as cur:
             await cur.execute(
-                "DELETE FROM connector_oauth_clients WHERE connector_id = %s AND source = 'manual' "  # noqa: S608 constant fragment
-                f"RETURNING {_COLUMNS}",
+                sql.SQL(
+                    "DELETE FROM connector_oauth_clients WHERE connector_id = %s AND source = 'manual' "
+                    "RETURNING {columns}"
+                ).format(columns=_COLUMNS),
                 (connector_id,),
             )
             values = await cur.fetchone()
@@ -331,14 +335,16 @@ class ConnectorClientStore:
                 (connector_id, issuer, client_id),
             )
             await cur.execute(
-                "INSERT INTO connector_oauth_clients "  # noqa: S608 constant fragment
-                "(client_row_id, connector_id, issuer, client_id, source, encrypted_blob) "
-                "VALUES (%s, %s, %s, %s, 'manual', %s) "
-                "ON CONFLICT (connector_id) WHERE source = 'manual' DO UPDATE "
-                "SET client_row_id = EXCLUDED.client_row_id, issuer = EXCLUDED.issuer, "
-                "    client_id = EXCLUDED.client_id, redirect_uri = NULL, secret_expires_at = NULL, "
-                "    dead = false, encrypted_blob = EXCLUDED.encrypted_blob, created_at = now(), updated_at = now() "
-                f"RETURNING {_COLUMNS}",
+                sql.SQL(
+                    "INSERT INTO connector_oauth_clients "
+                    "(client_row_id, connector_id, issuer, client_id, source, encrypted_blob) "
+                    "VALUES (%s, %s, %s, %s, 'manual', %s) "
+                    "ON CONFLICT (connector_id) WHERE source = 'manual' DO UPDATE "
+                    "SET client_row_id = EXCLUDED.client_row_id, issuer = EXCLUDED.issuer, "
+                    "    client_id = EXCLUDED.client_id, redirect_uri = NULL, secret_expires_at = NULL, "
+                    "    dead = false, encrypted_blob = EXCLUDED.encrypted_blob, created_at = now(), "
+                    "    updated_at = now() RETURNING {columns}"
+                ).format(columns=_COLUMNS),
                 (uuid.UUID(row_id), connector_id, issuer, client_id, blob),
             )
             values = await cur.fetchone()
@@ -353,16 +359,18 @@ class ConnectorClientStore:
         blob = seal_credentials(row_id, registered.client_secret, registered.auth_method)
         async with self._write_cursor() as cur:
             await cur.execute(
-                "INSERT INTO connector_oauth_clients "  # noqa: S608 constant fragment
-                "(client_row_id, connector_id, issuer, client_id, source, redirect_uri, secret_expires_at, "
-                " encrypted_blob) "
-                "VALUES (%s, %s, %s, %s, 'dynamic', %s, %s, %s) "
-                "ON CONFLICT ON CONSTRAINT connector_oauth_clients_natural_key DO UPDATE "
-                "SET client_row_id = EXCLUDED.client_row_id, redirect_uri = EXCLUDED.redirect_uri, "
-                "    secret_expires_at = EXCLUDED.secret_expires_at, dead = false, "
-                "    encrypted_blob = EXCLUDED.encrypted_blob, created_at = now(), updated_at = now() "
-                "WHERE connector_oauth_clients.source = 'dynamic' "
-                f"RETURNING {_COLUMNS}",
+                sql.SQL(
+                    "INSERT INTO connector_oauth_clients "
+                    "(client_row_id, connector_id, issuer, client_id, source, redirect_uri, secret_expires_at, "
+                    " encrypted_blob) "
+                    "VALUES (%s, %s, %s, %s, 'dynamic', %s, %s, %s) "
+                    "ON CONFLICT ON CONSTRAINT connector_oauth_clients_natural_key DO UPDATE "
+                    "SET client_row_id = EXCLUDED.client_row_id, redirect_uri = EXCLUDED.redirect_uri, "
+                    "    secret_expires_at = EXCLUDED.secret_expires_at, dead = false, "
+                    "    encrypted_blob = EXCLUDED.encrypted_blob, created_at = now(), updated_at = now() "
+                    "WHERE connector_oauth_clients.source = 'dynamic' "
+                    "RETURNING {columns}"
+                ).format(columns=_COLUMNS),
                 (
                     uuid.UUID(row_id),
                     connector_id,
@@ -406,7 +414,9 @@ class ConnectorClientStore:
         """Every row as stored, dead and expired ones included, ordered by ``client_row_id``."""
         self._require_configured()
         async with self._pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
-            await cur.execute(f"SELECT {_COLUMNS} FROM connector_oauth_clients ORDER BY client_row_id")  # noqa: S608 constant fragment
+            await cur.execute(
+                sql.SQL("SELECT {columns} FROM connector_oauth_clients ORDER BY client_row_id").format(columns=_COLUMNS)
+            )
             return [_row(values) for values in await cur.fetchall()]
 
     async def get_row(self, client_row_id: str) -> StoredClientRow | None:
@@ -434,9 +444,8 @@ class ConnectorClientStore:
         and nothing is touched; with it the conflicting rows are replaced by the imported one
         (``replaced``). Any database error aborts the restore, and no row of it stands.
         """
-        self._require_configured()
         results: list[RestoreClientRowResult] = []
-        async with self._pool() as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        async with self._write_cursor() as cur:
             for row in rows:
                 row_uuid = uuid.UUID(row.client_row_id)
                 await cur.execute(
@@ -459,8 +468,10 @@ class ConnectorClientStore:
                 if conflicts:
                     await cur.execute("DELETE FROM connector_oauth_clients WHERE client_row_id = ANY(%s)", (conflicts,))
                 await cur.execute(
-                    f"INSERT INTO connector_oauth_clients ({_COLUMNS}) "  # noqa: S608 constant fragment
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    sql.SQL(
+                        "INSERT INTO connector_oauth_clients ({columns}) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    ).format(columns=_COLUMNS),
                     (
                         row_uuid,
                         row.connector_id,

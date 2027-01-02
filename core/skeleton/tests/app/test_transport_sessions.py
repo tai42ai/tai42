@@ -65,7 +65,7 @@ def _routers(router_set: str, monkeypatch: pytest.MonkeyPatch, tmp_path) -> dict
 
 
 def _router() -> SubMcpAppRouter:
-    return app.sub_app.mcp_sub_app_router  # type: ignore[return-value]
+    return app.sub_app.mcp_sub_app_router
 
 
 async def _register(slug: str, transport: str) -> None:

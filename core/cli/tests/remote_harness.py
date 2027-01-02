@@ -9,7 +9,6 @@ errors are all exercised against controlled responses.
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from collections.abc import Callable, Iterable
@@ -79,12 +78,6 @@ def data_response(payload: Any, status_code: int = 200) -> httpx.Response:
 def error_response(message: str, status_code: int) -> httpx.Response:
     """An ``{"error": ...}`` failure envelope response."""
     return httpx.Response(status_code, json={"error": message})
-
-
-def sse_response(frames: Iterable[Any], *, content_type: str = "text/event-stream") -> httpx.Response:
-    """An SSE response whose ``data:`` frames carry the JSON-encoded ``frames``."""
-    body = "".join(f"data: {json.dumps(frame)}\n\n" for frame in frames)
-    return httpx.Response(200, headers={"content-type": content_type}, content=body.encode())
 
 
 def serve_through(monkeypatch, handler: Handler) -> None:

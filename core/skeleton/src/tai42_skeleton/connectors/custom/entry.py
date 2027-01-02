@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from tai42_contract.connectors.types import CustomConnectorRecord
 
-import tai42_skeleton.connectors.types  # noqa: F401 registers the platform's connector types
+import tai42_skeleton.connectors.types  # noqa: F401 - its load registers the platform's connector types
 from tai42_skeleton.connectors.custom.validation import validated_declaration
 from tai42_skeleton.connectors.providers.registry import ConnectorEntry, CustomSource
 

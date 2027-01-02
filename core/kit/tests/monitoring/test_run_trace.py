@@ -36,7 +36,7 @@ from tai42_kit.monitoring.otel import attributes as attr
 from tai42_kit.time_testing import wait_reached
 from tai42_kit.utils.run_bound import bounded_run
 
-from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
+from ..bound_monitoring import bound_monitoring_writer
 from .conftest import attrs, decoded, finished
 
 AMBIENT = "a" * 32

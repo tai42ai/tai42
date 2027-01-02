@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from typing import Literal
+from typing import Literal, override
 
 import anyio
 import httpx
@@ -34,6 +34,7 @@ _ALLOWED_KWARGS = frozenset({"config", "uds_protocol"})
 class FastMCPClient(PooledClient[Client]):
     """A pooled ``fastmcp`` client keyed by connection ``config``, evicting dead sessions."""
 
+    @override
     def _connect_seconds(self, **kwargs) -> float | None:
         return mcp_client_settings().connect_timeout_seconds
 

@@ -31,7 +31,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
-from typing import Final, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 URL_REDACTION: Final = "***"
 REDACTOR_FAILED: Final = "[log redactor error: record suppressed]"
@@ -140,8 +140,10 @@ def _redact_record(record: logging.LogRecord, redactors: tuple[_Redactor, ...]) 
 
     # ``Formatter.format`` reuses a non-empty ``exc_text`` verbatim, so an exception is
     # rendered here only to be scanned, and kept rendered only when it is redacted.
-    if record.exc_info or record.exc_text:
-        exc_text = record.exc_text or _EXC_FORMATTER.formatException(record.exc_info)  # type: ignore[arg-type]
+    exc_text = record.exc_text
+    if record.exc_info and not exc_text:
+        exc_text = _EXC_FORMATTER.formatException(record.exc_info)
+    if exc_text:
         hits = _matching(redactors, exc_text)
         if hits:
             record.exc_text = _apply(hits, exc_text)
@@ -204,8 +206,8 @@ def install_record_redaction(scope: RecordScope = "tai") -> None:
     if getattr(previous_factory, _FACTORY_TAG, False):
         return
 
-    def redacting_factory(*args: object, **kwargs: object) -> logging.LogRecord:
-        record = previous_factory(*args, **kwargs)  # type: ignore[arg-type]
+    def redacting_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = previous_factory(*args, **kwargs)
         redactors = _RECORD_REDACTORS.active
         if not redactors or (_SCOPE != "process" and not _is_tai_logger(record.name)):
             return record

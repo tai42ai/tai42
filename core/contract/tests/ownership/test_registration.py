@@ -231,9 +231,9 @@ def test_a_held_name_that_is_gone_is_a_missing_file_of_the_not_found_kind():
 
 
 def test_the_ownership_facet_raises_before_the_app_is_bound():
-    from tai42_contract.app.handle import _TaiAppHandle  # pyright: ignore[reportPrivateUsage]
+    from tai42_contract.app.handle import tai42_app
 
-    handle = _TaiAppHandle()
+    handle = type(tai42_app)()
 
     with pytest.raises(AttributeError, match="accessed before bind"):
         _ = handle.ownership

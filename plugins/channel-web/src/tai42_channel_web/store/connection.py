@@ -22,10 +22,6 @@ def _mint_id() -> str:
     return uuid4().hex
 
 
-def _as_str(value: str | bytes) -> str:
-    return value.decode() if isinstance(value, bytes) else value
-
-
 def _redis():
     return tai42_app.clients.client_ctx(RedisClient, web_redis_settings())
 

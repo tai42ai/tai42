@@ -76,12 +76,12 @@ def held(app: Any, monkeypatch: pytest.MonkeyPatch) -> _HeldInputs:
 
 
 @pytest.fixture
-def fire_store() -> Any:
+def fire_store() -> Iterator[None]:
     store = RecordingFireStore(
         StoredSchedule(name=_SCHEDULE, cadence=IntervalCadence(every=60), paused=False, ownership=SCHEDULE_OWNERSHIP)
     )
     with schedule_store_on(store, rq_settings):
-        yield store
+        yield
 
 
 def _schedule(conn: Any) -> Job:
@@ -146,8 +146,9 @@ def test_a_fire_is_a_job_of_its_own_and_the_schedule_s_job_stays_for_the_next_ru
     assert Job.fetch(fire_id, connection=rq_server).kwargs == Job.fetch(_SCHEDULE, connection=rq_server).kwargs
 
 
+@pytest.mark.usefixtures("fire_store")
 def test_a_fire_requeued_after_its_input_was_written_delivers_no_second_input(
-    rq_server: Any, held: _HeldInputs, fire_store: Any
+    rq_server: Any, held: _HeldInputs
 ) -> None:
     _schedule(rq_server)
     _fire(rq_server)
@@ -161,8 +162,9 @@ def test_a_fire_requeued_after_its_input_was_written_delivers_no_second_input(
     assert again_answer == first_answer == {"session_id": "helper", "input_id": first.id, "turn": 1}
 
 
+@pytest.mark.usefixtures("fire_store")
 def test_a_fire_requeued_after_it_failed_before_its_input_was_written_delivers_one_input(
-    rq_server: Any, held: _HeldInputs, fire_store: Any
+    rq_server: Any, held: _HeldInputs
 ) -> None:
     _schedule(rq_server)
     _fire(rq_server)
@@ -180,9 +182,8 @@ def test_a_fire_requeued_after_it_failed_before_its_input_was_written_delivers_o
     assert answer == {"session_id": "helper", "input_id": again.id, "turn": 1}
 
 
-def test_two_fires_of_one_schedule_are_two_jobs_delivering_two_inputs(
-    rq_server: Any, held: _HeldInputs, fire_store: Any
-) -> None:
+@pytest.mark.usefixtures("fire_store")
+def test_two_fires_of_one_schedule_are_two_jobs_delivering_two_inputs(rq_server: Any, held: _HeldInputs) -> None:
     _schedule(rq_server)
     _fire(rq_server)
     _fire(rq_server)

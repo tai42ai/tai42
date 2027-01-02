@@ -24,7 +24,6 @@ from tai42_contract.interactions import (
 from tai42_kit.interactions import MediaIngestOwn, media_ingest_settings
 from tai42_kit.settings import reset_all_settings
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.routes.limits import UPLOAD_RATE_LIMIT_BUDGET, UPLOAD_RATE_LIMIT_FAMILY
 from tai42_channel_web.routes.upload_routes import _UPLOAD_DECLARED, _UPLOAD_MULTIPART_OVERHEAD_BYTES
 

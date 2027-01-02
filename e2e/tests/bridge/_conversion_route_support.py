@@ -21,7 +21,7 @@ from tai42_e2e.session_setup import opened, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.timing import timed
 
-from ..media_formats._media_formats_support import PDF, PNG  # noqa: TID252 the media formats' own names
+from ..media_formats._media_formats_support import PDF, PNG
 
 #: One of a place's conversions: its from-format and its to-format.
 Line = dict[str, str]

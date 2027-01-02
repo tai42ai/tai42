@@ -7,8 +7,6 @@ import pytest
 from tai42_contract.channels import InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
-
 from .conftest import (
     _PENDING_KEY,
     _SEEN_KEY,
@@ -533,8 +531,8 @@ async def test_interactive_subtype_without_a_reader_gets_one_unsupported_notice(
     if pending:
         await _seed_pending_select(options=["a", "b"])
 
-    result = await handler(signed_request(interactive_payload(interactive=interactive)))  # type: ignore[arg-type]
-    await handler(signed_request(interactive_payload(interactive=interactive)))  # type: ignore[arg-type]
+    result = await handler(signed_request(interactive_payload(interactive=interactive)))
+    await handler(signed_request(interactive_payload(interactive=interactive)))
 
     assert result.status_code == 200
     assert not fake_httpx.calls

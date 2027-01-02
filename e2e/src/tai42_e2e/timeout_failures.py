@@ -11,7 +11,7 @@ from types import FrameType
 
 import pytest
 
-from tai42_e2e import waiting
+from tai42_e2e_waiting import running_waits
 
 # Whether a test's setup, call or teardown is running. Only there does pytest turn a raised failure into that test's
 # report; a raise anywhere else in a test's run, as in the making of a report, ends the whole pytest run.
@@ -26,7 +26,7 @@ def _message_naming_running_waits(
     """A timeout's message with what the running waits saw ahead of it: those started since it was ``armed`` and not on
     a thread older than it. A task an earlier test left on a shared event loop runs on this test's own thread, so a new
     wait it starts is not told apart and is named."""
-    running = waiting.running_waits(started_since=armed, not_on=older_threads)
+    running = running_waits(started_since=armed, not_on=older_threads)
     return f"{'; '.join(running)}: {message}" if running else message
 
 

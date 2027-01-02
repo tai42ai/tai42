@@ -403,7 +403,7 @@ def _build_handler(
         )
 
     handler.__name__ = op.name
-    handler.__doc__ = op.func.__doc__
+    handler.__doc__ = op.description
     return handler
 
 

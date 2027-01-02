@@ -10,16 +10,10 @@ from __future__ import annotations
 import asyncio
 import secrets
 from collections.abc import Awaitable, Callable, Coroutine
-from typing import Any, Final
+from typing import Any
 
 from tai42_skeleton.sessions.lease_renewal import renew_every_third
 from tai42_skeleton.sessions.settings import sessions_settings
-
-#: The one predicate of a lapsed hold, on a row of either table.
-LAPSED: Final = "(holder IS NULL OR lease_until < now())"
-
-#: The ``lease_until`` one lease ahead of now; its one parameter is the lease's length in seconds.
-LEASE_AHEAD: Final = "now() + make_interval(secs => %(lease)s)"
 
 
 def new_holder_token() -> str:
@@ -52,4 +46,4 @@ async def run_renewing[T](renew: Callable[[], Awaitable[bool]], work: Coroutine[
         await asyncio.gather(working, renewal, return_exceptions=True)
 
 
-__all__ = ["LAPSED", "LEASE_AHEAD", "lease_seconds", "new_holder_token", "run_renewing"]
+__all__ = ["lease_seconds", "new_holder_token", "run_renewing"]

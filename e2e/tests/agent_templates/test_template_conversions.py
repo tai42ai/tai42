@@ -25,7 +25,7 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_json, run_tai
 from tai42_e2e_kinds.names import FAKE_KIND
 
-from ..media_formats._media_formats_support import OWN, PDF, TEXT, declare  # noqa: TID252 the media formats' own doors
+from ..media_formats._media_formats_support import OWN, PDF, TEXT, declare
 from ._conversions_support import (
     PDF_TO_TEXT,
     READER,

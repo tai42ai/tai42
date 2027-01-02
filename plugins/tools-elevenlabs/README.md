@@ -40,8 +40,8 @@ uv add --editable ../tai42/plugins/tools-elevenlabs
 
 ## Catalog
 
-| Tool | Description |
-| --- | --- |
+| Tool                           | Description                                                                     |
+| ------------------------------ | ------------------------------------------------------------------------------- |
 | `create_elevenlabs_transcript` | Takes the address of a sound file (`source`) and returns the text spoken in it. |
 
 ## The ElevenLabs connection
@@ -84,10 +84,10 @@ another host.
 
 ## Configuration
 
-| Setting | Env var | Default | Purpose |
-| --- | --- | --- | --- |
-| API base | `ELEVENLABS_API_BASE_URL` | `https://api.elevenlabs.io` | ElevenLabs API origin; an account in a data-residency region has its own. Privileged — receives the API key. |
-| Request timeout | `ELEVENLABS_HTTP_TIMEOUT_SECONDS` | `240` | Longest one call to ElevenLabs may take, the upload and the transcription included. Raise it for long recordings. |
+| Setting         | Env var                           | Default                     | Purpose                                                                                                           |
+| --------------- | --------------------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| API base        | `ELEVENLABS_API_BASE_URL`         | `https://api.elevenlabs.io` | ElevenLabs API origin; an account in a data-residency region has its own. Privileged — receives the API key.      |
+| Request timeout | `ELEVENLABS_HTTP_TIMEOUT_SECONDS` | `240`                       | Longest one call to ElevenLabs may take, the upload and the transcription included. Raise it for long recordings. |
 
 The API key is the connection's, never a setting. A connection that lacks it raises
 loudly (fails closed), naming the connection.

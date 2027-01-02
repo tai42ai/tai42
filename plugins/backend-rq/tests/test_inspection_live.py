@@ -20,10 +20,10 @@ import pytest
 from redis import Redis
 from rq import Queue
 from rq.job import Job, JobStatus
+from tai42_kit.settings import reset_all_settings
 
 from tai42_backend_rq.backend import RqBackend
 from tai42_backend_rq.schedules import scheduler_for
-from tai42_backend_rq.settings import rq_settings
 
 from .conftest import backend_tools
 
@@ -61,7 +61,7 @@ async def queue(
     name = f"cancel-live-{uuid.uuid4().hex}"
     monkeypatch.setenv("RQ_REDIS_URL", live_redis)
     monkeypatch.setenv("RQ_QUEUE_NAME", name)
-    rq_settings.cache_clear()
+    reset_all_settings()
     conn = Redis.from_url(live_redis)
     backend = cast("Any", RqBackend)()
     worker_task = asyncio.create_task(
@@ -74,7 +74,7 @@ async def queue(
         with contextlib.suppress(asyncio.CancelledError):
             await worker_task
         conn.close()
-        rq_settings.cache_clear()
+        reset_all_settings()
 
 
 async def _until(predicate: Any, timeout: float = 30.0) -> None:

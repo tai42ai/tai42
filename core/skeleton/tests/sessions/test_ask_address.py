@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from tai42_contract.sessions import SessionOrigin, SessionOriginRecord
+from tai42_contract.sessions import SessionOrigin, SessionOriginKind, SessionOriginRecord
 
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.interactions.session_ask import AnsweredAddress
@@ -22,8 +22,8 @@ from tai42_skeleton.sessions.inputs import InputRecord
 _SESSION = "s-1"
 
 
-def _origin(key: str, *, kind: str = "route", name: str = "opener") -> SessionOrigin:
-    return SessionOrigin(record=SessionOriginRecord(kind=kind, name=name), key=key)  # type: ignore[arg-type]
+def _origin(key: str, *, kind: SessionOriginKind = "route", name: str = "opener") -> SessionOrigin:
+    return SessionOrigin(record=SessionOriginRecord(kind=kind, name=name), key=key)
 
 
 def _held(origin: SessionOrigin | None) -> HeldSession:

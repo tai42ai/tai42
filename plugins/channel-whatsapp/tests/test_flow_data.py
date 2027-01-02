@@ -7,7 +7,7 @@ import base64
 import dataclasses
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -25,11 +25,11 @@ from tai42_contract.interactions import (
     FormShapeError,
     FormShapeKind,
     PageAdvancedEvent,
+    QuestionFormat,
     SubmittedEvent,
 )
 from tai42_kit.settings import reset_all_settings
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (registers the /flow-data route on the bound stub app)
 from tai42_channel_whatsapp.endpoint_form_sidecar import (
     EndpointForm,
     cache_endpoint_form,
@@ -55,6 +55,7 @@ from .conftest import (
     FakePictureFetch,
     FakeRedis,
     _StubApp,
+    _StubInteractions,
     ask_token,
     build_request,
     cache_form,
@@ -1250,11 +1251,19 @@ _DEMANDING_SCHEMA = {
 }
 
 
-def _judging_shapes(stub_app: _StubApp) -> None:
-    # The fake shape check judges the values it is given: a demanded field left out is REQUIRED,
-    # an ``extras`` under two entries is MIN_ITEMS.
-    def judge(question, values, *, fields=None, partial=False):
-        stub_app.interactions.shape_calls.append({"values": dict(values), "fields": fields, "partial": partial})
+class _JudgingInteractions(_StubInteractions):
+    """A shape check that judges the values it is given: a demanded field left out is REQUIRED,
+    an ``extras`` under two entries is MIN_ITEMS."""
+
+    def form_shape_errors(
+        self,
+        question: QuestionFormat,
+        values: Mapping[str, Any],
+        *,
+        fields: Collection[str] | None = None,
+        partial: bool = False,
+    ) -> list[FormShapeError]:
+        self.shape_calls.append({"values": dict(values), "fields": fields, "partial": partial})
         errors = []
         for name in ("plan", "extras"):
             if fields is not None and name not in fields:
@@ -1266,8 +1275,6 @@ def _judging_shapes(stub_app: _StubApp) -> None:
                 errors.append(_shape_error(name, FormShapeKind.MIN_ITEMS, minItems=2))
         return errors
 
-    stub_app.interactions.form_shape_errors = judge  # type: ignore[method-assign]
-
 
 async def _demanding_answer(
     flow_handler, stub_app: _StubApp, react_result: dict[str, Any], data: dict[str, Any], pages=None
@@ -1276,7 +1283,7 @@ async def _demanding_answer(
         _reacting_form(_DEMANDING_SCHEMA, pages), required={"plan": "Choose a plan", "extras": "Choose two extras"}
     )
     await cache_form(_QUESTION_ID, form)
-    _judging_shapes(stub_app)
+    stub_app.interactions = _JudgingInteractions()
     stub_app.interactions.react_result = react_result
     payload = {"action": "data_exchange", "flow_token": ask_token(_QUESTION_ID), "screen": "SCREEN_A", "data": data}
     request, aes_key, iv = _request(payload)
@@ -1416,7 +1423,7 @@ async def test_a_page_advance_without_a_reaction_checks_the_screen_with_nothing_
         _reacting_form(_DEMANDING_SCHEMA, pages), reactions=None, required={"plan": "Choose a plan"}
     )
     await cache_form(_QUESTION_ID, form)
-    _judging_shapes(stub_app)
+    stub_app.interactions = _JudgingInteractions()
     payload = {
         "action": "data_exchange",
         "flow_token": ask_token(_QUESTION_ID),

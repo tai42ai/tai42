@@ -40,9 +40,10 @@ from tai42_contract.conversations import (
 )
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_text
 from tai42_kit.utils.data.string_util import hash_api_key
 
-from tai42_skeleton.conversations.persons import _as_str, _door_address_key
+from tai42_skeleton.conversations.persons import _door_address_key
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.utils.redis_typing import eval_script
@@ -181,9 +182,9 @@ class ConversationPairCodeStore:
             result = await eval_script(
                 r, _REDEEM_LUA, 1, self.settings.keyspace.pair_code_key(hash_api_key(code)), sender.as_json()
             )
-        status = _as_str(result[0])
+        status = redis_text(result[0])
         if status == "redeemed":
-            return MintingConversation(**json.loads(_as_str(result[1])))
+            return MintingConversation(**json.loads(redis_text(result[1])))
         if status == "own":
             raise PairCodeOwnConversationError("the pair code was minted in the conversation that sent it")
         if status == "gone":

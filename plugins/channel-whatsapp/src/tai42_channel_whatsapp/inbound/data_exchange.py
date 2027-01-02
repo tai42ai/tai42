@@ -563,7 +563,6 @@ def _completion(
 
 def _forwarded_carriers(
     data: dict[str, Any],
-    properties: dict[str, Any],
     names: dict[str, str],
     later_fields: list[str],
     review_lists: list[str],
@@ -624,7 +623,6 @@ async def _advance_screen(
     later_pages = resolved[current + 1 :]
     data_out = _forwarded_carriers(
         data,
-        properties,
         names,
         later,
         review_choices(collected, later_pages, properties, option_fields),

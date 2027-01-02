@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from abc import ABC
 
-
-class NeedsSettings(ABC):  # noqa: B024 every method has a default an implementation may keep
+class NeedsSettings:
     """An implementation that may need settings of the deployment before a call can reach it."""
 
     def missing_settings(self) -> tuple[str, ...]:

@@ -149,9 +149,10 @@ class _LockProbingBus(FakeBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         self.held_at_publish.append(_write_lock_held())
-        return await super().publish(op, targets, local, expected_at_start=expected_at_start)
+        return await super().publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)
 
 
 async def test_the_lock_is_held_through_every_build_and_free_during_every_broadcast(
@@ -231,9 +232,10 @@ class _EventBus(FakeBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         self._events.append("publish")
-        return await super().publish(op, targets, local, expected_at_start=expected_at_start)
+        return await super().publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)
 
 
 async def test_every_write_entry_holds_the_store_span_from_its_first_read_through_its_persist(

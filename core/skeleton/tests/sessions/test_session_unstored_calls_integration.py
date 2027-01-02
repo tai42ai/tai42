@@ -153,7 +153,7 @@ async def test_a_call_presented_again_after_a_reattach_is_answered_from_the_log_
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         return "mid_turn"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     world.kind.hold_turn.set()
     assert await hold_and_serve(session_id) is not None
     await world.until_event(session_id, "turn.ended")

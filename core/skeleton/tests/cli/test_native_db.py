@@ -443,7 +443,7 @@ def _widget_spec(**overrides: object):
     )
 
 
-def _wire_installed_chain(monkeypatch: pytest.MonkeyPatch, installed) -> None:  # type: ignore[no-untyped-def]
+def _wire_installed_chain(monkeypatch: pytest.MonkeyPatch, installed) -> None:
     """Real chain discovery over a fixed installed-plugin scan.
 
     ``installed`` stands in for the scan of the installed distributions, returning the

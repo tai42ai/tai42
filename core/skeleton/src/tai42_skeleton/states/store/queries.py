@@ -4,14 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from psycopg import AsyncConnection
-from psycopg.rows import dict_row
+from psycopg import AsyncConnection, sql
 from psycopg.types.json import Jsonb
 from tai42_contract.states.models import StateSubject
-from tai42_kit.clients.impl.postgres import read_connection
 
 from .base import _StoreBase
-from .connection import _pool, _settings
 from .cursors import _split_cursor
 
 
@@ -87,11 +84,7 @@ class _RecordQueryStore(_StoreBase):
         subject_kind, subject_key)``.
         """
         after = ("", "", "", "") if cursor is None else _split_cursor(cursor)
-        async with (
-            _pool(_settings()) as pool,
-            read_connection(pool) as conn,
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with self._read_cursor(None) as cur:
             await cur.execute(
                 "SELECT target_kind, target_name, subject_kind, subject_key, "
                 "extract(epoch FROM updated_at)::float8 AS updated_at FROM state_records "
@@ -110,23 +103,21 @@ class _RecordQueryStore(_StoreBase):
         name of the record: the canonical the subject resolves to and each alias of it, so the writes
         made before a fold stay in the trail.
         """
-        async with (
-            _pool(_settings()) as pool,
-            read_connection(pool) as conn,
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with self._read_cursor(None) as cur:
             kind, key = await self._resolve_subject(cur, state, subject, check_outbox=True)
-            older = "" if before is None else "AND id < %(before)s "
+            older = sql.SQL("" if before is None else "AND id < %(before)s ")
             await cur.execute(
-                "WITH names AS (SELECT %(kind)s::text AS subject_kind, %(key)s::text AS subject_key "  # noqa: S608 a constant clause, no input
-                "UNION SELECT alias_kind, alias_key FROM state_subject_aliases "
-                "WHERE state = %(state)s AND target_kind = %(tk)s AND target_name = %(tn)s "
-                "AND canonical_kind = %(kind)s AND canonical_key = %(key)s) "
-                "SELECT w.id, w.seq, w.at, w.door, w.actor, w.consumer, w.meta, w.run_id, w.turn_id, w.inbound_id, "
-                "w.paths, w.op_id FROM names CROSS JOIN LATERAL (SELECT * FROM state_writes "
-                "WHERE state = %(state)s AND target_kind = %(tk)s AND target_name = %(tn)s "
-                "AND subject_kind = names.subject_kind AND subject_key = names.subject_key "
-                f"{older}ORDER BY id DESC LIMIT %(limit)s) AS w ORDER BY w.id DESC LIMIT %(limit)s",
+                sql.SQL(
+                    "WITH names AS (SELECT %(kind)s::text AS subject_kind, %(key)s::text AS subject_key "
+                    "UNION SELECT alias_kind, alias_key FROM state_subject_aliases "
+                    "WHERE state = %(state)s AND target_kind = %(tk)s AND target_name = %(tn)s "
+                    "AND canonical_kind = %(kind)s AND canonical_key = %(key)s) "
+                    "SELECT w.id, w.seq, w.at, w.door, w.actor, w.consumer, w.meta, w.run_id, w.turn_id, w.inbound_id, "
+                    "w.paths, w.op_id FROM names CROSS JOIN LATERAL (SELECT * FROM state_writes "
+                    "WHERE state = %(state)s AND target_kind = %(tk)s AND target_name = %(tn)s "
+                    "AND subject_kind = names.subject_kind AND subject_key = names.subject_key "
+                    "{older}ORDER BY id DESC LIMIT %(limit)s) AS w ORDER BY w.id DESC LIMIT %(limit)s"
+                ).format(older=older),
                 {
                     "state": state,
                     "tk": subject.target_kind,

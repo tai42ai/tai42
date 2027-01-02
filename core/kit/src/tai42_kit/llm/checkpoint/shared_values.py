@@ -18,7 +18,6 @@ import asyncio
 import copy
 from collections.abc import (
     AsyncGenerator,
-    AsyncIterator,
     Awaitable,
     Callable,
     Collection,
@@ -27,20 +26,19 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from typing import TYPE_CHECKING, Any, cast
-
-from langgraph.checkpoint.base import BaseCheckpointSaver
-from langgraph.checkpoint.serde.types import _DeltaSnapshot
+from typing import TYPE_CHECKING, Any, cast, override
 
 from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, resolve_references, resolve_tuple
-from tai42_kit.llm.checkpoint.pre_encoded import PreEncodedCheckpoint, PreEncodedValue
+from tai42_kit.llm.checkpoint.pre_encoded import PreEncodedCheckpoint
 from tai42_kit.llm.checkpoint.reads import CheckpointRead, presence_only, raise_failures
 from tai42_kit.llm.checkpoint.thread_config import config_thread_id
+from tai42_kit.llm.checkpoint.wrapping_saver import WrappingSaver
 from tai42_kit.llm.checkpoint.write import CheckpointWrite
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.base import (
+        BaseCheckpointSaver,
         ChannelVersions,
         Checkpoint,
         CheckpointMetadata,
@@ -48,6 +46,7 @@ if TYPE_CHECKING:
         DeltaChannelHistory,
     )
 
+    from tai42_kit.llm.checkpoint.checkpoint import _GuardedSerializer
     from tai42_kit.llm.checkpoint.chunking import ValueEncoding
     from tai42_kit.llm.checkpoint.providers import ChannelStorage, CheckpointProvider
     from tai42_kit.llm.checkpoint.value_store import CheckpointValueStore, StoredBlob
@@ -98,13 +97,7 @@ async def _prepare_per_version(
         for name in new_versions:
             if name not in values:
                 continue
-            value = values[name]
-            if isinstance(value, _DeltaSnapshot):
-                # The saver marks a snapshot by its type: it stays one, its payload chunked in place.
-                channels[name], _encoded = chunker.chunk(value)
-                continue
-            rewritten, encoded = chunker.chunk(value)
-            channels[name] = PreEncodedValue(write.inline_form(encoded), references=rewritten is not value)
+            channels[name] = write.channel_form(values[name], chunker)
         return channels, chunker.blobs
 
     channels, blobs = await asyncio.to_thread(encode)
@@ -119,10 +112,7 @@ async def prepare_writes(write: CheckpointWrite, writes: Sequence[tuple[str, Any
         chunker = write.chunker()
         encoded_writes: list[tuple[str, Any]] = []
         for channel, value in writes:
-            rewritten, encoded = chunker.chunk(value)
-            encoded_writes.append(
-                (channel, PreEncodedValue(write.inline_form(encoded), references=rewritten is not value))
-            )
+            encoded_writes.append((channel, write.encoded_form(value, chunker)))
         return encoded_writes, chunker.blobs
 
     encoded_writes, blobs = await asyncio.to_thread(encode)
@@ -133,7 +123,7 @@ async def prepare_writes(write: CheckpointWrite, writes: Sequence[tuple[str, Any
 # --------------------------------------------------------------------------- #
 # The saver
 # --------------------------------------------------------------------------- #
-class SharedValuesSaver(BaseCheckpointSaver):
+class SharedValuesSaver(WrappingSaver):
     """A store's saver with its large values stored once per thread; every saver the kit hands a graph is one.
 
     ``threshold`` ``None`` stores every value inline: a write is the inner saver's own. A read
@@ -150,7 +140,7 @@ class SharedValuesSaver(BaseCheckpointSaver):
         encoding: ValueEncoding,
     ) -> None:
         """Wrap ``inner``, the saver ``registration`` built, its large values going to ``values``."""
-        self.inner = inner
+        super().__init__(inner)
         self.registration = registration
         self.values = values
         self.threshold = threshold
@@ -160,31 +150,18 @@ class SharedValuesSaver(BaseCheckpointSaver):
         except RuntimeError:
             self._loop = None
 
-    @property
-    def serde(self) -> Any:  # pyright: ignore[reportIncompatibleVariableOverride]
-        """The inner saver's guarded serializer."""
-        return self.inner.serde
-
-    @property
-    def config_specs(self) -> list:
-        """The inner saver's configuration fields."""
-        return self.inner.config_specs
-
-    def get_next_version(self, current: Any, channel: None) -> Any:
-        """The inner saver's next channel version."""
-        return self.inner.get_next_version(current, channel)
-
     def with_allowlist(self, extra_allowlist: Collection[tuple[str, ...]]) -> SharedValuesSaver:
         """This saver over a copy of the inner saver whose serializer also allows ``extra_allowlist``.
 
         The shared values are encoded through that serializer too.
         """
-        serde = self.serde.with_msgpack_allowlist(extra_allowlist)
+        serde = cast("_GuardedSerializer", self.serde).with_msgpack_allowlist(extra_allowlist)
         if serde is self.serde:
             return self
         clone = copy.copy(self)
         clone.inner = copy.copy(self.inner)
         clone.inner.serde = serde
+        clone.serde = serde
         clone.encoding = self.encoding.with_serializer(serde)
         return clone
 
@@ -257,14 +234,15 @@ class SharedValuesSaver(BaseCheckpointSaver):
             return result
         return await self._resolve(result)
 
+    @override
     async def alist(
         self,
         config: RunnableConfig | None,
         *,
-        filter: dict[str, Any] | None = None,  # noqa: A002 -- the library's parameter name
+        filter: dict[str, Any] | None = None,
         before: RunnableConfig | None = None,
         limit: int | None = None,
-    ) -> AsyncIterator[CheckpointTuple]:
+    ) -> AsyncGenerator[CheckpointTuple]:
         """List checkpoint tuples; a tuple holding an undecodable stored value or a missing shared value raises.
 
         A tuple is decoded no later than it is yielded, so a reference it holds is announced no later
@@ -351,11 +329,12 @@ class SharedValuesSaver(BaseCheckpointSaver):
         """:meth:`aget_tuple`, from another thread."""
         return self._run(self.aget_tuple(config))
 
+    @override
     def list(
         self,
         config: RunnableConfig | None,
         *,
-        filter: dict[str, Any] | None = None,  # noqa: A002 -- the library's parameter name
+        filter: dict[str, Any] | None = None,
         before: RunnableConfig | None = None,
         limit: int | None = None,
     ) -> Iterator[CheckpointTuple]:
@@ -364,7 +343,7 @@ class SharedValuesSaver(BaseCheckpointSaver):
         tuples = self.alist(config, filter=filter, before=before, limit=limit)
         while True:
             try:
-                yield asyncio.run_coroutine_threadsafe(anext(tuples), loop).result()  # pyright: ignore[reportArgumentType]
+                yield asyncio.run_coroutine_threadsafe(anext(tuples), loop).result()
             except StopAsyncIteration:
                 return
 

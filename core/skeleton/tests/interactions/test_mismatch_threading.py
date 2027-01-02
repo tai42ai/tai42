@@ -44,16 +44,12 @@ class CapturingChannel(AddressingChannel):
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
         self.deliveries.append(delivery)
-        await self._store.set_correlation(
-            "participant-key",
-            Correlation(
-                callback_url=delivery.callback_url,
-                interaction_id=delivery.interaction_id,
-                ttl_deadline=delivery.timeout_at,
-                on_mismatch=delivery.on_mismatch,
-                wording=delivery.wording,
-            ),
-            ttl_seconds=300,
+        self._store.entry = Correlation(
+            callback_url=delivery.callback_url,
+            interaction_id=delivery.interaction_id,
+            ttl_deadline=delivery.timeout_at,
+            on_mismatch=delivery.on_mismatch,
+            wording=delivery.wording,
         )
         return self.outcome(delivery, [])
 
@@ -65,15 +61,11 @@ class FakeCorrelationStore:
     """A ``CorrelationStore`` over one in-memory record; records releases."""
 
     def __init__(self) -> None:
-        self._entry: Correlation | None = None
+        self.entry: Correlation | None = None
         self.released: list[str] = []
 
-    async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
-        self._entry = entry
-        return True
-
     async def get_correlation(self, key: str) -> Correlation | None:
-        return self._entry
+        return self.entry
 
     async def release_correlation(self, key: str) -> None:
         self.released.append(key)

@@ -1,8 +1,5 @@
 """Where a web address in a text begins and ends, and how it is wrapped as Slack's link."""
 
-# The marks of other scripts are what these tests are about.
-# ruff: noqa: RUF001
-
 from __future__ import annotations
 
 import pytest
@@ -29,7 +26,7 @@ from tai42_channel_slack.blocks import authored_mrkdwn
         ('{"link":"https://x.y/form"}', '{"link":"<https://x.y/form>"}'),
         ("{https://x.y/form}", "{<https://x.y/form>}"),
         ("请打开 https://x.y/form。谢谢", "请打开 <https://x.y/form>。谢谢"),
-        ("打开 https://x.y/form，然后回复", "打开 <https://x.y/form>，然后回复"),
+        ("打开 https://x.y/form\N{FULLWIDTH COMMA}然后回复", "打开 <https://x.y/form>\N{FULLWIDTH COMMA}然后回复"),
         ("https://x.y/form — it takes a minute", "<https://x.y/form> — it takes a minute"),
         ("(https://en.w.org/wiki/A_(b))", "(<https://en.w.org/wiki/A_(b)>)"),
         ("see http://wiki/page", "see <http://wiki/page>"),
@@ -50,10 +47,10 @@ def test_an_address_ends_where_its_text_does(text, sent):
         "https://he.wikipedia.org/wiki/צה״ל",
         "https://he.wikipedia.org/wiki/תל־אביב",
         "https://fa.wikipedia.org/wiki/می‌خواهم",
-        "https://en.wikipedia.org/wiki/Michelson–Morley_experiment",
-        "https://fr.wikipedia.org/wiki/L’Équipe",
+        "https://en.wikipedia.org/wiki/Michelson\N{EN DASH}Morley_experiment",
+        "https://fr.wikipedia.org/wiki/L\N{RIGHT SINGLE QUOTATION MARK}Équipe",
         "https://ca.wikipedia.org/wiki/Col·legi",
-        "https://ja.wikipedia.org/wiki/東京（曖昧さ回避）",
+        "https://ja.wikipedia.org/wiki/東京\N{FULLWIDTH LEFT PARENTHESIS}曖昧さ回避\N{FULLWIDTH RIGHT PARENTHESIS}",
         "https://he.wikipedia.org/wiki/ירושלים",
         "https://münchen.example/straße",
         "https://例え.テスト/東京",
@@ -94,7 +91,7 @@ def test_a_text_that_reads_two_ways_is_read_one_way(text, sent):
         ("👩\u200d💻", "👩\u200d💻"),
         ("!\u0301", "!\u0301"),
         ("\u200f", "\u200f"),
-        ("（", "（"),
+        ("\N{FULLWIDTH LEFT PARENTHESIS}", "\N{FULLWIDTH LEFT PARENTHESIS}"),
     ],
 )
 def test_what_trails_an_address_is_not_part_of_it(trailing, sent):

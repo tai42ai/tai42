@@ -18,7 +18,7 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_e2e.channel_doors import post_inbound
 from tai42_e2e.echo_routes import ECHO_START, ECHO_TOOL
 from tai42_e2e.manifests import TELEGRAM_ALLOWED_HANDLE
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness, tool_text, transcript_path, wait_channel_send_count
 

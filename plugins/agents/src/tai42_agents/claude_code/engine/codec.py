@@ -25,7 +25,7 @@ from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hi
 from .protocol import ABSENT, PROTOCOL_VERSION, Absent, AskFrame, CallFrame, DownFrame, EventFrame, UpFrame
 
 
-class ProtocolFault(Exception):  # noqa: N818 - the protocol's own word for what a side cannot read
+class ProtocolFault(Exception):  # noqa: N818 - the start's stderr and the fatal frame show this name to a person
     """What one side read is no frame of this protocol; the text names the fault and what was read.
 
     ``read`` is what was read, as it came; of a spilled file that could not be fetched, the fetch's error.

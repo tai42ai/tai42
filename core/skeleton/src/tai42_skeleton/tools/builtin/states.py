@@ -128,6 +128,7 @@ async def state_replace(state: str, data: dict[str, Any], subject: dict[str, Any
 
 @tai42_app.tools.tool(output_schema=_RESULT_SCHEMA, tags={"states"})
 async def state_merge(state: str, patch: dict[str, Any], subject: dict[str, Any] | None = None) -> Any:
+    # jscpd:ignore-start — a model reads the merge's description alone, so it names its own refusals in full
     """Shallow-merge a patch into the calling subject's document for a state.
 
     Args:
@@ -146,6 +147,7 @@ async def state_merge(state: str, patch: dict[str, Any], subject: dict[str, Any]
         RecordOutOfReachError: No state stands under ``state`` in the caller's reach.
         StatesNotConfiguredError: The states component's database is unbound.
     """
+    # jscpd:ignore-end — the scan reads on from here
     resolved = await tai42_app.states.resolve_subject(state, subject)
     record = await tai42_app.states.merge(state, resolved, patch, origin=_origin())
     return record.model_dump(mode="json")
@@ -158,6 +160,7 @@ async def state_apply(
     subject: dict[str, Any] | None = None,
     op_id: str | None = None,
 ) -> Any:
+    # jscpd:ignore-start — a model reads the apply's description alone, so it names its own refusals in full
     """Apply a batch of path operations to the calling subject's document for a state.
 
     Args:
@@ -182,6 +185,7 @@ async def state_apply(
         RecordOutOfReachError: No state stands under ``state`` in the caller's reach.
         StatesNotConfiguredError: The states component's database is unbound.
     """
+    # jscpd:ignore-end — the scan reads on from here
     resolved = await tai42_app.states.resolve_subject(state, subject)
     result = await tai42_app.states.apply(state, resolved, ops, op_id=op_id, origin=_origin(op_id))
     return result.model_dump(mode="json")
@@ -191,10 +195,11 @@ async def state_apply(
 async def state_apply_program(
     state: str,
     program: str,
-    input: Any = None,  # noqa: A002 - the program's ``$input``, named as the HTTP door's body names it
+    input: Any = None,  # noqa: A002 - the tool's published argument, named as the HTTP door's body names it
     subject: dict[str, Any] | None = None,
     op_id: str | None = None,
 ) -> Any:
+    # jscpd:ignore-start — a model reads this description alone, so it tells its ``op_id`` and answer in full
     """Apply a named ``update``-purpose template_jq program to the calling subject's document for a state.
 
     The tool twin of ``POST …/template-jq/{program}``: the program's jq runs over the record and
@@ -225,6 +230,7 @@ async def state_apply_program(
         SubjectRefusedError: No subject is in scope, or the subject is refused.
         StatesNotConfiguredError: The states component's database is unbound.
     """
+    # jscpd:ignore-end — the scan reads on from here
     resolved = await tai42_app.states.resolve_subject(state, subject)
     result = await tai42_app.states.apply_template_jq(
         state, resolved, program, input, op_id=op_id, origin=_origin(op_id, meta={"template_jq": program})

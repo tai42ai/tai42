@@ -5,10 +5,12 @@ from __future__ import annotations
 
 from typing import Any, LiteralString
 
+from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_deadline import SESSION_DEADLINE
+from tai42_e2e.session_log import event
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 
 def _stored(stack: TaiStack, query: LiteralString, session_id: str, *more: str) -> list[tuple[Any, ...]]:
@@ -90,26 +92,46 @@ def stored_state(stack: TaiStack, session_id: str) -> str:
     return str(stored)
 
 
-async def hold_released(stack: TaiStack, session_id: str) -> None:
+def stored_holder(stack: TaiStack, session_id: str) -> str | None:
+    """The token of the session's hold as the stack's Postgres holds it, a lapsed hold's until the next take; ``None``
+    where no worker holds the session."""
+    [(holder,)] = _stored(stack, "SELECT holder FROM sessions WHERE id = %s", session_id)
+    return None if holder is None else str(holder)
+
+
+async def _hold_released(stack: TaiStack, session_id: str) -> None:
     """Return once no worker holds the opened session.
 
-    ``session.opened`` is logged before the holder's open is over, and an input sent meanwhile is answered queued; sent
-    after the release it takes the hold and is answered with the turn it starts.
+    ``session.opened`` is logged before the holder's open is over, and an input sent meanwhile is answered queued. Sent
+    after the release it is answered with the turn it starts where its sender takes the hold; the walk of another worker
+    may take it first, and the input is then answered queued.
     """
 
     async def released() -> bool:
-        [(holder,)] = _stored(stack, "SELECT holder FROM sessions WHERE id = %s", session_id)
-        return holder is None
+        return stored_holder(stack, session_id) is None
 
     await wait_for_async(released, deadline=SESSION_DEADLINE, message=f"session {session_id} was never released")
 
 
+async def start_the_first_turn(stack: TaiStack, api: ApiClient, session_id: str, text: str) -> str:
+    """Send the opened session its first input; its id, once the log shows turn 1 started.
+
+    The sender is answered that turn, or none where another worker took the input first.
+    """
+    await _hold_released(stack, session_id)
+    sent = await api.post(f"/api/sessions/{session_id}/input", json={"text": text})
+    assert sent["turn"] in {1, None}
+    assert (await event(api, session_id, "turn.started"))["turn"] == 1
+    return str(sent["input_id"])
+
+
 __all__ = [
-    "hold_released",
     "pending_commands",
+    "start_the_first_turn",
     "stored_events",
     "stored_events_named",
     "stored_expiry",
+    "stored_holder",
     "stored_state",
     "stored_writes",
     "wakes_written",

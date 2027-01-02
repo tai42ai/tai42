@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, override
 from urllib.parse import urlencode
 
 from tai42_e2e.channel_doors import taken_at_door
@@ -17,7 +17,6 @@ from tai42_e2e.keys import mint_owned, signed_in_member
 from tai42_e2e.probe_records import decoded_records, wait_decoded_records
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import call_as
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.account_channel import AccountPost, reads_key, sends_key
 from tai42_e2e_fixtures.line_steps import OUT_OF_USE_EVENT, line_identity
 from tai42_e2e_fixtures.two_way_steps import ACCOUNT_EXTRA, KEY_EXTRA, account_key
@@ -33,6 +32,7 @@ from tai42_e2e_kinds.names import (
     TWO_WAY_SIGNUP_FIELD,
     TWO_WAY_SIGNUP_WAY,
 )
+from tai42_e2e_waiting import wait_for_async
 
 from ._support import opened_page
 
@@ -98,6 +98,7 @@ class _HiddenInputs(HTMLParser):
         super().__init__()
         self.values: dict[str, str] = {}
 
+    @override
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         given = dict(attrs)
         name = given.get("name")

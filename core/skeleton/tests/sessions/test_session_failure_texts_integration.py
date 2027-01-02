@@ -7,12 +7,12 @@ They run on the live backends of the harness in ``conftest.py``.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import ResolvedInput, RewindResult, SessionRuntime
+from tai42_contract.agent_kinds import KindEvent, ResolvedInput, RewindResult, SessionRuntime
 from tai42_contract.app import tai42_app
 from tai42_kit.settings import reset_all_settings
+from tests.operations.sessions._kinds import kind_events
 
 from tai42_skeleton.operations.sessions import close_session, fork_session, rewind_session
 
@@ -31,11 +31,10 @@ _STORED = "cut\ufffdoff \ufffd"
 async def test_a_turn_that_raised_ends_with_one_text_on_its_error_and_its_row(
     world: SessionWorld, raised: str, stored: str
 ) -> None:
-    async def raising(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
-        raise RuntimeError(raised)
-        yield  # pragma: no cover - makes this a generator
+    def raising(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
+        return kind_events(then=RuntimeError(raised))
 
-    world.kind.turn = raising  # type: ignore[method-assign]
+    world.kind.turn = raising
     session_id = await world.opened()
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
@@ -51,11 +50,10 @@ async def test_a_turn_that_raised_ends_with_one_text_on_its_error_and_its_row(
 async def test_a_turn_whose_raise_gives_no_text_ends_with_its_type_on_its_error_and_its_row(
     world: SessionWorld, error: Exception
 ) -> None:
-    async def raising(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
-        raise error
-        yield  # pragma: no cover - makes this a generator
+    def raising(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
+        return kind_events(then=error)
 
-    world.kind.turn = raising  # type: ignore[method-assign]
+    world.kind.turn = raising
     session_id = await world.opened()
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
@@ -71,7 +69,7 @@ async def test_a_command_the_kind_refused_is_left_unapplied_with_its_error(world
     async def refusing(rt: SessionRuntime, turn: int) -> RewindResult:
         raise RuntimeError(_RAISED)
 
-    world.kind.rewind = refusing  # type: ignore[method-assign]
+    world.kind.rewind = refusing
     session_id = await world.opened_with_a_turn()
     await rewind_session(session_id, turn=1)
 

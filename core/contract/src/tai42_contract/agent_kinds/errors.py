@@ -8,14 +8,14 @@ its own fault, by type alone.
 from __future__ import annotations
 
 
-class HoldEnded(Exception):  # noqa: N818 - the contract's name: the act is left to the next holder, never refused
+class HoldEnded(Exception):  # noqa: N818 - a public name: the act is left to the next holder, and nothing failed
     """The call came once the holder had ended, or was waiting when it ended: its act is left to the next holder.
 
     The next holder presents it again; the kind ends the member it is in and answers its engine nothing for that act.
     """
 
 
-class RuntimeRefused(Exception):  # noqa: N818 - the contract's name for the refusal a kind answers its engine with
+class RuntimeRefused(Exception):  # noqa: N818 - a public name: a refusal the kind answers to its engine in its text
     """Every other refusal of the call: the kind answers its engine with its text as the act's failure."""
 
 

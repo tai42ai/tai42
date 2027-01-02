@@ -185,7 +185,7 @@ def _merged_entries(current: list[Any], entries: list[Any], replace: bool) -> li
     incoming_titles: list[str] = []
     for position, entry in enumerate(entries):
         if not isinstance(entry, dict):
-            raise ValueError(f"entry at position {position} must be a mapping carrying a 'title'")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+            raise ValueError(f"entry at position {position} must be a mapping carrying a 'title'")  # noqa: TRY004 - the add door answers a ``ValueError`` of an entry as a 400 and a ``TypeError`` as a 500
         title = entry.get("title")
         if not isinstance(title, str) or not title:
             raise ValueError(f"entry at position {position} must carry a non-empty 'title' string")
@@ -223,12 +223,10 @@ def _without_entry(current: list[Any], title: str) -> list[Any]:
 
 
 async def _apply_entries_add(section: str, entries: list[Any], replace: bool) -> dict:
-    # Empty ``entries`` is refused INSIDE the try (op-level, so the projection path is
-    # refused identically) — a guard above the try would escape as a 500.
+    if not entries:
+        raise BadRequestError(f"invalid {section} config: entries must be a non-empty list")
     with translate_config_invariants(BadRequestError):
         try:
-            if not entries:
-                raise ValueError("entries must be a non-empty list")  # noqa: TRY301 in-try so the except maps it to a 400 identically on the projection path
 
             def mutator(document: dict[str, Any]) -> None:
                 document[section] = _merged_entries(document.get(section) or [], entries, replace)

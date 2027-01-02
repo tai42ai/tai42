@@ -58,13 +58,13 @@ async def default_build_serving_app(epoch: Epoch) -> ASGIApp:
     on the epoch.
     """
     from tai42_skeleton.app.epoch import serving_app_builder
-    from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
+    from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan, app_whose_lifespan_runs
 
     if epoch.core is None:
         raise RuntimeError("the generation under construction has no serving core — rebuild() did not install one")
     build_inner = serving_app_builder() or default_streamable_http_app
     inner = build_inner()
-    lifespan_app = getattr(inner, "mcp_lifespan_app", inner)
+    lifespan_app = app_whose_lifespan_runs(inner)
     supervisor = SubAppLifespan(lifespan_app)
     # Enter the fresh FastMCP lifespan (fresh session-manager task group); a
     # lifespan-enter failure has already unwound itself when start() re-raises.

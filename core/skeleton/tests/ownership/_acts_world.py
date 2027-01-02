@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any, ClassVar
+from typing import Any, ClassVar, LiteralString
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -109,9 +109,9 @@ async def add_session(owner: str, *, ended: bool = False) -> str:
     return session_id
 
 
-async def column(sql: str, *params: Any) -> Any:
+async def column(sql: LiteralString, *params: Any) -> Any:
     """One value the database answers."""
-    return await fetch_store_value(sql, params)  # type: ignore[arg-type]
+    return await fetch_store_value(sql, params)
 
 
 async def lapse_ends(*principals: str) -> None:

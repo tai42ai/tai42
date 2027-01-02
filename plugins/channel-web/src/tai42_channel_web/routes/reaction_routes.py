@@ -15,6 +15,7 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
+from tai42_contract.channels import ReactionClaim
 from tai42_contract.locale import accept_language_locale
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
@@ -24,12 +25,9 @@ from tai42_channel_web.routes.envelope import _error, _json_body, _ok
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
 from tai42_channel_web.routes.question_access import peek_answerable_question, question_gone
 from tai42_channel_web.routes.session_access import (
-    _CROSS_ORIGIN,
-    _CROSS_ORIGIN_CODE,
     _named_session,
-    _store_off,
+    _visitor_refusal,
 )
-from tai42_channel_web.session import is_cross_origin
 from tai42_channel_web.settings import web_settings
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
@@ -83,11 +81,9 @@ async def web_react(request: Request) -> Response:
     it), a refused reaction a 400 with the platform's reason, and one whose handler failed a 500
     with the whole sentence the person is told.
     """
-    if is_cross_origin(request):
-        return _error(_CROSS_ORIGIN, 403, _CROSS_ORIGIN_CODE)
-    off = _store_off()
-    if off is not None:
-        return off
+    refusal = _visitor_refusal(request)
+    if refusal is not None:
+        return refusal
     settings = web_settings()
     interaction_id = request.path_params["interaction_id"]
 
@@ -110,6 +106,11 @@ async def web_react(request: Request) -> Response:
     reaction = await tai42_app.channels.react(
         answerable.callback_url, event, values, locale=accept_language_locale(request.headers)
     )
+    return _reaction_reply(reaction, interaction_id)
+
+
+def _reaction_reply(reaction: ReactionClaim, interaction_id: str) -> Response:
+    """What the visitor is told of how ``reaction`` ended."""
     if reaction.update is not None:
         return _ok(reaction.update)
     if reaction.gone:
@@ -119,5 +120,6 @@ async def web_react(request: Request) -> Response:
         # A whole sentence, so it goes with no ``reason`` for the widget to put into its own.
         return _error(reaction.failed, 500)
     reason = reaction.refused
-    assert reason is not None  # noqa: S101  (a reaction that ended in none of the others was refused)
+    if reason is None:
+        raise RuntimeError("the reaction ended with no update, no refusal, no failure and its question still open")
     return _error(reason, 400, reason=reason)

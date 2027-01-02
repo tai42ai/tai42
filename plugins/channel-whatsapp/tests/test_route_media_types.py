@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import tai42_channel_whatsapp.inbound
-import tai42_channel_whatsapp.signup_page  # noqa: F401  (route registration side-effect)
-
 from .conftest import _StubApp, route_at
 
 

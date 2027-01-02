@@ -13,6 +13,7 @@ serves the path as sent, the folded form names another route.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from importlib import import_module
 from typing import Any
 
 import pytest
@@ -41,11 +42,12 @@ def _routes_imported() -> Iterator[None]:
     from tai42_skeleton.app.build import build_app
 
     with tai42_app.bound(build_app()):
-        import tai42_skeleton.routers.login
-        import tai42_skeleton.routers.manifest
-        import tai42_skeleton.routers.sessions
-        import tai42_skeleton.routers.states
-        import tai42_skeleton.routers.storage  # noqa: F401 - registers the doors the tests resolve
+        import_module("tai42_skeleton.routers.login")
+        import_module("tai42_skeleton.routers.manifest")
+        import_module("tai42_skeleton.routers.sessions")
+
+        import_module("tai42_skeleton.routers.states")
+        import_module("tai42_skeleton.routers.storage")  # registers the doors the tests resolve
 
         reset_route_index()
         yield

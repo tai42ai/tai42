@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 import redis.connection as sync_connection_mod
+from redis.asyncio.connection import Connection as AsyncConnection
 
 from tai42_kit.clients.impl import redis_connections as connections_mod
 
@@ -17,13 +18,14 @@ class ConnectCounter:
 
 def count_async_connects(monkeypatch: pytest.MonkeyPatch) -> ConnectCounter:
     counter = ConnectCounter()
-    original = connections_mod._TcpConnection._connect
+    kit_class = connections_mod.kit_async_connection_class(AsyncConnection)
+    original = kit_class._connect
 
     async def _connect(self: Any) -> None:
         counter.calls += 1
         await original(self)
 
-    monkeypatch.setattr(connections_mod._TcpConnection, "_connect", _connect)
+    monkeypatch.setattr(kit_class, "_connect", _connect)
     return counter
 
 

@@ -77,6 +77,13 @@ def _records_home_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [record.getMessage() for record in caplog.records if record.name == _CHOOSER]
 
 
+def _records_home() -> StoredFileOwnershipStore:
+    """The store behind the process's ownership seam."""
+    seam = stored_file_ownership()
+    assert isinstance(seam, ownership_module._RecordedLockWaits)
+    return seam._store
+
+
 async def _chosen_at_boot(monkeypatch: pytest.MonkeyPatch, backend: str | None) -> StoredFileOwnershipStore | None:
     """The store the process's boot chooses for a manifest registering ``backend``, its boot stopped at its start."""
     await boot_stopped_at(monkeypatch, "start", Manifest(backend_module=backend))
@@ -102,7 +109,7 @@ async def test_a_configured_skeleton_database_keeps_the_records_whatever_the_wor
         chosen = await _chosen_at_boot(monkeypatch, backend)
 
     assert chosen is ownership_module._STORE
-    assert stored_file_ownership()._store is ownership_module._STORE  # type: ignore[attr-defined]
+    assert _records_home() is ownership_module._STORE
     assert _records_home_lines(caplog) == []
 
 
@@ -118,7 +125,7 @@ async def test_one_worker_with_no_execution_backend_and_no_database_keeps_the_re
         chosen = await _chosen_at_boot(monkeypatch, None)
 
     assert isinstance(chosen, ProviderStoredFileOwnership)
-    assert stored_file_ownership()._store is chosen  # type: ignore[attr-defined]
+    assert _records_home() is chosen
     assert _records_home_lines(caplog) == [
         "stored files: their records are kept in the storage provider under "
         f"{STORED_FILE_RECORDS_PREFIX!r}, as no skeleton database is configured"
@@ -155,12 +162,12 @@ async def test_more_than_one_worker_with_no_database_answers_the_501(
 
 def test_a_store_chosen_once_is_the_process_s_whatever_a_later_choice_reads(unchosen: Callable[[bool], None]) -> None:
     choose_stored_file_store(workers=1, execution_backend=False)
-    chosen = stored_file_ownership()._store  # type: ignore[attr-defined]
+    chosen = _records_home()
     assert isinstance(chosen, ProviderStoredFileOwnership)
 
     unchosen(True)
     choose_stored_file_store(workers=1, execution_backend=True)
-    assert stored_file_ownership()._store is chosen  # type: ignore[attr-defined]
+    assert _records_home() is chosen
 
 
 def test_the_provider_choice_before_the_app_is_built_fails_naming_the_slot_and_chooses_nothing(

@@ -2,7 +2,8 @@
 
 Registers at import via ``@tai42_app.tools.tool``; returns a fixed marker payload
 so a test can confirm the delta distribution is live once installed. Delta is
-the github-sourced fixture, ingested from a source tarball rather than a wheel."""
+the github-sourced fixture, ingested from a source tarball rather than a wheel.
+"""
 
 from __future__ import annotations
 

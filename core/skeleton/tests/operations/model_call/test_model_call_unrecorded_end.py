@@ -374,7 +374,7 @@ def _out_of_reach_once(monkeypatch: pytest.MonkeyPatch, owner: Any, name: str) -
     ],
     ids=["read-entry", "buffer", "claim", "read-barrier"],
 )
-async def test_a_raise_before_the_end_is_recorded_leaves_the_answer_due_now_and_its_redelivery_tells_the_holder_and_its_door(  # noqa: E501
+async def test_a_raise_before_the_end_is_recorded_leaves_the_answer_due_and_its_redelivery_tells_holder_and_door(
     platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch, owner: Any, name: str
 ) -> None:
     sent = sent_to_doors(platform)

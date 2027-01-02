@@ -74,6 +74,6 @@ def handed_callable(func: Callable[..., Any]) -> Callable[..., Any]:
         # The tool is served or refused as without an extension: its own registration reads every hint its schemas need.
         logger.debug("the hints of %r do not resolve and are handed as written", func, exc_info=True)
         return handed
-    handed.__signature__ = signature  # pyright: ignore[reportAttributeAccessIssue]
+    handed.__signature__ = signature  # pyright: ignore[reportAttributeAccessIssue] - inspect reads it off any callable; a function's type does not state it
     handed.__annotations__ = _annotations(signature)
     return handed

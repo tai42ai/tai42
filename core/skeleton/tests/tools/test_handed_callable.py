@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastmcp import FastMCP
@@ -21,6 +21,9 @@ from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from .._fakes.function_tool import function_tool_running
 from .._fakes.mcp_surface import clean_server
+
+if TYPE_CHECKING:
+    from decimal import Decimal as _Nothing
 
 pytestmark = pytest.mark.usefixtures("process_app_bound", clean_server.__name__, "door_context", "as_the_platform")
 
@@ -125,7 +128,7 @@ class _Unresolved:
 
     number: str
 
-    async def __call__(self, number: int, other: _Nothing) -> None: ...  # noqa: F821  # pyright: ignore[reportUndefinedVariable]
+    async def __call__(self, number: int, other: _Nothing) -> None: ...
 
 
 def test_an_object_is_handed_as_its_call_is_written_where_a_hint_does_not_resolve() -> None:
@@ -135,7 +138,7 @@ def test_an_object_is_handed_as_its_call_is_written_where_a_hint_does_not_resolv
     assert inspect.iscoroutinefunction(handed)
 
 
-def _with_an_unresolved_hint(number: int, other: _Nothing) -> None: ...  # noqa: F821  # pyright: ignore[reportUndefinedVariable]
+def _with_an_unresolved_hint(number: int, other: _Nothing) -> None: ...
 
 
 @pytest.mark.parametrize(("tool", "hint"), [(_times, int), (_with_an_unresolved_hint, "int")])

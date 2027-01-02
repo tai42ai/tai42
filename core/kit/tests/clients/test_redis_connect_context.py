@@ -277,7 +277,9 @@ async def test_a_caller_cancelled_while_connecting_leaves_no_kit_task_running() 
 
     async def silent(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # Accepts the socket and never answers the handshake.
-        handlers.add(asyncio.current_task())  # type: ignore[arg-type]
+        handler = asyncio.current_task()
+        assert handler is not None
+        handlers.add(handler)
         accepted.set()
         await reader.read()
         writer.close()

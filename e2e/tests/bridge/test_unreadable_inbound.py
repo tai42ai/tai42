@@ -26,7 +26,7 @@ from tai42_e2e.manifests import BRIDGE_WHATSAPP_CLIENT, BRIDGE_WHATSAPP_PHONE_ID
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.waiting import wait_absent_async
+from tai42_e2e_waiting import wait_absent_async
 
 from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness
 from ._rejection_support import REJECTION_NOTICES, assert_rejected, notices_to

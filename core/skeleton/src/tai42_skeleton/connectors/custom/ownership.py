@@ -9,9 +9,6 @@ from collections.abc import Sequence
 
 from tai42_contract.connectors.types import CUSTOM_CONNECTOR_KIND, CustomConnectorRecord
 from tai42_contract.ownership import OwnedKindRegistration, RecordOutOfReachError
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import component_store_settings
 from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.connectors.custom.store import (
@@ -20,7 +17,7 @@ from tai42_skeleton.connectors.custom.store import (
     replace_custom_connector,
 )
 from tai42_skeleton.connectors.store import client_store
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 
 async def stored_connector(connector_id: str) -> CustomConnectorRecord:
@@ -33,11 +30,7 @@ async def stored_connector(connector_id: str) -> CustomConnectorRecord:
 
 async def rewrite_connector_ownership(as_read: CustomConnectorRecord, record: CustomConnectorRecord) -> None:
     """Store ``record``, ``as_read`` with its ownership rewritten; a new owner's holds no client of the former's."""
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.transaction(),
-    ):
+    async with skeleton_transaction() as conn:
         await replace_custom_connector(conn, record)
         if record.owner != as_read.owner:
             await client_store.active_client_store().delete_manual(record.connector_id, conn=conn)

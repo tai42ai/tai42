@@ -39,13 +39,13 @@ from pydantic_core import TzInfo
 
 from tai42_kit.llm.checkpoint import codec, reads
 from tai42_kit.llm.checkpoint.checkpoint import _GuardedSerializer
-from tai42_kit.llm.checkpoint.codec import CODEC_KINDS, CheckpointedException, FaithfulRedisSerializer, exception_record
+from tai42_kit.llm.checkpoint.codec import CheckpointedException, FaithfulRedisSerializer, exception_record
 from tai42_kit.llm.checkpoint.envelope import COMPRESSED_BLOB_TYPE, KIT_ENVELOPE_ID, BlobCompressCodec
 from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
 from tai42_kit.llm.checkpoint.redis_codec import RedisFaithfulCodec
 from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
 
-from .._nested_values import nested  # noqa: TID252 shared across the suite's packages
+from .._nested_values import nested
 from .conftest import NodeFailureError
 
 THRESHOLD = 65536
@@ -103,6 +103,14 @@ class Prepared:
     def __post_init__(self) -> None:
         self.text = f"<{self.text}>"
         self.size = len(self.text)
+
+
+@dataclasses.dataclass
+class Handling:
+    """Its preparation sets an attribute that is no field, to a value with no stored form."""
+
+    def __post_init__(self) -> None:
+        self.handle = NotAModel()
 
 
 @dataclasses.dataclass
@@ -247,33 +255,6 @@ def _raising_node_failure() -> NodeFailureError:
         return raised
 
 
-def test_the_codec_kinds():
-    assert {
-        "dict",
-        "interrupt",
-        "send",
-        "snapshot",
-        "datetime",
-        "date",
-        "time",
-        "timedelta",
-        "timezone",
-        "decimal",
-        "uuid",
-        "tuple",
-        "set",
-        "frozenset",
-        "bytes",
-        "enum",
-        "model",
-        "dataclass",
-        "exception",
-        "inflate",
-        "zoneinfo",
-        "ref",
-    } == CODEC_KINDS
-
-
 # --------------------------------------------------------------------------- #
 # The walk: what is stored, and what is refused
 # --------------------------------------------------------------------------- #
@@ -360,10 +341,8 @@ def test_data_shaped_as_a_marker_reads_back_as_the_data_it_is(name, hold):
 
 @pytest.mark.parametrize("name", list(MARKER_SHAPED))
 def test_data_shaped_as_a_marker_inside_an_error_reads_back_as_the_data_it_is(name):
-    failure = NodeFailureError("failed", "n1")
-    failure.details = MARKER_SHAPED[name]  # pyright: ignore[reportAttributeAccessIssue]
-    failure.__cause__ = ValueError("root")
-    failure.__cause__.seen = [MARKER_SHAPED[name]]  # pyright: ignore[reportAttributeAccessIssue]
+    failure = NodeFailureError("failed", "n1", details=MARKER_SHAPED[name])
+    failure.__cause__ = NodeFailureError("root", "n0", seen=[MARKER_SHAPED[name]])
     for got in _both_paths(failure)[:2]:
         assert isinstance(got, CheckpointedException)
         assert got.record == exception_record(failure)
@@ -429,8 +408,7 @@ def test_a_dataclass_that_refuses_what_it_holds_is_read_back():
 
 
 def test_a_dataclass_attribute_with_no_stored_form_is_refused_naming_its_path():
-    held = Prepared("a")
-    held.handle = NotAModel()  # pyright: ignore[reportAttributeAccessIssue]
+    held = Handling()
     with pytest.raises(CheckpointSerializationError, match=r"at \$\.v\.handle of type NotAModel"):
         _serde().dumps_typed({"v": held})
 
@@ -578,10 +556,7 @@ def test_an_exception_chain_is_stored_as_a_record_and_revived():
 
 
 def test_an_attribute_json_cannot_hold_is_its_repr_and_listed():
-    failure = NodeFailureError("boom", "n2")
-    failure.amount = Decimal("1.5")  # type: ignore[attr-defined]
-    failure.handle = Opaque()  # type: ignore[attr-defined]
-    failure.original_exc = KeyError("inner")  # type: ignore[attr-defined]
+    failure = NodeFailureError("boom", "n2", amount=Decimal("1.5"), handle=Opaque(), original_exc=KeyError("inner"))
     record = exception_record(failure)
     assert record["kwargs"]["amount"] == "Decimal('1.5')"
     assert record["kwargs"]["handle"] == "<Opaque handle>"
@@ -622,7 +597,7 @@ def test_a_revived_exception_is_stored_again_unchanged():
 
 def test_a_revived_exception_pickles():
     revived = CheckpointedException(exception_record(_raising_node_failure()))
-    copy = pickle.loads(pickle.dumps(revived))  # noqa: S301 -- our own payload
+    copy = pickle.loads(pickle.dumps(revived))  # noqa: S301 - the bytes read are the ones this line wrote
     assert copy.record == revived.record
 
 
@@ -1110,9 +1085,7 @@ def test_a_delta_snapshot_keeps_its_marker_and_its_values():
 
 
 def test_an_exception_attribute_holding_a_json_object_is_kept_as_is():
-    error = NodeFailureError("failed", "n1")
-    error.details = {"attempts": [1, 2], "ok": None}  # pyright: ignore[reportAttributeAccessIssue]
-    error.keyed = {1: "a"}  # pyright: ignore[reportAttributeAccessIssue]
+    error = NodeFailureError("failed", "n1", details={"attempts": [1, 2], "ok": None}, keyed={1: "a"})
     record = exception_record(error)
     assert record["kwargs"]["details"] == {"attempts": [1, 2], "ok": None}
     assert record["kwargs"]["keyed"] == repr({1: "a"})
@@ -1154,9 +1127,7 @@ def test_a_finite_float_round_trips_unchanged():
 
 
 def test_a_non_finite_exception_attribute_is_its_repr_and_listed():
-    failure = NodeFailureError("boom", "n3")
-    failure.ratio = float("nan")  # type: ignore[attr-defined]
-    failure.readings = [1.0, float("inf")]  # type: ignore[attr-defined]
+    failure = NodeFailureError("boom", "n3", ratio=float("nan"), readings=[1.0, float("inf")])
     record = exception_record(failure)
     assert record["kwargs"]["ratio"] == "nan"
     assert record["kwargs"]["readings"] == "[1.0, inf]"

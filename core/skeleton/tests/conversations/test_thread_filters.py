@@ -43,7 +43,7 @@ def _record(message_id: str, *, created_at: float, thread_id: str, **over) -> Co
         "updated_at": created_at,
     }
     fields.update(over)
-    return ConversationRecord(**fields)  # type: ignore[arg-type]
+    return ConversationRecord(**fields)
 
 
 # -- status filter -----------------------------------------------------------

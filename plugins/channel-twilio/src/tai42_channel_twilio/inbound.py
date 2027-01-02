@@ -44,7 +44,7 @@ from tai42_contract.interactions import (
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.inbound_media import build_inbound_media_params, inbound_media_placeholder
-from tai42_kit.net import open_media_stream
+from tai42_kit.net import forwarded_origin, open_media_stream
 from tai42_kit.net.media_faults import (
     MEDIA_FETCH_AND_INGEST_FAULTS,
     inbound_media_kind_for_mime,
@@ -69,8 +69,6 @@ tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 logger = logging.getLogger(__name__)
 
 _SIGNATURE_HEADER = "X-Twilio-Signature"
-# Twilio's mandated request-signature digest is HMAC-SHA1; 20 bytes, 28 base64 chars.
-_SHA1_DIGEST_LEN = hashlib.sha1().digest_size  # noqa: S324
 # Bound what an unauthenticated route reads into memory — loud 413, never truncation.
 _MAX_BODY_BYTES = 1 * 1024 * 1024
 
@@ -91,16 +89,12 @@ class SignatureRejectedError(Exception):
 def _reconstruct_public_url(request: Request) -> str:
     """The exact public URL Twilio called, as seen from outside the proxy.
 
-    Scheme/host from ``X-Forwarded-Proto``/``X-Forwarded-Host`` when the trusted
-    proxy set them (first value of a list), else the request's own; the path, percent-encoded
-    as it was sent, and the raw query from the request unchanged.
+    Scheme and host are :func:`~tai42_kit.net.forwarded_origin`'s; the path, percent-encoded as it was
+    sent, and the raw query are the request's own.
     """
-    proto_header = request.headers.get("x-forwarded-proto")
-    proto = proto_header.split(",")[0].strip() if proto_header else request.url.scheme
-    host_header = request.headers.get("x-forwarded-host") or request.headers.get("host")
-    if not host_header:
+    proto, host = forwarded_origin(request)
+    if host is None:
         raise SignatureRejectedError("request carries no Host header — cannot reconstruct the signed URL")
-    host = host_header.split(",")[0].strip()
     url = f"{proto}://{host}{request.scope['raw_path'].decode('ascii')}"
     if request.url.query:
         url = f"{url}?{request.url.query}"
@@ -124,7 +118,7 @@ def _validate_signature(
         provided_digest = base64.b64decode(provided, validate=True)
     except ValueError as exc:
         raise SignatureRejectedError(f"{_SIGNATURE_HEADER} is not valid base64") from exc
-    if len(provided_digest) != _SHA1_DIGEST_LEN:
+    if len(provided_digest) != len(expected):
         raise SignatureRejectedError(f"{_SIGNATURE_HEADER} is not a SHA-1 digest")
     if not hmac.compare_digest(provided_digest, expected):
         raise SignatureRejectedError(f"{_SIGNATURE_HEADER} mismatch")

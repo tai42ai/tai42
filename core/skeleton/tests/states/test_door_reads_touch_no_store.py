@@ -50,7 +50,7 @@ def test_a_door_lookup_touches_no_store() -> None:
 def test_the_chokepoint_door_validation_touches_no_store() -> None:
     service = StatesService(store=cast("Any", _UntouchableStore()))
     with state_context(StateContext(door=_PROBE_NO_STORE_DOOR.name, candidates=None, thread="thread-1", actor="alice")):
-        completed = service._complete_origin(WriteOrigin(consumer="run"))  # pyright: ignore[reportPrivateUsage]
+        completed = service._complete_origin(WriteOrigin(consumer="run"))
     assert completed.door == _PROBE_NO_STORE_DOOR.name
 
 

@@ -687,7 +687,7 @@ async def test_parked_referee_walks_full_index_beyond_list_pending_cap(fake_redi
     )
 
     # The capped audit misses the target (it is one rank past the ceiling).
-    items, _ = await store.list_pending(fake_redis, now=now, readable=_every_park)
+    items, _ = await store.list_pending(fake_redis, readable=_every_park)
     listed = {item["interaction_id"] for item in items}
     assert "target" not in listed
     assert len(listed) == _PENDING_LIST_DEFAULT_LIMIT

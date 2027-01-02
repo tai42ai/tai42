@@ -36,6 +36,7 @@ from tai42_e2e.connections import (
 )
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.manifests import KEYED_CONNECTOR, PAIR_CONNECTOR, discovered_fixture_connectors
+from tai42_e2e.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e.plugin_layer import record_install_row
 from tai42_e2e.principals import disable_principal, enable_principal
 from tai42_e2e.session_setup import person_key
@@ -44,7 +45,6 @@ from tai42_e2e.started_servers import started
 from tai42_e2e.tai_cli import cli_declined
 from tai42_e2e.team_things import act_on_team_thing, out_of_reach
 from tai42_e2e.tool_calls import answer_of, call_as, wait_served
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
 from ._custom_support import (
     KEY_CREDENTIAL,

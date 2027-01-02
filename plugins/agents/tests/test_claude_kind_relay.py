@@ -125,11 +125,11 @@ def test_a_relay_ends_with_its_reason_after_the_last_whole_frame(
 
 
 def test_an_output_failure_the_sandbox_does_not_name_raises_at_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _broken(handle: FakeExecHandle) -> AsyncIterator[SandboxStreamExit]:
-        raise ZeroDivisionError("a bug")
-        yield SandboxStreamExit(exit_code=0)
+    class _BrokenOutput(AsyncIterator[SandboxStreamExit]):
+        async def __anext__(self) -> SandboxStreamExit:
+            raise ZeroDivisionError("a bug")
 
-    monkeypatch.setattr(FakeExecHandle, "output", property(_broken))
+    monkeypatch.setattr(FakeExecHandle, "output", _BrokenOutput())
 
     async def scenario() -> None:
         relay, handle = await _started(FakeSessionSandbox())

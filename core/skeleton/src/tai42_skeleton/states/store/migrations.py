@@ -10,13 +10,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from psycopg.rows import dict_row
 from psycopg.types.json import Json, Jsonb
 from tai42_contract.states.models import CompletedOrigin
-from tai42_kit.clients.impl.postgres import read_connection
 
 from .base import _StoreBase
-from .connection import _pool, _settings
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,11 +88,7 @@ class _MigrationStore(_StoreBase):
 
     async def list_migrations(self, state: str) -> list[dict[str, Any]]:
         """Every migration applied to the state, newest first."""
-        async with (
-            _pool(_settings()) as pool,
-            read_connection(pool) as conn,
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with self._read_cursor(None) as cur:
             await cur.execute(
                 "SELECT from_version, to_version, program, records, applied_at, door, actor, template, path "
                 "FROM state_migrations WHERE state = %s ORDER BY to_version DESC",

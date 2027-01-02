@@ -105,6 +105,7 @@ class FreshLife(BaseModel):
     generation: int
 
 
+# jscpd:ignore-start — the API document describes the roll here and each worker's line in its own entry
 class RecycleRoll(BaseModel):
     """The report of a fleet recycle roll a reload ran for the workers that needed a restart.
 
@@ -125,6 +126,8 @@ class RecycleRoll(BaseModel):
     ``null`` when the roll ran to its end, otherwise where it stopped and why. Names only — never
     env values.
     """
+
+    # jscpd:ignore-end — the description ends here
 
     recycle: list[RecycleEntry]
     skipped: list[str]
@@ -173,6 +176,7 @@ class ApplyResponse(BaseModel):
     span_release_error: str | None = None
 
 
+# jscpd:ignore-start — the API document describes each apply response whole, to a reader of that route alone
 class ProfileApplyResponse(BaseModel):
     """The dedicated profile-apply response.
 
@@ -197,6 +201,8 @@ class ProfileApplyResponse(BaseModel):
     span until the writer process exits, so a later write can block or be refused until then.
     """
 
+    # jscpd:ignore-end — the description ends here
+
     hot: list[str]
     recycle: list[RecycleEntry]
     skipped: list[str]
@@ -208,18 +214,6 @@ class ProfileApplyResponse(BaseModel):
     roll_deferred_to: str | None = None
     span_release_error: str | None = None
     fanout: FanoutSummary
-
-
-class DeleteResult(BaseModel):
-    """The recurring delete-confirmation shape.
-
-    ``id`` and ``user_id`` are both optional so the one model covers every delete door's variant
-    (``{deleted, id}`` or ``{deleted, user_id}``) without a site reshaping its body.
-    """
-
-    deleted: bool
-    id: str | None = None
-    user_id: str | None = None
 
 
 class OpaqueJson(RootModel[JsonValue]):

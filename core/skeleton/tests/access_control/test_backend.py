@@ -609,7 +609,7 @@ async def test_same_credential_on_protected_path_still_verifies(monkeypatch, bou
         spy.called += 1
         return AccessToken(token=token, client_id="u1", scopes=[], claims={})
 
-    spy.verify_token = _verify  # type: ignore[method-assign]
+    spy.verify_token = _verify
     monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     backend = auth_backend(spy, settings)
     await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer good"}, path="/x"))

@@ -14,14 +14,14 @@ from typing import Any, Final
 
 from tai42_contract.byte_text import byte_count_text
 
-from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, CheckpointValueRef
+from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, CheckpointValueRef, ValueEncoding
 from tai42_kit.llm.checkpoint.envelope import COMPRESSED_BLOB_TYPE, ZLIB_LEVEL
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
 
 _MSGPACK: Final = "msgpack"
 
 
-class MsgpackValueEncoding:
+class MsgpackValueEncoding(ValueEncoding):
     """A store's msgpack encoding, for the chunker, its value store and the resolver."""
 
     def __init__(self, serde: Any, compress_threshold: int | None) -> None:

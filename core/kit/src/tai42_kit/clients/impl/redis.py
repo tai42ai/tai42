@@ -34,7 +34,7 @@ import logging
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
-from typing import Any, Self, TypeVar, cast
+from typing import Any, Self, TypeVar, cast, override
 from urllib.parse import urlsplit
 
 from redis import Redis as SyncRedis
@@ -185,8 +185,14 @@ def async_redis_from_url(url: str, *, single_connection_client: bool = False, **
 
 
 class _RedisPooledClient[C](PooledClient[C]):
-    """What both pooled Redis clients share: one client for every scope, and what a lost connection is."""
+    """What both pooled Redis clients share: their key, one client for every scope, and what a lost connection is.
 
+    One client per full connection configuration per event loop — URL, decode mode,
+    ``max_connections``, socket timeouts and retry options; ``env_prefix`` is a passenger
+    that never splits a pool.
+    """
+
+    @override
     def _per_scope(self, **kwargs) -> bool:
         # Its connections connect from an empty context.
         return False
@@ -203,12 +209,7 @@ class _RedisPooledClient[C](PooledClient[C]):
 
 
 class RedisClient(_RedisPooledClient[KitAsyncRedis]):
-    """A pooled async Redis client keyed on its full connection configuration.
-
-    One client per configuration per event loop — URL, decode mode, ``max_connections``,
-    socket timeouts and retry options; ``env_prefix`` is a passenger that never splits a
-    pool.
-    """
+    """A pooled async Redis client."""
 
     async def _create(self, **kwargs) -> KitAsyncRedis:
         _validate_kwargs(kwargs)
@@ -283,12 +284,7 @@ class KitSyncRedis(SyncRedis):
 
 
 class SyncRedisClient(_RedisPooledClient[KitSyncRedis]):
-    """A pooled sync Redis client keyed on its full connection configuration.
-
-    One client per configuration per event loop — URL, decode mode, ``max_connections``,
-    socket timeouts and retry options; ``env_prefix`` is a passenger that never splits a
-    pool.
-    """
+    """A pooled sync Redis client."""
 
     async def _create(self, **kwargs) -> KitSyncRedis:
         _validate_kwargs(kwargs)
@@ -300,7 +296,33 @@ class SyncRedisClient(_RedisPooledClient[KitSyncRedis]):
         await asyncio.to_thread(client.close)
 
 
-class _LoggedAsyncRetry(AsyncRetry):
+class _LogsItsRetries:
+    """A redis-py ``Retry`` whose retried failures log a WARNING each, named by ``label``."""
+
+    _backoff: AbstractBackoff
+    _retries: int
+
+    def __init__(self, *args: Any, label: str, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._label = label
+        self._budget = self._retries
+
+    def _log_failure(self, failures: int, error: BaseException) -> None:
+        """Log failure number ``failures`` when a try follows it; a refused credential is raised instead."""
+        if isinstance(error, AuthenticationError):
+            raise error
+        if failures <= self._budget:
+            logger.warning(
+                "Redis connection %s failed (attempt %d of %d): %s; retrying in %.3fs",
+                self._label,
+                failures,
+                self._budget + 1,
+                error,
+                self._backoff.compute(failures),
+            )
+
+
+class _LoggedAsyncRetry(_LogsItsRetries, AsyncRetry):
     """redis-py's async ``Retry`` that logs a WARNING for every failure it retries.
 
     A server refusing the connection's credentials (redis-py's ``AuthenticationError``,
@@ -311,14 +333,7 @@ class _LoggedAsyncRetry(AsyncRetry):
     on unchanged, whatever the redis-py major.
     """
 
-    __slots__ = ("_budget", "_label")
-
-    def __init__(self, backoff: AbstractBackoff, retries: int, *, label: str) -> None:
-        super().__init__(backoff, retries)
-        self._label = label
-        self._budget = retries
-
-    async def call_with_retry(  # pyright: ignore[reportIncompatibleMethodOverride]
+    async def call_with_retry(
         self, do: Callable[[], Awaitable[_T]], fail: Callable[..., Any], *args: Any, **kwargs: Any
     ) -> _T:
         failures = 0
@@ -327,54 +342,28 @@ class _LoggedAsyncRetry(AsyncRetry):
             nonlocal failures
             failures += 1
             await fail(error, *rest)
-            if isinstance(error, AuthenticationError):
-                raise error
-            if failures <= self._budget:
-                _log_retry(self._label, failures, self._budget, error, self._backoff.compute(failures))
+            self._log_failure(failures, error)
 
         return await super().call_with_retry(do, logged_fail, *args, **kwargs)
 
 
-class _LoggedSyncRetry(SyncRetry):
+class _LoggedSyncRetry(_LogsItsRetries, SyncRetry):
     """redis-py's sync ``Retry`` that logs a WARNING for every failure it retries.
 
     The same logging, refused-credentials raise and pass-through as
     :class:`_LoggedAsyncRetry`, with plain calls.
     """
 
-    __slots__ = ("_budget", "_label")
-
-    def __init__(self, backoff: AbstractBackoff, retries: int, *, label: str) -> None:
-        super().__init__(backoff, retries)
-        self._label = label
-        self._budget = retries
-
-    def call_with_retry(  # pyright: ignore[reportIncompatibleMethodOverride]
-        self, do: Callable[[], _T], fail: Callable[..., Any], *args: Any, **kwargs: Any
-    ) -> _T:
+    def call_with_retry(self, do: Callable[[], _T], fail: Callable[..., Any], *args: Any, **kwargs: Any) -> _T:
         failures = 0
 
         def logged_fail(error: BaseException, *rest: Any) -> None:
             nonlocal failures
             failures += 1
             fail(error, *rest)
-            if isinstance(error, AuthenticationError):
-                raise error
-            if failures <= self._budget:
-                _log_retry(self._label, failures, self._budget, error, self._backoff.compute(failures))
+            self._log_failure(failures, error)
 
         return super().call_with_retry(do, logged_fail, *args, **kwargs)
-
-
-def _log_retry(label: str, failures: int, budget: int, error: BaseException, delay: float) -> None:
-    logger.warning(
-        "Redis connection %s failed (attempt %d of %d): %s; retrying in %.3fs",
-        label,
-        failures,
-        budget + 1,
-        error,
-        delay,
-    )
 
 
 def redis_connection_options(options: Mapping[str, Any], *, sync: bool = False, label: str) -> dict[str, Any]:

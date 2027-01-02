@@ -7,6 +7,7 @@ constraints (numeric bounds, string length/pattern, array length) into the
 
 import math
 import re
+from collections.abc import Iterable
 from fractions import Fraction
 from typing import Annotated, Any, Literal, Union
 
@@ -15,6 +16,18 @@ from pydantic import StringConstraints
 from pydantic_core import SchemaError, SchemaValidator, core_schema
 
 from tai42_kit.utils.data.json_schema_util.portable import _json_type_of
+
+
+def union_of(members: Iterable[Any]) -> Any:
+    """The ``Union`` of ``members``, types known only at run time."""
+    return Union[tuple(members)]  # noqa: UP007 - typing caches a union by its members alone, so a fold with ``|`` can change their order
+
+
+def _some_subschemas(subschemas: list[Any], union: str, name: str) -> list[Any]:
+    """The ``subschemas`` of the union at ``name``; one without any is refused, the refusal calling it ``union``."""
+    if not subschemas:
+        raise ValueError(f"JSON schema {union} must contain at least one subschema (at {name!r})")
+    return subschemas
 
 
 def _map_json_type(json_type: str) -> Any:
@@ -108,8 +121,4 @@ def _literal(values: list[Any], schema: dict[str, Any]) -> Any:
         by_type.setdefault(_json_type_of(value), []).append(value)
     if not any(_value_constraint_metadata(schema, json_type) for json_type in by_type):
         return Literal[tuple(values)]
-    # Dynamic runtime Union over a tuple of types; PEP-604 `|` has no
-    # dynamic-tuple form, so the typing.Union subscript is required here.
-    return Union[  # noqa: UP007
-        tuple(_constrained(Literal[tuple(members)], schema, json_type) for json_type, members in by_type.items())
-    ]
+    return union_of(_constrained(Literal[tuple(members)], schema, json_type) for json_type, members in by_type.items())

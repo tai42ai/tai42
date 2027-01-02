@@ -1,12 +1,12 @@
 """The Redis-backed conversation-route store, with atomic put/delete Lua scripts."""
 
 import logging
-from types import MappingProxyType
 from typing import Any
 
 from tai42_contract.conversations import ConversationRoute, ConversationRouteBody, conversation_door_kind
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 
 from tai42_skeleton.conversations.managers.base_conversations_manager import (
     BaseConversationsManager,
@@ -14,8 +14,8 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import (
 )
 from tai42_skeleton.conversations.route_ownership import RouteOwnership
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.store_snapshot import StoreSnapshot, new_write_token
-from tai42_skeleton.utils.redis_typing import awaited, eval_script
+from tai42_skeleton.conversations.store_snapshot import StoreSnapshot, load_snapshot, new_write_token
+from tai42_skeleton.utils.redis_typing import eval_script
 
 logger = logging.getLogger(__name__)
 
@@ -84,9 +84,8 @@ return removed
 """
 
 
-def _as_str(value: Any) -> str:
-    """Normalize Redis's ``bytes``-or-``str`` return to ``str``."""
-    return value.decode() if isinstance(value, bytes) else value
+def _named_route(route_name: str, row: str) -> tuple[str, ConversationRoute]:
+    return route_name, ConversationRouteBody.model_validate_json(row).root
 
 
 class RedisConversationsManager(BaseConversationsManager):
@@ -130,7 +129,7 @@ class RedisConversationsManager(BaseConversationsManager):
         # A list reply is the refusal: ``{held, stored_door}``, and nothing was written.
         if isinstance(existed, list):
             held, stored_door = existed
-            raise DoorFlipRefusedError(route.route_name, _as_str(stored_door), route.door, int(held))
+            raise DoorFlipRefusedError(route.route_name, redis_text(stored_door), route.door, int(held))
         # ``existed`` truthy ⇒ a replace; falsy ⇒ a fresh create.
         return not bool(existed)
 
@@ -185,8 +184,7 @@ class RedisConversationsManager(BaseConversationsManager):
 
     async def _stored_row(self, route_name: str) -> str | None:
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            raw = await awaited(r.get(self.settings.keyspace.route_key(route_name)))
-        return None if raw is None else _as_str(raw)
+            return await redis_key_text(r, self.settings.keyspace.route_key(route_name))
 
     async def delete_route(self, route_name: str) -> bool:
         """Delete the route named ``route_name`` atomically; return whether a row was removed."""
@@ -214,38 +212,18 @@ class RedisConversationsManager(BaseConversationsManager):
         return dict(snapshot.rows), len(snapshot.unreadable)
 
     async def _load_routes(self) -> StoreSnapshot[str, ConversationRoute]:
-        """The route snapshot current for the table's write token, re-loaded when the token moved.
-
-        The token is read FIRST: a write landing between it and the row reads leaves the new
-        snapshot tagged with the older token, so the next read loads again.
-        """
+        """The route snapshot current for the table's write token, re-loaded when the token moved."""
+        keyspace = self.settings.keyspace
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            token = await awaited(r.get(self.settings.keyspace.route_version_key))
-            token = None if token is None else _as_str(token)
-            held = self._route_snapshot
-            if held is not None and held.token == token:
-                return held
-            names = await awaited(r.smembers(self.settings.keyspace.route_names_key))
-            name_list = sorted(_as_str(name) for name in names)
-            raws = (
-                await awaited(r.mget([self.settings.keyspace.route_key(name) for name in name_list]))
-                if name_list
-                else []
+            snapshot = await load_snapshot(
+                r,
+                self._route_snapshot,
+                version_key=keyspace.route_version_key,
+                index_key=keyspace.route_names_key,
+                row_key=keyspace.route_key,
+                parse=_named_route,
+                member_noun="route name",
+                logger=logger,
             )
-        routes: dict[str, ConversationRoute] = {}
-        unreadable: set[str] = set()
-        for name, raw in zip(name_list, raws, strict=True):
-            if raw is None:
-                # Indexed name with no row: a corrupt state (the row key never expires).
-                logger.warning("conversations: route name %r is indexed but has no row; skipping", name)
-                unreadable.add(name)
-                continue
-            try:
-                routes[name] = ConversationRouteBody.model_validate_json(_as_str(raw)).root
-            except ValueError:
-                logger.warning("conversations: route name %r has an unparseable row and was skipped", name)
-                unreadable.add(name)
-                continue
-        snapshot = StoreSnapshot(token=token, rows=MappingProxyType(routes), unreadable=frozenset(unreadable))
         self._route_snapshot = snapshot
         return snapshot

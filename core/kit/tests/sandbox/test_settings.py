@@ -16,7 +16,7 @@ from pydantic_settings import SettingsConfigDict
 from tai42_kit.sandbox import SandboxDispatchSettings, SandboxSettings
 from tai42_kit.settings import registered_settings
 
-from ..registered_groups import registered_fields  # noqa: TID252 shared across the suite's packages
+from ..registered_groups import registered_fields
 from .seam_provider import BareSandbox
 
 

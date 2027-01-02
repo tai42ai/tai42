@@ -9,8 +9,9 @@ admin and its live-surface checks say so.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
+from tai42_skeleton.config.service.results import _LiveSurfaceChecks, _ReloadAdmin
 from tai42_skeleton.manifest.curated_operation import CuratedOperation
 
 if TYPE_CHECKING:
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.manifest import Manifest
 
 
-class HostSideAdmin:
+class HostSideAdmin(_ReloadAdmin):
     """The reload seam of a host-side process.
 
     It has no generation to build, so a write is stored unproven and the deployment's next start
@@ -31,6 +32,7 @@ class HostSideAdmin:
     removes entries, and a call is a wiring error and raises.
     """
 
+    @override
     async def reload_from(
         self,
         env: Mapping[str, str],
@@ -46,12 +48,14 @@ class HostSideAdmin:
         if settled is not None:
             await settled()
 
+    @override
     async def reload_config(self) -> dict[str, Any]:
         """Refuse: a host-side process has nothing to reload."""
         raise RuntimeError(
             "a host-side process serves nothing to reload; the deployment loads the written manifest at its next start"
         )
 
+    @override
     async def served_mcp_names(self, config: TaiMCPConfig) -> list[str]:
         """Refuse: a host-side process serves no MCP server to list."""
         raise RuntimeError(
@@ -60,7 +64,7 @@ class HostSideAdmin:
         )
 
 
-class HostSideChecks:
+class HostSideChecks(_LiveSurfaceChecks):
     """The live-surface checks of a host-side process.
 
     It serves no tool, registers no extension and serves no operation surface, so it has no base
@@ -68,10 +72,12 @@ class HostSideChecks:
     deployment's next start.
     """
 
+    @override
     async def served_bases(self) -> dict[str, Tool]:
         """No tool: a host-side process serves nothing."""
         return {}
 
+    @override
     def check_combo(self, tool: str, combo: Sequence[ExtensionElement], *, base: Tool | None) -> None:
         """Leave every combo to the bind at the deployment's next start.
 
@@ -79,6 +85,7 @@ class HostSideChecks:
         leaves to the bind after the reload: a combo naming an unregistered extension.
         """
 
+    @override
     def check_curation(self, config: ApiToolsConfig) -> None:
         """Leave the ``api_tools`` curation to the deployment's next start.
 
@@ -86,6 +93,7 @@ class HostSideChecks:
         against; the projection at the next start checks it.
         """
 
+    @override
     def curated_operation(self, name: str, config: ApiToolsConfig) -> CuratedOperation:
         """An operation ``config`` lets be a tool, for any ``name``: an extended tool is left to the next start.
 
@@ -93,6 +101,7 @@ class HostSideChecks:
         """
         return CuratedOperation()
 
+    @override
     async def name_holder(self, name: str) -> str | None:
         """Refuse: a host-side process binds no tool to ask for a name; a write that adds no title asks none."""
         raise RuntimeError(

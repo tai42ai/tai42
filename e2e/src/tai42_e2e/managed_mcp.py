@@ -18,7 +18,7 @@ from tai42_e2e.booting import boot_seeded_stack, seed_nothing
 from tai42_e2e.manifests import build_replicas_mcp_stack
 from tai42_e2e.ports import allocate_port
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 if TYPE_CHECKING:
     from tai42_e2e.topology import Infra

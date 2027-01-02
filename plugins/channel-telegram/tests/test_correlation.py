@@ -1,9 +1,8 @@
 """The Telegram :class:`CorrelationStore` over the plugin-owned Redis keys.
 
-Conformance for the contract port: a NX reserve, a non-destructive peek, and an
-idempotent release round-trip on the fake redis, plus the one-pending-per-anchor
-guarantee the ``set_correlation`` NX enforces, the anchor kept under a question's id,
-and the per-bot inbound claim.
+Conformance for the contract port: a non-destructive peek and an idempotent release
+round-trip on the fake redis, plus the one-pending-per-anchor guarantee of ``reserve``,
+the anchor kept under a question's id, and the per-bot inbound claim.
 """
 
 from __future__ import annotations
@@ -46,16 +45,15 @@ def _entry(callback_url: str = _CALLBACK, interaction_id: str = "int-1") -> Corr
     )
 
 
-async def test_set_writes_prefixed_key_with_ttl(fake_redis):
-    stored = await store.set_correlation("42", _entry(), ttl_seconds=600)
-    assert stored is True
+async def test_reserve_writes_prefixed_key_with_ttl(fake_redis):
+    await store.reserve("42", _entry())
     assert "channel:telegram:corr:42" in fake_redis.store
     assert fake_redis.ttls == {"channel:telegram:corr:42": 600}
 
 
 async def test_get_round_trips_the_record(fake_redis):
     entry = _entry(interaction_id="int-99")
-    await store.set_correlation("42", entry, ttl_seconds=600)
+    await store.reserve("42", entry)
     got = await store.get_correlation("42")
     assert got is not None
     assert got.callback_url == _CALLBACK
@@ -69,22 +67,12 @@ async def test_get_unknown_returns_none(fake_redis):
 
 
 async def test_release_removes_key_and_is_idempotent(fake_redis):
-    await store.set_correlation("42", _entry(), ttl_seconds=600)
+    await store.reserve("42", _entry())
     await store.release_correlation("42")
     assert fake_redis.store == {}
     assert fake_redis.ttls == {}
     # A second release on the now-free key is a no-op, never an error.
     await store.release_correlation("42")
-
-
-async def test_set_is_nx_one_pending_per_anchor(fake_redis):
-    # The first reserve holds the anchor; a second reserve on the SAME key is refused
-    # (False) rather than overwriting the live reservation — the one-pending guarantee.
-    assert await store.set_correlation("42", _entry(interaction_id="first"), ttl_seconds=600) is True
-    assert await store.set_correlation("42", _entry(interaction_id="second"), ttl_seconds=600) is False
-    held = await store.get_correlation("42")
-    assert held is not None
-    assert held.interaction_id == "first"
 
 
 async def test_reserve_refuses_an_anchor_already_held(fake_redis):
@@ -110,7 +98,7 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
     monkeypatch.setattr(stub_app.clients, "client_ctx", client_ctx)
 
     with pytest.raises(NotConfiguredError, match="CHANNEL_TELEGRAM_REDIS_URL"):
-        await store.set_correlation("42", _entry(), ttl_seconds=600)
+        await store.reserve("42", _entry())
     with pytest.raises(NotConfiguredError, match="CHANNEL_TELEGRAM_REDIS_URL"):
         await store.get_correlation("42")
     with pytest.raises(NotConfiguredError, match="CHANNEL_TELEGRAM_REDIS_URL"):
@@ -130,7 +118,7 @@ async def test_the_same_message_id_in_another_chat_or_at_another_bot_is_another_
     # A message number recurs across chats, and across one person's chats with two bots.
     held, free = scoped_correlation_key("111", "chatA", "42"), scoped_correlation_key(*other)
     assert held == "111:chatA:42"
-    await store.set_correlation(held, _entry(interaction_id="ask-A"), ttl_seconds=600)
+    await store.reserve(held, _entry(interaction_id="ask-A"))
     await set_options(held, _opts("red", "blue"), ttl_seconds=600)
 
     assert await store.get_correlation(free) is None
@@ -146,7 +134,7 @@ _ANCHOR = "111:chatA:42"
 
 
 async def _keep_question(interaction_id: str = "int-1") -> None:
-    await store.set_correlation(_ANCHOR, _entry(interaction_id=interaction_id), ttl_seconds=600)
+    await store.reserve(_ANCHOR, _entry(interaction_id=interaction_id))
     await set_options(_ANCHOR, _opts("red", "blue"), ttl_seconds=600)
     await keep_ask_anchor(interaction_id, _ANCHOR, ttl_seconds=600)
 
@@ -173,7 +161,7 @@ async def test_releasing_a_question_already_answered_still_drops_its_options_and
 
 
 async def test_releasing_a_question_leaves_the_correlation_another_question_holds(fake_redis):
-    await store.set_correlation(_ANCHOR, _entry(interaction_id="int-2"), ttl_seconds=600)
+    await store.reserve(_ANCHOR, _entry(interaction_id="int-2"))
     await keep_ask_anchor("int-1", _ANCHOR, ttl_seconds=600)
     await release_ask("int-1")
     held = await store.get_correlation(_ANCHOR)

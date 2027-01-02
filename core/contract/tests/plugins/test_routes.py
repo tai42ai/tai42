@@ -68,7 +68,7 @@ def test_route_decl_public_is_required():
     from tai42_contract.plugins import RouteDecl
 
     with pytest.raises(ValidationError, match="public"):
-        RouteDecl(path="/events", methods=["GET"])  # pyright: ignore[reportCallIssue]
+        RouteDecl.model_validate({"path": "/events", "methods": ["GET"]})
 
 
 def test_route_decl_path_must_be_slash_prefixed():
@@ -135,7 +135,7 @@ def test_route_decl_methods_non_empty_unique_and_uppercase():
     # The method vocabulary is the uppercase literal set: a lowercase verb is
     # rejected, never coerced.
     with pytest.raises(ValidationError):
-        RouteDecl(path="/events", methods=["get"], public=True)  # pyright: ignore[reportArgumentType]
+        RouteDecl.model_validate({"path": "/events", "methods": ["get"], "public": True})
 
 
 def test_route_decl_rejects_unknown_key():
@@ -144,14 +144,14 @@ def test_route_decl_rejects_unknown_key():
     from tai42_contract.plugins import RouteDecl
 
     with pytest.raises(ValidationError, match="weight"):
-        RouteDecl(path="/events", methods=["GET"], public=True, weight=1)  # pyright: ignore[reportCallIssue]
+        RouteDecl.model_validate({"path": "/events", "methods": ["GET"], "public": True, "weight": 1})
 
 
 @pytest.mark.parametrize("value", ["relay", "relay/inbox", "a1/b2-c3/d"])
 def test_routes_decl_base_accepts_relative_segments(value: str):
     from tai42_contract.plugins import RoutesDecl
 
-    decl = RoutesDecl(base=value, paths=[{"path": "/x", "methods": ["GET"], "public": True}])  # pyright: ignore[reportArgumentType]
+    decl = RoutesDecl.model_validate({"base": value, "paths": [{"path": "/x", "methods": ["GET"], "public": True}]})
     assert decl.base == value
 
 
@@ -162,7 +162,7 @@ def test_routes_decl_base_rejects_bad_shapes(bad: str):
     from tai42_contract.plugins import RoutesDecl
 
     with pytest.raises(ValidationError):
-        RoutesDecl(base=bad, paths=[{"path": "/x", "methods": ["GET"], "public": True}])  # pyright: ignore[reportArgumentType]
+        RoutesDecl.model_validate({"base": bad, "paths": [{"path": "/x", "methods": ["GET"], "public": True}]})
 
 
 def test_routes_decl_paths_non_empty():
@@ -180,10 +180,12 @@ def test_routes_decl_rejects_unknown_key():
     from tai42_contract.plugins import RoutesDecl
 
     with pytest.raises(ValidationError, match="mount"):
-        RoutesDecl(
-            base="relay",
-            paths=[{"path": "/x", "methods": ["GET"], "public": True}],
-            mount="/somewhere",  # pyright: ignore[reportCallIssue]
+        RoutesDecl.model_validate(
+            {
+                "base": "relay",
+                "paths": [{"path": "/x", "methods": ["GET"], "public": True}],
+                "mount": "/somewhere",
+            }
         )
 
 
@@ -203,12 +205,14 @@ def test_channel_item_routes_are_optional():
 
     without = PluginItem(kind=PluginItemKind.CHANNEL, name="web", module="a.b", description="A channel.")
     assert without.routes is None
-    with_routes = PluginItem(
-        kind=PluginItemKind.CHANNEL,
-        name="web",
-        module="a.b",
-        description="A channel.",
-        routes={"base": "channels/web", "paths": [{"path": "/messages", "methods": ["POST"], "public": True}]},  # pyright: ignore[reportArgumentType]
+    with_routes = PluginItem.model_validate(
+        {
+            "kind": PluginItemKind.CHANNEL,
+            "name": "web",
+            "module": "a.b",
+            "description": "A channel.",
+            "routes": {"base": "channels/web", "paths": [{"path": "/messages", "methods": ["POST"], "public": True}]},
+        }
     )
     assert with_routes.routes is not None
     assert with_routes.routes.base == "channels/web"
@@ -221,12 +225,14 @@ def test_non_router_non_channel_items_forbid_routes(kind: str):
     from tai42_contract.plugins import PluginItem
 
     with pytest.raises(ValidationError, match="must not set 'routes'"):
-        PluginItem(
-            kind=kind,  # pyright: ignore[reportArgumentType]
-            name="x",
-            module="a.b",
-            description="d",
-            routes={"base": "relay", "paths": [{"path": "/x", "methods": ["GET"], "public": True}]},  # pyright: ignore[reportArgumentType]
+        PluginItem.model_validate(
+            {
+                "kind": kind,
+                "name": "x",
+                "module": "a.b",
+                "description": "d",
+                "routes": {"base": "relay", "paths": [{"path": "/x", "methods": ["GET"], "public": True}]},
+            }
         )
 
 

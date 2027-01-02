@@ -189,7 +189,7 @@ async def test_ok_false_raises_with_slack_error_and_writes_nothing(http_script, 
 
 
 async def test_ok_false_surfaces_every_documented_field(http_script, fake_redis):
-    # chat.postMessage routes its ok:false body through the one _error_detail helper:
+    # chat.postMessage routes its ok:false body through error_fields_text:
     # every documented field is kept in Slack's fixed order, none dropped, each a
     # name=<render> token (repr for a scalar, compact sorted JSON for
     # response_metadata, which carries the per-field validation messages).

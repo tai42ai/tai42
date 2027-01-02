@@ -20,18 +20,17 @@ import signal
 import time
 from _thread import LockType
 from collections.abc import Callable
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NoReturn, override
 
 from rq import SimpleWorker, Worker
 from rq.defaults import DEFAULT_LOGGING_DATE_FORMAT, DEFAULT_LOGGING_FORMAT
 from rq.exceptions import StopRequested
-from rq.scheduler import RQScheduler
 from rq.timeouts import (
     HorseMonitorTimeoutException,
     TimerDeathPenalty,
     UnixSignalDeathPenalty,
 )
-from rq.worker import WorkerStatus
+from rq.worker import BaseWorker, WorkerStatus
 from tai42_contract.app import tai42_app
 from tai42_contract.backend.runtime import ProgressReporter
 from tai42_kit.backend import fork_safety
@@ -63,7 +62,7 @@ _HORSE_POLL_SECONDS = 0.25
 _REFRESH_TICK_SECONDS = 1.0
 
 
-class _TaiWorkerMixin:
+class _TaiWorkerMixin(BaseWorker):
     """Worker behavior shared by both worker classes.
 
     * Skips rq's signal-handler install on every pool: the host owns the process's signals,
@@ -100,16 +99,9 @@ class _TaiWorkerMixin:
       end the loop with no failure and leave a running horse unmonitored.
     """
 
-    name: str  # provided by the RQ worker base class
-    _stop_requested: bool  # provided by the RQ worker base class
     _report_progress: ProgressReporter
     _is_work_horse: bool
     _liveness_failure: Exception | None = None
-    queues: Any  # provided by the RQ worker base class
-    connection: Any  # provided by the RQ worker base class
-    serializer: Any  # provided by the RQ worker base class
-    log: logging.Logger  # provided by the RQ worker base class
-    scheduler: RQScheduler | None  # provided by the RQ worker base class
 
     def __init__(self, *args: Any, report_progress: ProgressReporter, **kwargs: Any) -> None:
         """Build the rq worker, reporting each pass of its work loop to ``report_progress``."""
@@ -117,6 +109,7 @@ class _TaiWorkerMixin:
         self._report_progress = report_progress
         self._is_work_horse = False
 
+    @override
     def heartbeat(self, timeout: int | None = None, pipeline: Any = None) -> Any:
         """Report the work loop's progress, then refresh rq's own heartbeat.
 
@@ -126,7 +119,7 @@ class _TaiWorkerMixin:
         if not self._is_work_horse:
             # The next heartbeat comes from the next bounded dequeue poll, or sooner from a job's monitor.
             self._report(next_within=_DEQUEUE_POLL_SECONDS)
-        return super().heartbeat(timeout, pipeline)  # pyright: ignore[reportAttributeAccessIssue]
+        return super().heartbeat(timeout, pipeline)
 
     def _report(self, *, next_within: float) -> None:
         """Report one pass of the work loop; the first report that raises is logged and kept for the loop's exit.
@@ -148,6 +141,7 @@ class _TaiWorkerMixin:
         """Report a pass of the work loop while a fork or a job on the loop's thread waits on the fork gate."""
         self._report(next_within=_REFRESH_TICK_SECONDS)
 
+    @override
     def work(self, *args: Any, **kwargs: Any) -> bool:
         """Run rq's work loop as the fork gate's engine loop: a wait on the gate on its thread reports its progress.
 
@@ -155,7 +149,7 @@ class _TaiWorkerMixin:
         ``_REFRESH_TICK_SECONDS``. The forked work-horse never runs this loop.
         """
         with fork_gate.engine_loop(tick=self._tick_gate_wait, tick_every=_REFRESH_TICK_SECONDS):
-            return super().work(*args, **kwargs)  # pyright: ignore[reportAttributeAccessIssue]
+            return super().work(*args, **kwargs)
 
     def guard_forks(self) -> None:
         """Install the kit's fork safety over every fork of this process (see the class docstring).
@@ -179,6 +173,7 @@ class _TaiWorkerMixin:
     # child restores the signal penalty (``main_work_horse``), where SIGALRM works.
     death_penalty_class = TimerDeathPenalty
 
+    @override
     def _install_signal_handlers(self) -> None:
         """Install none of rq's signal handlers: the host owns the process's signals (see the class docstring)."""
         logger.info(
@@ -187,9 +182,11 @@ class _TaiWorkerMixin:
         )
 
     @property
+    @override
     def dequeue_timeout(self) -> int:
         return _DEQUEUE_POLL_SECONDS
 
+    @override
     def _start_scheduler(
         self,
         burst: bool = False,
@@ -224,6 +221,7 @@ class _TaiWorkerMixin:
         else:
             self.scheduler.start()
 
+    @override
     def stop_scheduler(self) -> None:
         """Stop the scheduler thread by its flag and wait for it to end.
 
@@ -240,6 +238,7 @@ class _TaiWorkerMixin:
         if scheduler._process is not None:
             scheduler._process.join()
 
+    @override
     def prepare_execution(self, job: Any) -> Any:
         """Run ``job`` under this worker's job budget, ``RQ_TASK_TIMEOUT``.
 
@@ -252,9 +251,10 @@ class _TaiWorkerMixin:
         it has read.
         """
         job.timeout = rq_settings().task_timeout
-        job.worker_result_ttl = self.default_result_ttl  # pyright: ignore[reportAttributeAccessIssue]
-        return super().prepare_execution(job)  # pyright: ignore[reportAttributeAccessIssue]
+        job.worker_result_ttl = self.default_result_ttl
+        return super().prepare_execution(job)
 
+    @override
     def perform_job(self, job: Any, queue: Any) -> bool:
         """Perform ``job`` marked as a backend job (:func:`~tai42_kit.backend.job_context.running_job`).
 
@@ -263,8 +263,9 @@ class _TaiWorkerMixin:
         job runs that would wait for another job's result refuses.
         """
         with running_job():
-            return super().perform_job(job, queue)  # pyright: ignore[reportAttributeAccessIssue]
+            return super().perform_job(job, queue)
 
+    @override
     def dequeue_job_and_maintain_ttl(self, timeout: int | None, max_idle_time: int | None = None) -> Any:
         """Honor an off-thread drain request even while IDLE.
 
@@ -292,7 +293,7 @@ class _TaiWorkerMixin:
         while True:
             if self._stop_requested or self._liveness_failure is not None:
                 raise StopRequested()
-            result = super().dequeue_job_and_maintain_ttl(timeout, max_idle_time=timeout)  # pyright: ignore[reportAttributeAccessIssue]
+            result = super().dequeue_job_and_maintain_ttl(timeout, max_idle_time=timeout)
             if result is not None or timeout is None:
                 return result
 
@@ -319,6 +320,7 @@ class CustomRQWorker(_TaiWorkerMixin, Worker):
         # self-timeout (see ``wait_for_horse``).
         self._killed_horse_pid = 0
 
+    @override
     def fork_work_horse(self, job: Any, queue: Any) -> None:
         """Fork the work-horse, clearing the killed-horse pid tracker first.
 
@@ -330,11 +332,13 @@ class CustomRQWorker(_TaiWorkerMixin, Worker):
         self._killed_horse_pid = 0
         super().fork_work_horse(job, queue)
 
+    @override
     def kill_horse(self, sig: signal.Signals = signal.SIGKILL) -> None:
         """Record the horse pid being killed, then signal it (default SIGKILL)."""
         self._killed_horse_pid = self.horse_pid
         super().kill_horse(sig)
 
+    @override
     def wait_for_horse(self) -> tuple[int | None, int | None, Any | None]:
         """Reap the work-horse by POLLING rather than blocking, so the monitor loop keeps ticking while a job runs.
 
@@ -365,7 +369,8 @@ class CustomRQWorker(_TaiWorkerMixin, Worker):
                 raise HorseMonitorTimeoutException
             time.sleep(_HORSE_POLL_SECONDS)
 
-    def main_work_horse(self, job: Any, queue: Any) -> None:
+    @override
+    def main_work_horse(self, job: Any, queue: Any) -> NoReturn:
         """Run the forked child's work loop under rq's SIGNAL death penalty.
 
         The forking thread becomes the child's main thread, so ``signal.signal`` works here
@@ -376,6 +381,7 @@ class CustomRQWorker(_TaiWorkerMixin, Worker):
         self.death_penalty_class = UnixSignalDeathPenalty
         super().main_work_horse(job, queue)
 
+    @override
     def perform_job(self, job: Any, queue: Any) -> bool:
         """Run one job in the work-horse child, flushing monitoring before exit.
 
@@ -447,6 +453,7 @@ class CustomRQSimpleWorker(_TaiWorkerMixin, SimpleWorker):
     def connection(self, connection: Any) -> None:
         self._work_loop_connection = connection
 
+    @override
     def kill_horse(self, sig: signal.Signals = signal.SIGKILL) -> None:
         """Stop the job rq's stop-job command names (``sig`` is a work-horse's, and this worker has none).
 
@@ -468,11 +475,13 @@ class CustomRQSimpleWorker(_TaiWorkerMixin, SimpleWorker):
                 return
             WatchedDeathPenalty.interrupt(stopped)
 
+    @override
     def cleanup_execution(self, job: Any, pipeline: Any) -> None:
         """End the job's execution, never during a refresh of it (see :meth:`_maintain_heartbeats_until`)."""
         with self._execution_guard:
             super().cleanup_execution(job, pipeline)
 
+    @override
     def execute_job(self, job: Any, queue: Any) -> None:
         """Run the job in this process, refreshing the heartbeats while it runs.
 

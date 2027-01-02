@@ -51,7 +51,7 @@ async def test_a_command_writing_past_its_deadline_to_a_paused_reader_times_out_
             handle = await session.exec_start(_ENDLESS_WRITER_ARGV, timeout_seconds=_TIMEOUT_SECONDS)
             output = handle.output
             await anext(output)
-            await asyncio.sleep(_READER_PAUSE_SECONDS)  # noqa: TID251 — the paused reader under test
+            await asyncio.sleep(_READER_PAUSE_SECONDS)  # noqa: TID251 - the test is the reader that pauses past the exec's deadline
             with pytest.raises(SandboxExecTimeoutError) as raised:
                 await asyncio.wait_for(_read_to_end(output), _TIMEOUT_RAISED_SECONDS)
             assert getattr(raised.value, "__notes__", []) == []
