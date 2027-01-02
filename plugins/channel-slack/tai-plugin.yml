@@ -2,7 +2,7 @@ spec_version: 1
 namespace: tai42
 name: channel-slack
 package: tai42-channel-slack
-version: 22.0.0
+version: 22.0.1
 display_name: Slack bot
 description: >-
   Slack channel plugin for the TAI ecosystem — delivers ask questions to a Slack
