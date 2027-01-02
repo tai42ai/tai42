@@ -16,7 +16,7 @@
   },
   "devDependencies": {
     "@tai42/lint": "0.1.0",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "eslint": "catalog:",
     "knip": "catalog:",
     "prettier": "catalog:",
