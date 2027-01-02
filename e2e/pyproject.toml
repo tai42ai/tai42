@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-e2e"
-version = "48.0.0"
+version = "49.0.0"
 description = "Cross-repo end-to-end functional test suite for the tai / AgenticOS ecosystem: boots the real multi-process deployment topology (multi-worker skeleton server, backend worker, metrics server, real Redis, real Postgres) and exercises it over HTTP."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -28,12 +28,12 @@ dependencies = [
     # own ranges predate the current fleet, so the published harness stays resolvable
     # even where a member floor still admits an older patch.
     # The workspace sources in [tool.uv.sources] float them at their checkouts.
-    "tai42-contract>=47.0,<48",
+    "tai42-contract>=48.0,<49",
     # The hosted LLM providers' extras: the real ``llm`` leg runs against whichever one
     # REAL_E2E_LLM_PROVIDER selects, in this process and in the stack it boots.
-    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=45.0,<46",
-    "tai42-skeleton[toolbox,files]>=71.0,<72",
-    "tai42-toolbox[http,prometheus,chain,embeddings,proxy,classifier]>=13.0,<14",
+    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=46.0,<47",
+    "tai42-skeleton[toolbox,files]>=72.0,<73",
+    "tai42-toolbox[http,prometheus,chain,embeddings,proxy,classifier]>=14.0,<15",
     # The Stripe payment tools plugin (split out of toolbox); its curl backing
     # dependency for the REST calls is unconditional.
     "tai42-tools-stripe>=10.0,<11",
@@ -54,7 +54,7 @@ dependencies = [
     "tai42-accounts-postgres>=15.0,<16",
     # The Backend plugins the matrix legs run — one per TAI_E2E_BACKEND value.
     "tai42-backend-arq>=19.0,<20",
-    "tai42-backend-celery>=20.0,<21",
+    "tai42-backend-celery>=21.0,<22",
     "tai42-backend-rq>=19.0,<20",
     # The real Storage plugins: the local filesystem backing plus the S3 and
     # GitHub object stores the storage-axis variant sweep boots.
@@ -68,7 +68,7 @@ dependencies = [
     "tai42-channel-telegram>=20.0,<21",
     "tai42-channel-slack>=22.0,<23",
     "tai42-channel-twilio>=18.0,<19",
-    "tai42-channel-whatsapp>=29.0,<30",
+    "tai42-channel-whatsapp>=30.0,<31",
     "tai42-channel-web>=27.0,<28",
     # Loaded only by the monitoring stack's manifest.
     "tai42-monitoring-langfuse>=11.0,<12",
