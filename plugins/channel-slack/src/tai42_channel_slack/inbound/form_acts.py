@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
@@ -10,12 +9,12 @@ from typing import Any
 from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import FieldChangedEvent, FormReactionError, FormReactionHandlerError
+from tai42_contract.interactions import FieldChangedEvent
 
 from tai42_channel_slack.connection import SlackBot
 from tai42_channel_slack.correlation import QuestionRecord, ViewRecord, get_view, save_view
 from tai42_channel_slack.form_answer import split_block_id
-from tai42_channel_slack.inbound.form_paint import gone, paint, read_form, redrawn, update_failed_line
+from tai42_channel_slack.inbound.form_paint import gone, paint, reaction_failed_line, read_form, redrawn
 from tai42_channel_slack.view_lock import ViewTurn, arrive, held
 from tai42_channel_slack.view_update import (
     answer_of,
@@ -24,8 +23,6 @@ from tai42_channel_slack.view_update import (
     with_lines,
     with_update,
 )
-
-logger = logging.getLogger(__name__)
 
 
 async def field_changed(bot: SlackBot, payload: Mapping[str, Any]) -> Response:
@@ -60,18 +57,17 @@ async def _change(bot: SlackBot, payload: Mapping[str, Any], turn: ViewTurn) -> 
 
         update: dict[str, Any] = {}
         lines = []
+        failure: Exception | None = None
         if name in ((question.reactions or {}).get("field_changed") or ()):
             try:
                 update = await _reaction(question, view, name)
                 lines = [field_line(field, text) for field, text in (update.get("errors") or {}).items()]
             except Exception as exc:
-                # The reaction logged its handler's failure.
-                if not isinstance(exc, FormReactionHandlerError):
-                    logger.exception(
-                        "slack interactive: the reaction of form %s to field %r failed", question.interaction_id, name
-                    )
-                reason = exc.reason if isinstance(exc, FormReactionError) else ""
-                lines = [await update_failed_line(view, reason=reason, about=name)]
+                failure = exc
+        # Outside the handler: a failed read of the line would carry the refusal, whose text can quote a typed value.
+        if failure is not None:
+            act = f"the reaction of form {question.interaction_id} to field {name!r}"
+            lines = [await reaction_failed_line(view, failure, act=act, about=name)]
 
         # A Submit may have written its stage while the reaction ran.
         standing = await get_view(turn.view_id)

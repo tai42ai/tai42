@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import traceback
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from tai42_contract.channels import AnswerForwardError, InboundAnswerOutcome
 from tai42_contract.interactions import (
     FormReactionError,
     FormReactionHandlerError,
+    FormReactionRequestError,
     FormShapeError,
     FormShapeKind,
     SubmittedEvent,
@@ -470,6 +473,33 @@ async def test_a_check_that_fails_keeps_the_entries_and_says_so(slack, forwarded
     assert any(_FAILED in text for text in modal.texts)
     assert modal.entry("name") == "Alice"
     assert "the submit check of form int-77 failed" in caplog.text
+
+
+async def test_the_log_of_a_refused_submit_names_the_form_and_the_kind_and_not_the_value(slack, interactions, caplog):
+    modal = await _opened(slack, reactions=_CHECK)
+    modal.enter("name", "typed-by-a-person")
+    interactions.react_error = FormReactionRequestError("'typed-by-a-person' is not of type 'integer'")
+    interactions.react_error.__cause__ = ValueError("typed-by-a-person")
+
+    with caplog.at_level(logging.DEBUG):
+        await _submitted(modal)
+
+    assert "the submit check of form int-77 failed: FormReactionRequestError" in caplog.text
+    assert "typed-by-a-person" not in caplog.text
+
+
+async def test_a_failed_read_of_the_line_does_not_carry_the_refused_submit(
+    slack, interactions, stub_app, monkeypatch: pytest.MonkeyPatch
+):
+    modal = await _opened(slack, reactions=_CHECK)
+    modal.enter("name", "Alice")
+    interactions.react_error = FormReactionRequestError("'typed-by-a-person' is not of type 'integer'")
+    monkeypatch.setattr(stub_app.conversations, "reply_texts", AsyncMock(side_effect=RuntimeError("no store")))
+
+    with pytest.raises(RuntimeError, match="no store") as failed:
+        await _submitted(modal)
+
+    assert "typed-by-a-person" not in "".join(traceback.format_exception(failed.value))
 
 
 async def test_a_check_s_handler_failure_is_told_and_left_to_the_platform_s_log(slack, interactions, caplog):

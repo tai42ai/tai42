@@ -1,4 +1,4 @@
-"""The app pool of the skeleton's database, which every connection of its stores is leased from."""
+"""The app pool of the skeleton's database, which its stores lease from for all work without a dedicated pool."""
 
 from __future__ import annotations
 

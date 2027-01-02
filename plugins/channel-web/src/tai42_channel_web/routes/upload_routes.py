@@ -30,17 +30,17 @@ from tai42_kit.interactions import MediaIngestOwn, media_ingest_over
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.chat_settings import settings_over
-from tai42_channel_web.routes.dtos import UploadAcceptedResponse, _clean_identity
+from tai42_channel_web.identity import clean_identity
+from tai42_channel_web.routes.dtos import UploadAcceptedResponse
 from tai42_channel_web.routes.envelope import _error, _ok
 from tai42_channel_web.routes.limits import UPLOAD_RATE_LIMIT_BUDGET, UPLOAD_RATE_LIMIT_FAMILY
 from tai42_channel_web.routes.session_access import (
     _session_missing,
-    _store_configured,
     _token_session,
     _visitor_refusal,
 )
 from tai42_channel_web.session import session_token
-from tai42_channel_web.settings import web_settings
+from tai42_channel_web.settings import store_configured, web_settings
 from tai42_channel_web.store.chat_settings import get_chat_settings
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
@@ -57,7 +57,7 @@ _UPLOAD_READ_CHUNK_BYTES = 64 * 1024
 def _uploads_chat(path_params: Mapping[str, str]) -> str:
     """The chat an upload's path names, in the form its session is bound to."""
     identity = path_params["identity"]
-    return _clean_identity(identity) or identity
+    return clean_identity(identity) or identity
 
 
 async def _upload_max_body_bytes(path_params: Mapping[str, str]) -> int:
@@ -67,7 +67,7 @@ async def _upload_max_body_bytes(path_params: Mapping[str, str]) -> int:
     holds the file to its own kind's cap. It is the installation's where no store holds the chat's
     settings: the door refuses that upload.
     """
-    own = await get_chat_settings(_uploads_chat(path_params)) if _store_configured() else None
+    own = await get_chat_settings(_uploads_chat(path_params)) if store_configured() else None
     media = media_ingest_over(None if own is None else own.media)
     return media.max_cap + _UPLOAD_MULTIPART_OVERHEAD_BYTES
 

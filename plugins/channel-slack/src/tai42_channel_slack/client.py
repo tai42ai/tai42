@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Any
@@ -106,9 +107,7 @@ async def _call(
     error = body.get("error")
     if isinstance(error, str):
         await write_credential_refusal(bot, error)
-    raise SlackCallError(
-        f"{method} failed: {error_fields_text(body, _ERROR_FIELDS)}", error=error if isinstance(error, str) else None
-    )
+    raise SlackCallError(f"{method} failed: {_error_text(body)}", error=error if isinstance(error, str) else None)
 
 
 async def post_message(bot: SlackBot, target: str, text: str, blocks: list[dict[str, Any]]) -> PostedMessage:
@@ -208,16 +207,31 @@ def _answered(method: str, body: dict[str, Any], key: str, *, named: str | None 
     return value
 
 
-# Slack's Web API error object, in the vendor's documented field order.
-_ERROR_FIELDS = ("error", "warning", "needed", "provided", "response_metadata")
-_ERROR_TEXT_MAX_CHARS = 500
+# The fields of Slack's Web API error object that hold its own code words, in the vendor's documented order.
+_ERROR_FIELDS = ("error", "warning", "needed", "provided")
+# Where in the call's arguments a validation message of Slack's points, as the message's end names it.
+_ARGUMENT_PATH_RE = re.compile(r"\[json-pointer:(/[a-z0-9_/]*)\]$")
+
+
+def _error_text(body: dict[str, Any]) -> str:
+    """Slack's code words in ``body`` and the arguments its validation messages point at; empty for none.
+
+    A message itself is left out: it can quote what was sent.
+    """
+    metadata = body.get("response_metadata")
+    messages = metadata.get("messages") if isinstance(metadata, dict) else None
+    paths = [
+        found[1]
+        for message in (messages if isinstance(messages, list) else [])
+        if isinstance(message, str) and (found := _ARGUMENT_PATH_RE.search(message))
+    ]
+    return error_fields_text({**body, "at": paths}, (*_ERROR_FIELDS, "at") if paths else _ERROR_FIELDS)
 
 
 def _response_detail(response: httpx.Response) -> str:
-    """Slack's error fields where ``response``'s body holds any, else its raw text, bounded; empty for no text."""
+    """:func:`_error_text` of ``response``'s body; empty where the body is no JSON object."""
     try:
         body = response.json()
     except ValueError:
-        body = None
-    fields = error_fields_text(body, _ERROR_FIELDS) if isinstance(body, dict) else ""
-    return fields or response.text.strip()[:_ERROR_TEXT_MAX_CHARS]
+        return ""
+    return _error_text(body) if isinstance(body, dict) else ""

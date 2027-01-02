@@ -188,18 +188,17 @@ async def test_ok_false_raises_with_slack_error_and_writes_nothing(http_script, 
     assert fake_redis.store == {}
 
 
-async def test_ok_false_surfaces_every_documented_field(http_script, fake_redis):
+async def test_ok_false_surfaces_slacks_code_words_and_the_place_it_names(http_script, fake_redis):
     # chat.postMessage routes its ok:false body through error_fields_text:
-    # every documented field is kept in Slack's fixed order, none dropped, each a
-    # name=<render> token (repr for a scalar, compact sorted JSON for
-    # response_metadata, which carries the per-field validation messages).
+    # every code word is kept in Slack's fixed order, each a name=<render> token (repr for a
+    # scalar, compact JSON for the places), and of a validation message the place it points at.
     body = {
         "ok": False,
         "error": "invalid_blocks",
         "warning": "missing_charset",
         "needed": "chat:write",
         "provided": "chat:read",
-        "response_metadata": {"messages": ["[ERROR] invalid block", "[WARN] deprecated"]},
+        "response_metadata": {"messages": ["[ERROR] bad block [json-pointer:/blocks/0]", "[WARN] deprecated"]},
     }
     http_script.results.append(httpx.Response(200, json=body))
 
@@ -208,8 +207,7 @@ async def test_ok_false_surfaces_every_documented_field(http_script, fake_redis)
 
     assert (
         "chat.postMessage failed: error='invalid_blocks' warning='missing_charset' "
-        "needed='chat:write' provided='chat:read' "
-        'response_metadata={"messages":["[ERROR] invalid block","[WARN] deprecated"]}'
+        "needed='chat:write' provided='chat:read' at=[\"/blocks/0\"]"
     ) in str(excinfo.value)
 
 
