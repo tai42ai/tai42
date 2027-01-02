@@ -48,7 +48,7 @@ dev = [
     "pytest-timeout>=2.3",
     "pytest-cov>=5",
     "fastmcp>=3.4.7",
-    "starlette>=0.40",
+    "starlette>=1.11.2",
     "mcp>=1",
 ]
 

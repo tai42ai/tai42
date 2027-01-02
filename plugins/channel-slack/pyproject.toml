@@ -34,7 +34,7 @@ dependencies = [
     "httpx>=0.28",
     # Request/Response types of the inbound route handler (the contract's
     # custom_route signature is starlette-typed).
-    "starlette>=0.40",
+    "starlette>=1.11.2",
     # SecretStr for the signing secret and a connection's bot token, and the settings base/config.
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",
