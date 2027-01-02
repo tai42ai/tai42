@@ -120,7 +120,8 @@ jobs:
           # decide what changed:
           # treat the whole workspace as changed and force every gate on.
           FORCE_FULL: ${{ github.event_name == 'workflow_dispatch' }}
-          HEAD_REF: ${{ github.head_ref }}
+          # Empty on a pull request from a fork: its branch may have any name.
+          HEAD_REF: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref || '' }}
           REF_NAME: ${{ github.ref_name }}
           # The head commit's message on a push (empty otherwise): the train-detection
           # below reads its title to recognise release-please's merge commit on main.
