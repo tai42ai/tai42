@@ -15,19 +15,14 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import component_store_settings
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth.registration import RegisteredClient
 from tai42_skeleton.connectors.service.connection_service.disconnect import disconnect
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore
-from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
 from ..._env_gated_tiers import require_real_pg
-from ..._fakes.skeleton_pg import serve_skeleton_pg
 from ..._platform_chains import apply_platform_chains
 from ..conftest import CID, make_discovered_descriptor
 from ..oauth_fakes import FakeOAuthServer, Reply
@@ -39,14 +34,12 @@ CALLBACK = "https://app.example.com/oauth-bridge.html"
 
 
 @pytest.fixture
-async def connector_id(harness, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    """A connector's id of this run's own, the real client table served beside the harness's connections."""
+async def connector_id(harness) -> AsyncIterator[str]:
+    """A connector's id of this run's own, in the real client table beside the harness's connections."""
     require_real_pg("the real client store")
     await apply_platform_chains()
     token = f"discit{uuid.uuid4().hex[:12]}"
-    async with client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool:
-        serve_skeleton_pg(monkeypatch, pool, "connector_oauth_clients")
-        yield token
+    yield token
     await execute_store_sql("DELETE FROM connector_oauth_clients WHERE connector_id = %s", (token,))
 
 

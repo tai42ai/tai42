@@ -4,12 +4,13 @@ A part is a fake pool of some tables: its ``connection()`` answers a connection 
 ``cursor()`` and ``set_autocommit()``. Each statement runs on the part that serves it, all of them on one
 connection and in one transaction of the whole database: a block that raises is undone in every part it
 touched, and a statement that raised inside one fails every later statement of it, as Postgres does.
+Under a given live Postgres every table no part serves is the live one.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Final
@@ -19,8 +20,12 @@ from psycopg.errors import InFailedSqlTransaction
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 from tai42_kit.clients.testing import client_ctx_by_class
+from tai42_kit.db import component_store_settings
 
 import tai42_skeleton.db.pool as pool_module
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+
+from .._env_gated_tiers import real_pg_given
 
 _NAMED_TABLE: Final = re.compile(r"\b(?:FROM|JOIN|INTO|UPDATE|LOCK TABLE) (\w+)")
 
@@ -132,17 +137,20 @@ class _Connection:
 
 
 class FakeSkeletonPg:
-    """The pool of the one database ``parts`` make, the later of two that serve one statement answering it."""
+    """The pool of the one database ``parts`` make, the later of two that serve one statement answering it, and
+    ``rest`` the statements none of them serves."""
 
-    def __init__(self, parts: tuple[_Part, ...] = ()) -> None:
+    def __init__(self, parts: tuple[_Part, ...] = (), *, rest: _Part | None = None) -> None:
         self._parts = parts
+        self._rest = rest
 
     def serving(self, pool: Any, *tables: str, claims: tuple[str, ...] = ()) -> FakeSkeletonPg:
         """This database with ``pool`` serving ``tables`` and every statement that starts with one of ``claims``."""
-        return FakeSkeletonPg((_Part(pool, frozenset(tables), claims), *self._parts))
+        return FakeSkeletonPg((_Part(pool, frozenset(tables), claims), *self._parts), rest=self._rest)
 
     def part_of(self, query: Query) -> _Part:
-        """The part that claims ``query``, else the one that serves the first table it names that any serves."""
+        """The part that claims ``query``, else the one that serves the first table it names that any serves, else the
+        rest."""
         norm = " ".join(statement_text(query).split())
         for part in self._parts:
             if norm.startswith(part.claims):
@@ -151,12 +159,27 @@ class FakeSkeletonPg:
             for part in self._parts:
                 if table in part.tables:
                     return part
+        if self._rest is not None:
+            return self._rest
         raise AssertionError(f"no part of the fake database serves: {norm!r}")
 
     @asynccontextmanager
     async def connection(self) -> AsyncIterator[_Connection]:
         async with AsyncExitStack() as opened:
             yield _Connection(self, opened)
+
+
+class _LivePool:
+    """The live skeleton database's pool, opened through ``client_ctx`` on the loop that runs the statement."""
+
+    def __init__(self, client_ctx: Callable[..., AbstractAsyncContextManager[Any]]) -> None:
+        self._client_ctx = client_ctx
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[Any]:
+        settings = component_store_settings(SKELETON_COMPONENT)
+        async with self._client_ctx(PostgresClient, settings) as pool, pool.connection() as conn:
+            yield conn
 
 
 class _ServedClientCtx:
@@ -170,9 +193,18 @@ class _ServedClientCtx:
         return self._client_ctx(*args, **kwargs)
 
 
+def _database_behind(client_ctx: Callable[..., AbstractAsyncContextManager[Any]]) -> FakeSkeletonPg:
+    """The fake database ``client_ctx`` serves, else a new one: the live tables where they are given, no table
+    where not."""
+    if isinstance(client_ctx, _ServedClientCtx):
+        return client_ctx.pg
+    if real_pg_given():
+        return FakeSkeletonPg(rest=_Part(_LivePool(client_ctx), frozenset(), ()))
+    return FakeSkeletonPg()
+
+
 def serve_skeleton_pg(monkeypatch: pytest.MonkeyPatch, pool: Any, *tables: str, claims: tuple[str, ...] = ()) -> None:
-    """Add ``pool``, serving ``tables`` and the statements that start with one of ``claims``, to the fake database
-    behind the skeleton's pool, which takes the real one's place where none stands."""
-    standing = pool_module.client_ctx
-    pg = standing.pg if isinstance(standing, _ServedClientCtx) else FakeSkeletonPg()
+    """Add ``pool``, serving ``tables`` and the statements that start with one of ``claims``, to the database behind
+    the skeleton's pool."""
+    pg = _database_behind(pool_module.client_ctx)
     monkeypatch.setattr(pool_module, "client_ctx", _ServedClientCtx(pg.serving(pool, *tables, claims=claims)))

@@ -12,6 +12,7 @@ from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
+from .._env_gated_tiers import require_real_pg
 from ..runs.conftest import FakeRunIndexPg, serve_fake_run_index_pg
 from ..tool_meta.conftest import FakeToolMetaPg, serve_fake_tool_meta_pg
 from ..versioning.conftest import FakeVersioningPg, serve_fake_versioning_pg
@@ -75,6 +76,16 @@ async def test_a_statement_over_a_table_no_part_serves_is_refused_by_its_words()
     async with skeleton_reading(None) as conn:
         with pytest.raises(AssertionError, match="no part of the fake database serves: 'SELECT 1 FROM gadgets'"):
             await conn.execute("SELECT 1 FROM gadgets")
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("tables")
+async def test_under_a_live_postgres_a_statement_no_part_serves_runs_on_it() -> None:
+    require_real_pg("a table no part of the fake database serves")
+    async with skeleton_transaction() as conn:
+        await conn.execute("DELETE FROM tool_meta WHERE tool_name = %s", ("alerts",))
+        cur = await conn.execute("SELECT relname FROM pg_class WHERE relname = %s", ("pg_class",))
+        assert await cur.fetchone() == ("pg_class",)
 
 
 async def test_a_part_served_later_answers_for_its_tables_until_its_own_test_s_patch_ends(
