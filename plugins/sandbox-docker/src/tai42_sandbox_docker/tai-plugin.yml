@@ -2,14 +2,14 @@ spec_version: 1
 namespace: tai42
 name: sandbox-docker
 package: tai42-sandbox-docker
-version: 9.0.1
+version: 10.0.0
 description: >-
   Docker sandbox provider for the TAI ecosystem — per-session containers on a
   remote engine over the Docker Engine API.
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/sandbox-docker
-contract: '>=46.0,<47'
+contract: '>=47.0,<48'
 categories:
   - execution
 tags:

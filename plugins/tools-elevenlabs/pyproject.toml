@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-tools-elevenlabs"
-version = "2.0.1"
+version = "3.0.0"
 description = "ElevenLabs speech-to-text tool for the TAI ecosystem: one manifest-loaded REST tool that takes the address of a sound file and returns the text spoken in it."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -27,10 +27,10 @@ dependencies = [
     # The pure interface contract these tools register through — the tai42_app
     # handle and the tool facet.
     # The release rewrites the contract floor.
-    "tai42-contract>=46.0,<47",
+    "tai42-contract>=47.0,<48",
     # Leaf helpers: settings machinery (TaiBaseSettings / settings_cache) and the
     # curl client the ElevenLabs REST module wires to.
-    "tai42-kit[curl]>=44.0,<45",
+    "tai42-kit[curl]>=45.0,<46",
     # Imported directly in the settings class: field modelling.
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",
