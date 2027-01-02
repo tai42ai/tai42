@@ -12,21 +12,20 @@ import pytest
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.activation import ActivationNotAnnouncedError
+from tai42_skeleton.operations.presets.versions import rollback_preset, save_version
 
 from .conftest import _create, _manifest
 
 
 async def _save(name: str, **over: Any) -> dict[str, Any]:
-    return await preset_ops.save_version(
-        name=name, fixed_kwargs=over.get("fixed_kwargs"), description=over.get("description")
-    )
+    return await save_version(name=name, fixed_kwargs=over.get("fixed_kwargs"), description=over.get("description"))
 
 
 async def _rollback(name: str, version: int) -> dict[str, Any]:
-    return await preset_ops.rollback_preset(name=name, version=version)
+    return await rollback_preset(name=name, version=version)
 
 
 class _Recorder:
@@ -117,9 +116,7 @@ def test_the_fleet_is_told_before_the_cascades_run(versioning_pg, monkeypatch: p
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    "refusal", [RuntimeError("the records are locked"), preset_ops.BadRequestError("the records are locked")]
-)
+@pytest.mark.parametrize("refusal", [RuntimeError("the records are locked"), BadRequestError("the records are locked")])
 def test_a_raising_cascade_is_an_owed_completion_and_the_version_stands(versioning_pg, refusal: Exception) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):

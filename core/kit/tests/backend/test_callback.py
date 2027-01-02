@@ -22,9 +22,9 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import ResumeBuffered, ResumeHandedOff, SuspendedInteraction
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PRESET_KIND
+from tai42_contract.retry import RetryLevel
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import RetryLevel
 
 from tai42_kit.backend import CallbackSchema, callback_execution, carry_forwarded_fire, prepare_backend_kwargs
 from tai42_kit.backend.settings import BackendDispatchSettings

@@ -52,7 +52,8 @@ from tai42_contract.errors import UnavailableError
 from tai42_skeleton.app.graceful_exit import depart
 
 if TYPE_CHECKING:
-    from tai42_skeleton.app.bus import ExitHold, WorkerBus
+    from tai42_skeleton.app.bus.exit_latch import ExitHold
+    from tai42_skeleton.app.bus.worker_bus import WorkerBus
 
 logger = logging.getLogger(__name__)
 
@@ -122,13 +123,13 @@ class WriterExitScope:
         change under the scope: a later change, or the roll of one, reuses it. A process that does
         not own its exit (a forked job child) holds none. The hold is taken in one step with the
         check that the worker has not decided to leave
-        (:meth:`~tai42_skeleton.app.bus.WorkerBus.defer_exit_unless_departing`): a worker that has
+        (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.defer_exit_unless_departing`): a worker that has
         begins no change and raises :class:`WorkerLeavingError`, so the change is refused before it
         validates, persists or broadcasts anything, and the caller retries on a worker that is not
         leaving. Raises ``RuntimeError`` once the scope is closed: the edge already answered, so no
         one would release the hold.
         """
-        from tai42_skeleton.app.bus import ExitRefusal
+        from tai42_skeleton.app.bus.exit_latch import ExitRefusal
 
         if not self._open:
             raise RuntimeError(f"writer exit: {change} began after its edge already answered")

@@ -15,7 +15,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.tools import BaseTool
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 
-from tai42_kit.utils.data.argument_schema import ArgumentSchema
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema
 from tai42_kit.utils.data.recorded_arguments import recorded_arguments, recorded_arguments_text
 
 __all__ = ["RecordedToolCalls"]

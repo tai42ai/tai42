@@ -33,12 +33,11 @@ from tai42_kit.time_testing import poll_until, wait_reached
 import tai42_skeleton.db.locks as locks_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError
-from tai42_skeleton.operations import presets as preset_ops
-from tai42_skeleton.operations.presets.create import PresetSeedRefusedError
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.presets.create import PresetSeedRefusedError, _apply_one_seed, apply_preset_seeds
 from tai42_skeleton.presets.seeds import PresetSeedRegistry
 from tai42_skeleton.presets.store import PresetStoreView
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
 from .._fakes.advisory_locks import FakeAdvisoryLocks
@@ -127,7 +126,7 @@ def test_fresh_boot_creates_seed_live_and_applies_tool_meta(versioning_pg) -> No
             )
             instance.app.presets.register_seed(seed)
 
-            await preset_ops.apply_preset_seeds()
+            await apply_preset_seeds()
 
             # The preset exists in the store...
             record = await instance.app.presets.store.get_preset("echo_default")
@@ -166,9 +165,9 @@ def test_rerun_is_a_noop(versioning_pg) -> None:
             )
             instance.app.presets.register_seed(seed)
 
-            await preset_ops.apply_preset_seeds()
-            await preset_ops.apply_preset_seeds()
-            await preset_ops.apply_preset_seeds()
+            await apply_preset_seeds()
+            await apply_preset_seeds()
+            await apply_preset_seeds()
 
             # No new version was saved across re-runs — the preset is present, so the applier
             # is a pure no-op.
@@ -191,7 +190,7 @@ def test_a_seed_is_the_deployment_s_and_shared_with_everyone_with_no_acting_prin
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app.presets.register_seed(PresetSeed(name="echo_default", description="d", base_tool="echo"))
-            await preset_ops.apply_preset_seeds()
+            await apply_preset_seeds()
             ownership = await instance.app.presets.store.preset_ownership("echo_default")
             assert (ownership.owner, ownership.visibility, ownership.shared_with, ownership.enabled) == (
                 "deployment",
@@ -226,7 +225,7 @@ def test_blank_display_name_seed_refused_loudly(versioning_pg) -> None:
                     r"display_name must not be blank$"
                 ),
             ):
-                await preset_ops.apply_preset_seeds()
+                await apply_preset_seeds()
 
             # Neither the preset nor a label was persisted.
             with pytest.raises(PresetNotFoundError):
@@ -254,7 +253,7 @@ def test_sibling_create_dedup_loads_seed_into_local_registry(versioning_pg, monk
             # tool-registry register never fanned out to THIS worker. Model that by
             # creating the seed, then tearing down only this worker's local registration —
             # the store row stays, the live tool does not.
-            await preset_ops.apply_preset_seeds()
+            await apply_preset_seeds()
             await instance.app.preset_manager.remove("echo_default")
             assert not instance.app.preset_manager.is_registered("echo_default")
             assert "echo_default" not in await instance.app.tools.get_tools()
@@ -274,7 +273,7 @@ def test_sibling_create_dedup_loads_seed_into_local_registry(versioning_pg, monk
 
             monkeypatch.setattr(PresetStoreView, "preset_ownership", flaky_preset_ownership)
 
-            await preset_ops._apply_one_seed(seed)
+            await _apply_one_seed(seed)
 
             # The local-load guard bound the store-active version into THIS worker's
             # registry — the seed is callable on first boot, before any reload.
@@ -305,14 +304,14 @@ def test_present_but_unregistered_seed_loaded_by_guard(versioning_pg) -> None:
             # so the opening presence check SUCCEEDS (row present) yet the tool is not live
             # here. Model it by creating the seed then tearing down only this worker's local
             # registration — the store row stays.
-            await preset_ops.apply_preset_seeds()
+            await apply_preset_seeds()
             await instance.app.preset_manager.remove("echo_default")
             assert not instance.app.preset_manager.is_registered("echo_default")
             assert "echo_default" not in await instance.app.tools.get_tools()
 
             # The record the seed wrote is read → it ships nothing, and the guard binds the
             # active stored version so the seed is callable.
-            await preset_ops._apply_one_seed(seed)
+            await _apply_one_seed(seed)
             assert instance.app.preset_manager.is_registered("echo_default")
             assert "echo_default" in await instance.app.tools.get_tools()
             # No re-ship: still the single version.
@@ -367,9 +366,9 @@ def test_concurrent_appliers_keep_version_and_overlay(versioning_pg, seed_locks,
 
             monkeypatch.setattr(PostgresToolMetaStore, "delete_meta", parking_delete_meta)
 
-            second = asyncio.create_task(preset_ops._apply_one_seed(seed), name="applier-second")
+            second = asyncio.create_task(_apply_one_seed(seed), name="applier-second")
             await wait_reached(parked, "the second applier's park")
-            first = asyncio.create_task(preset_ops._apply_one_seed(seed), name="applier-first")
+            first = asyncio.create_task(_apply_one_seed(seed), name="applier-first")
             await first
             first_done.set()
             await second
@@ -414,11 +413,11 @@ def test_operator_overlay_edit_survives_reapply(versioning_pg) -> None:
                 tool_meta=PresetSeedToolMeta(display_name="Echo Bot", tags=["featured"]),
             )
             instance.app.presets.register_seed(seed)
-            await preset_ops.apply_preset_seeds()
+            await apply_preset_seeds()
 
             await instance.app.tool_meta.store.merge_meta("echo_default", patch={"display_name": "Operator Label"})
 
-            await preset_ops.apply_preset_seeds()
+            await apply_preset_seeds()
 
             meta = await instance.app.tool_meta.store.get_meta("echo_default")
             assert meta is not None
@@ -515,7 +514,7 @@ def test_store_off_visible_skip_no_raise(monkeypatch, caplog) -> None:
             instance.app.presets.register_seed(seed)
 
             with caplog.at_level(logging.INFO, logger=_SEED_LOGGER):
-                await preset_ops.apply_preset_seeds()  # no raise
+                await apply_preset_seeds()  # no raise
 
             assert "echo_default" not in await instance.app.tools.get_tools()
             assert any(
@@ -544,7 +543,7 @@ def test_invalid_seed_raises_loudly(versioning_pg) -> None:
                     r"'no_such_tool' — base tool 'no_such_tool' is not a registered tool$"
                 ),
             ):
-                await preset_ops.apply_preset_seeds()
+                await apply_preset_seeds()
 
             # Nothing was persisted for the rejected seed.
             with pytest.raises(PresetNotFoundError):
@@ -565,7 +564,7 @@ def test_a_seed_with_an_output_map_creates_the_mapped_preset(versioning_pg) -> N
             )
             instance.app.presets.register_seed(seed)
 
-            await preset_ops.apply_preset_seeds()
+            await apply_preset_seeds()
 
             assert await instance.app.tools.run_tool("echo_loud", {}) == "HELLO"
             assert (await instance.app.presets.store.get_active_body("echo_loud")).output_map == "ascii_upcase"
@@ -582,7 +581,7 @@ def test_a_seed_brings_its_conversions(versioning_pg) -> None:
                 PresetSeed(name="echo_file", description="d", base_tool="echo", conversions=[line])
             )
 
-            await preset_ops.apply_preset_seeds()
+            await apply_preset_seeds()
 
             assert (await instance.app.presets.store.get_active_body("echo_file")).conversions == [line]
 
@@ -602,7 +601,7 @@ def test_a_seed_whose_map_the_create_path_refuses_raises_loudly(versioning_pg) -
                     r"an input map needs an input schema that describes what the caller sends$"
                 ),
             ):
-                await preset_ops.apply_preset_seeds()
+                await apply_preset_seeds()
             with pytest.raises(PresetNotFoundError):
                 await instance.app.presets.store.get_preset("echo_unpaired")
 
@@ -620,7 +619,7 @@ def test_a_seed_whose_fixed_kwargs_hold_the_mask_is_refused_by_name(versioning_p
             with pytest.raises(
                 PresetSeedRefusedError, match=r"^preset seed 'masked' cannot .*/units .*send the value itself$"
             ):
-                await preset_ops.apply_preset_seeds()
+                await apply_preset_seeds()
             with pytest.raises(PresetNotFoundError):
                 await instance.app.presets.store.get_preset("masked")
 
@@ -645,7 +644,7 @@ def test_a_seed_bound_to_a_state_that_does_not_exist_is_refused_by_name(versioni
                 PresetSeedRefusedError,
                 match=r"^preset seed 'echo_bound' cannot be created: preset 'echo_bound' over base tool 'echo' — ",
             ) as caught:
-                await preset_ops.apply_preset_seeds()
+                await apply_preset_seeds()
             assert isinstance(caught.value.__cause__, RecordOutOfReachError)
 
     asyncio.run(run())
@@ -663,7 +662,7 @@ def test_a_seed_whose_name_a_tool_holds_is_refused_by_name(versioning_pg) -> Non
                     r"weather is taken by the manifest entry fx$"
                 ),
             ):
-                await preset_ops.apply_preset_seeds()
+                await apply_preset_seeds()
 
     asyncio.run(run())
 
@@ -690,9 +689,9 @@ def test_a_seed_has_its_display_fields_after_a_first_start_that_failed(versionin
 
                     failing.setattr(PostgresToolMetaStore, write, database_gone)
                 with pytest.raises(RuntimeError, match="the database is gone"):
-                    await preset_ops.apply_preset_seeds()
+                    await apply_preset_seeds()
 
-            await preset_ops.apply_preset_seeds()
+            await apply_preset_seeds()
 
             meta = await instance.app.tool_meta.store.get_meta("echo_default")
             assert meta is not None

@@ -22,7 +22,6 @@ from tai42_contract.access_control.models import AccessPolicy
 from tests._fakes.person_limits import MemoryPersonLimits, install_person_limits
 from tests._route_door import TEST_ROUTES_DOOR
 
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import (
     api_key_lifecycle,
     management,
@@ -48,17 +47,13 @@ from tai42_skeleton.app.route_registry.scan import _SpecApp
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.channels.notifications_sink import read_notifications, record_notification
 from tai42_skeleton.media_formats.referees import media_conversion_referee
-from tai42_skeleton.operations import (
-    BadRequestError,
-    ConflictError,
-    ForbiddenError,
-    NotFoundError,
-    register_operation_route,
-)
 from tai42_skeleton.operations import principals as principals_ops
 from tai42_skeleton.operations._authority import Caller
+from tai42_skeleton.operations.adapter import register_operation_route
 from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity

@@ -13,9 +13,9 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.custom.entry import custom_connector_entry
 from tai42_skeleton.connectors.providers import registry
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations import connector_vendor_app as vendor_ops
 from tai42_skeleton.operations.connector_discovery import discover_or_refuse, probe_or_refuse
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 
 from ..client_store_fake import FakeClientStore
 from ..conftest import ACME_ISSUER, form_way, make_discovered_descriptor, make_form_stdio_descriptor

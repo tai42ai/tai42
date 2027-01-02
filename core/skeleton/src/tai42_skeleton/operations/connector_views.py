@@ -55,7 +55,7 @@ from tai42_skeleton.connectors.store.catalog_store import fetch_categories
 from tai42_skeleton.connectors.store.listing_store import read_connector_listings
 from tai42_skeleton.connectors.store.mounted_settings_store import read_mounted_settings
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.manifest import selection_admits
 from tai42_skeleton.operations._authority import resolve_caller
 from tai42_skeleton.operations.connector_store_gate import connector_store_refusals
@@ -82,7 +82,7 @@ from tai42_skeleton.operations.response_models.connectors import (
     SubServiceView,
     WayFieldView,
 )
-from tai42_skeleton.ownership import acting_owns, records_permitting_principal
+from tai42_skeleton.ownership.check import acting_owns, records_permitting_principal
 from tai42_skeleton.variables.store import read_variables
 
 

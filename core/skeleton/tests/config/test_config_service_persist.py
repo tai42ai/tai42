@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+from tai42_skeleton.app.bus.models import LocalApplyResult, OpOutcome
 from tai42_skeleton.config.service.results import BroadcastStart, BuiltGeneration, PersistedChange
 
 from .._worker_bus import enable_bus

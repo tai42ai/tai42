@@ -16,7 +16,7 @@ from tai42_skeleton.states.archived_rows import AttachmentRow, DeclarationRow, T
 from tai42_skeleton.states.service.functions import StoredAttachedPrograms, input_programs
 
 if TYPE_CHECKING:
-    from tai42_skeleton.states.service import StatesService
+    from tai42_skeleton.states.service.service import StatesService
 
 __all__ = ["restored_library"]
 

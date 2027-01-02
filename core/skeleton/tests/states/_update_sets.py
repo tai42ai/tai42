@@ -14,7 +14,7 @@ import pytest
 from tai42_contract.states import StateAttach, StateBinding, StateUpdate
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 CLOSE_PROGRAM = 'if $record.closed then error("closed already") else [{op: "set", path: ["closed"], value: true}] end'
 CLOSING = StateUpdate(jq=TemplatedText(content=CLOSE_PROGRAM))

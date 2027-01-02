@@ -26,8 +26,8 @@ from tai42_contract.agent_kinds import (
 )
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, AskAnswer, ParkResumeUnauthorizedError
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import StateContext
-from tai42_contract.tools import RetryLevel
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils.state_context import state_context

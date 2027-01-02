@@ -1,8 +1,7 @@
 """The attribution store over an in-memory fake Postgres.
 
 A ``FakeMarketplacePg`` models the single ``marketplace_installs`` table and
-interprets the store's exact SQL by normalized prefix, monkeypatched in over the
-pooled ``client_ctx``. It covers the upsert-on-conflict, get hit/miss, delete
+interprets the store's exact SQL by normalized prefix. It covers the upsert-on-conflict, get hit/miss, delete
 True/False, list ordering, and the ``spec`` / ``repository_url`` / ``tag`` /
 ``artifact_ref`` / ``sha256`` / ``contract_version`` / ``skeleton_version``
 round-trips (github carries the pin columns, pypi keeps them NULL; every write
@@ -11,6 +10,7 @@ carries the core-version stamps).
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -18,10 +18,10 @@ from typing import Any
 import pytest
 from tai42_kit.clients.impl.postgres import Json
 
-from tai42_skeleton.marketplace import store as store_module
 from tai42_skeleton.marketplace.store import MarketplaceInstallStore
 
-from .._fakes.client_ctx import serve_fake_postgres
+from .._deployment_settings import turn_default_database_on
+from .._fakes.skeleton_pg import serve_skeleton_pg
 
 
 def _unwrap(value: Any) -> Any:
@@ -112,6 +112,15 @@ class _FakeConn:
     async def set_autocommit(self, value: bool) -> None:
         self.autocommit = value
 
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        before = {ref: dict(row) for ref, row in self._pg.rows.items()}
+        try:
+            yield
+        except BaseException:
+            self._pg.rows = before
+            raise
+
     def cursor(self) -> _FakeCursor:
         return _FakeCursor(self._pg)
 
@@ -157,7 +166,8 @@ class FakeMarketplacePg:
 @pytest.fixture
 def pg(monkeypatch: pytest.MonkeyPatch) -> FakeMarketplacePg:
     fake = FakeMarketplacePg()
-    serve_fake_postgres(monkeypatch, store_module, _FakePool(fake))
+    turn_default_database_on(monkeypatch)
+    serve_skeleton_pg(monkeypatch, _FakePool(fake), "marketplace_installs")
     return fake
 
 

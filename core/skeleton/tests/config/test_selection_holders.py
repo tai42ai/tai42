@@ -29,9 +29,9 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.backup.sections import _import_env, _import_manifest
 from tai42_skeleton.config.service.selection_holders import refuse_held_unpicks, unpick_holders
 from tai42_skeleton.config.service.service import ConfigService
-from tai42_skeleton.operations import BadRequestError, ConflictError, UpstreamError
 from tai42_skeleton.operations import config as config_ops
 from tai42_skeleton.operations import settings_profiles as profile_ops
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, UpstreamError
 from tai42_skeleton.operations.holders import JudgedConfig
 from tai42_skeleton.operations.manifest import runtime as runtime_ops
 from tai42_skeleton.operations.manifest import secret_env as secret_env_ops
@@ -411,7 +411,7 @@ async def test_the_states_referee_refuses_a_tool_held_only_by_state_records(
 ) -> None:
     from tai42_skeleton.app import tool_referees
     from tai42_skeleton.states import db as states_db
-    from tai42_skeleton.states.store import PostgresStatesStore
+    from tai42_skeleton.states.store.store import PostgresStatesStore
 
     async def count(_store: Any, kind: str, names: list[str]) -> dict[str, int]:
         return {"acme__send": 3} if kind == "tool" and "acme__send" in names else {}
@@ -810,7 +810,7 @@ async def test_an_env_write_that_keeps_the_selection_passes_without_a_listing(ma
     ],
 )
 def test_each_selection_write_door_declares_409_502_and_503(op: Any) -> None:
-    from tai42_skeleton.operations import operation_metadata_of
+    from tai42_skeleton.operations.decorator import operation_metadata_of
 
     declared = set(operation_metadata_of(op).error_classes)
     assert {ConflictError, UpstreamError, UnavailableError} <= declared
@@ -962,13 +962,13 @@ def test_each_http_door_answers_409_with_the_holders(world: _World, door_index: 
 @pytest.fixture
 def store_less_world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
     """No skeleton database: the stored presets read empty and opening the versioned store fails the test."""
-    import tai42_skeleton.versioning.store as store_module
+    import tai42_skeleton.db.pool as pool_module
 
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
 
     forbid_client_ctx = client_ctx_raising(AssertionError, "versioned store opened with no skeleton database")
 
-    monkeypatch.setattr(store_module, "client_ctx", forbid_client_ctx)
+    monkeypatch.setattr(pool_module, "client_ctx", forbid_client_ctx)
     instance.app._rename_referee_registry.reset()
     world = _World(monkeypatch, stored_bodies=False)
     world.store.manifest = {"mcp": [_entry(include=["acme__send", "acme__read"])]}

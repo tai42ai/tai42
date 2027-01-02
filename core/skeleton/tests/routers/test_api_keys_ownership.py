@@ -15,10 +15,10 @@ from tai42_kit.access_control import registry
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.routers.api_keys as router
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.operations._authority import resolve_caller
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity

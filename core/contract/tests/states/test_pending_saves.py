@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from tai42_contract.errors import ErrorKind, error_kind
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import (
     ApplyResult,
     DeferredCallRefusedError,
@@ -24,7 +25,6 @@ from tai42_contract.states import (
     StateUnit,
     UnitCommitResult,
 )
-from tai42_contract.tools import RetryLevel
 
 from .._refusals import assert_frozen
 

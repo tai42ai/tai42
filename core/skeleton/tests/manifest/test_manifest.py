@@ -49,9 +49,6 @@ def test_post_init_builds_derived_maps():
     # tools_list aggregates includes across tools + mcp.
     assert m.tools_list == {"add", "sub", "search"}
 
-    # module -> title lookup.
-    assert m.tools_module_title_map["pkg.math_tools"] == "Math"
-
 
 def test_should_include_tool_respects_include_list():
     m = _manifest()

@@ -13,7 +13,8 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.my_things import list_my_things as _list_my_things_op
 from tai42_skeleton.operations.team_things import disable_team_thing as _disable_team_thing_op
 from tai42_skeleton.operations.team_things import enable_team_thing as _enable_team_thing_op

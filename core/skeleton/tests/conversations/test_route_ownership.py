@@ -17,8 +17,8 @@ from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.operations import operation_metadata_of
 from tai42_skeleton.operations.conversations import route_registration
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.ownership import principal_end
 from tai42_skeleton.ownership.end_rows import WorksOn
 from tai42_skeleton.ownership.team_things import list_team_things

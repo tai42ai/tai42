@@ -164,3 +164,8 @@ class WebRedisSettings(RedisConnectionSettings):
 def web_redis_settings() -> WebRedisSettings:
     """The cached Redis settings of the plugin-owned store."""
     return WebRedisSettings()
+
+
+def store_configured() -> bool:
+    """Whether the plugin-owned store is configured on this deployment."""
+    return bool(web_redis_settings().redis_url)

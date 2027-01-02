@@ -24,16 +24,14 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_WITHDRAWN,
     AnswerFormat,
-    DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
     reset_resume_continuation_tool,
     set_resume_continuation_tool,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_contract.tools import RunDelivery, run_delivery
+from tai42_contract.tools import DeliveryAddress, RunDelivery, run_delivery
 
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_surface, roles
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.store import access_control_store
@@ -48,6 +46,7 @@ from tai42_skeleton.interactions.ask.park import resolve_async_continuation
 from tai42_skeleton.interactions.giveup_delivery import deliver_park_giveup
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.run_completion import run_completion_id
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._fakes.access_control_gate import set_access_control, set_execution_gate
 from .._fakes.caller_identity import hold_keys_without_store

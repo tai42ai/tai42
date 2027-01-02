@@ -20,7 +20,6 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_SUCCEEDED,
     AnswerFormat,
     DeferredBinding,
-    DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
 )
@@ -33,6 +32,7 @@ from tai42_contract.states import (
     SubjectCandidates,
 )
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import DeliveryAddress
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 
 from tai42_skeleton.app import instance as app_instance

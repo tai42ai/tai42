@@ -21,7 +21,8 @@ from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
-from tai42_skeleton.states.store import PostgresStatesStore, make_cursor
+from tai42_skeleton.states.store.cursors import make_cursor
+from tai42_skeleton.states.store.store import PostgresStatesStore
 from tai42_skeleton.states.store.writes import DerivedOps
 
 from .._env_gated_tiers import require_real_pg

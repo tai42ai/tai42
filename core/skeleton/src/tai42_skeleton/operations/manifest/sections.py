@@ -11,16 +11,17 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from tai42_contract.app.responses import ApplyResponse
 from tai42_contract.errors import UnavailableError
+from tai42_contract.responses import ApplyResponse
 
 from tai42_skeleton.app.boot_rules import translate_config_invariants
 from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.connectors.managed_listing import MountedServer
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, UpstreamError, operation
 from tai42_skeleton.operations._broadcast import apply_response
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, UpstreamError
 
 from .models import (
     AgentsEntriesAdd,

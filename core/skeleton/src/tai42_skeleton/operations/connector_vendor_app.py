@@ -29,9 +29,10 @@ from tai42_skeleton.connectors.providers.registry import (
 )
 from tai42_skeleton.connectors.store import client_store
 from tai42_skeleton.connectors.store.client_store import StoredClient
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, operation
 from tai42_skeleton.operations.connector_discovery import discover_or_refuse, resource_or_refuse
 from tai42_skeleton.operations.connector_store_gate import connector_store_refusals, require_connector_store
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 
 logger = logging.getLogger(__name__)
 

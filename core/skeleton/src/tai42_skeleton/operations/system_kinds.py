@@ -9,7 +9,7 @@ webhook verifiers, config, studio plugins), as computed by
 from __future__ import annotations
 
 from tai42_skeleton.app.kind_status import collect_kind_status
-from tai42_skeleton.operations import operation
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.response_models.system_kinds import SystemKindsListing
 
 

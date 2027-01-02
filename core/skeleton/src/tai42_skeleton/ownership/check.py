@@ -38,6 +38,8 @@ from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import acting_key, bound_identity
 from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.operations.limits import effective
+from tai42_skeleton.operations.limits.person import NO_PRINCIPAL_ACTS, PersonNotFoundError
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,19 +229,13 @@ async def check_share_with(share_with: Sequence[PrincipalId] | Literal["*"] | No
 
 
 async def _check_sharing_with_everyone() -> None:
-    """Assert a member shares, signed in, their setting on.
-
-    The limits are imported at call time: their doors reach this module back through the stored files.
-    """
-    from tai42_skeleton.operations.limits.effective import effective_limits
-    from tai42_skeleton.operations.limits.person import NO_PRINCIPAL_ACTS, PersonNotFoundError
-
+    """Assert a member shares, signed in, their setting on."""
     if acting_key() is not None:
         raise KeySharesWithEveryoneError
     member = acting_principal()
     if member is None:
         raise OperationFailedError(NO_PRINCIPAL_ACTS)
-    if (await effective_limits(member)).values.share_with_everyone:
+    if (await effective.effective_limits(member)).values.share_with_everyone:
         return
     row = await access_control_store().get_principal(member)
     if row is None:

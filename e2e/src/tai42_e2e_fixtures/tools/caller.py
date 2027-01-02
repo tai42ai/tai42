@@ -58,7 +58,7 @@ async def held_route_park(marker: str) -> object:
     from datetime import UTC, datetime, timedelta
 
     from tai42_kit.utils.state_context import current_state_context
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     context = current_state_context()
     candidates = context.addressed_subjects() if context is not None else None
@@ -102,7 +102,7 @@ async def held_ask(
     """
     from datetime import UTC, datetime, timedelta
 
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     with driving_as(continuation="held_run_resume"):
         expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
@@ -176,7 +176,8 @@ async def held_run_resume(interaction_id: str, ask_result: Any, answered_by: str
     from tai42_contract.tools import current_call_chain
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
-    from tai42_skeleton.interactions import InteractionStore, interactions_settings
+    from tai42_skeleton.interactions.settings import interactions_settings
+    from tai42_skeleton.interactions.store import InteractionStore
 
     resumed = resumed_with(ask_result)
     answer = resumed.answer

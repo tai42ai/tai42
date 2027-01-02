@@ -25,9 +25,9 @@ from tai42_kit.utils.render import SchemaBodyError
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.extensions.builtin.ask_external import ask_external
-from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions.ask import validate as validate_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 
 from .._deployment_settings import set_public_base_url

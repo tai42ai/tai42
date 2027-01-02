@@ -6,7 +6,8 @@ from typing import Literal, cast
 
 from pydantic import BaseModel
 
-from tai42_skeleton.operations import NotSupportedError, operation
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.publications.kinds import installed_page_kinds
 from tai42_skeleton.publications.publishing_read import publishing_facts
 from tai42_skeleton.settings.public_base_url import public_base_url_settings

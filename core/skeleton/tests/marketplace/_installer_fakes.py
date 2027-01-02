@@ -23,7 +23,7 @@ from tai42_contract.plugins import PluginSpec
 from tai42_kit.utils.data import dump_manifest, parse_manifest_expanded
 from tests._fakes.plugin_environment_dists import lay_layer_requirements, lay_server_requirement
 
-from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerResult
+from tai42_skeleton.app.bus.models import FleetResult, OpOutcome, WorkerResult
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.service.results import ApplyResult, BuiltGeneration, PersistedChange

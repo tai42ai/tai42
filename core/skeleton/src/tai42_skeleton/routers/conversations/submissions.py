@@ -175,7 +175,7 @@ async def send_conversation_message(request: Request) -> Response:
 
     wait_seconds = 0 if message.wait_seconds is None else message.wait_seconds
 
-    from tai42_skeleton.conversations import submit_api_message
+    from tai42_skeleton.conversations.turn.api_door import submit_api_message
 
     try:
         result = await submit_api_message(
@@ -246,7 +246,7 @@ async def send_conversation_event(request: Request) -> Response:
     except BadRequestError as exc:
         return _error(exc.message, 400)
 
-    from tai42_skeleton.conversations import submit_event
+    from tai42_skeleton.conversations.turn.event_door import submit_event
 
     try:
         result = await submit_event(

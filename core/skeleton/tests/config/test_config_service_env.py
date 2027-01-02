@@ -20,7 +20,7 @@ import pytest
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.bus.models import WorkerKind
 from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleError, RecycleReport, RecycleRow, RecycleStop
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.errors import OrphanEnvWriteError

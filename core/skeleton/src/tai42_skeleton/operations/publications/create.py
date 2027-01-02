@@ -12,15 +12,15 @@ from tai42_contract.publications import (
 from tai42_contract.versioning.errors import DocumentExistsError
 from tai42_kit.utils.unset import without_unset
 
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     LimitReachedError,
     NotSupportedError,
     OperationFailedError,
-    operation,
 )
-from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.limits.count_lock import person_count_lock
 from tai42_skeleton.operations.limits.effective import EffectiveLimits, effective_limits
 from tai42_skeleton.operations.presets.versions import LEFT_OUT
@@ -32,8 +32,7 @@ from tai42_skeleton.operations.publications.settings_checks import (
     runs_as_fields,
 )
 from tai42_skeleton.operations.publications.views import PublicationView, publication_view
-from tai42_skeleton.ownership import owned_create
-from tai42_skeleton.ownership.standing import creating_owner
+from tai42_skeleton.ownership.standing import creating_owner, owned_create
 from tai42_skeleton.publications.bodies import APP_KIND, empty_body
 from tai42_skeleton.publications.names import check_name
 from tai42_skeleton.publications.ownership import count_owned_apps, count_owned_publications

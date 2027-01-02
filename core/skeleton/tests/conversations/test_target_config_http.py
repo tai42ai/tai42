@@ -21,7 +21,7 @@ from .fake_config_redis import FakeConfigRedis
 
 class _FakeTools:
     async def get_tool(self, key: str) -> object:
-        from tai42_skeleton.tools.binding import UnknownToolError
+        from tai42_skeleton.tools.binding.errors import UnknownToolError
 
         raise UnknownToolError(key)
 

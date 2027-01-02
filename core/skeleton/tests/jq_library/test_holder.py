@@ -22,8 +22,7 @@ from tai42_kit.utils.data.jq_library_provider import bound_view, pinned
 from tai42_kit.utils.data.jq_library_testing import provider_bound
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_first
 
-from tai42_skeleton.jq_library import StoredJqLibrary
-from tai42_skeleton.jq_library.holder import build_held_library, library_texts
+from tai42_skeleton.jq_library.holder import StoredJqLibrary, build_held_library, library_texts
 from tai42_skeleton.jq_library.places import template_name, uploaded_file_key
 from tai42_skeleton.jq_library.sources import LibrarySources
 from tai42_skeleton.jq_library.store import JqLibraryFile

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 import pytest
 from starlette.routing import Route
+from tai42_contract.app.facets.routing import RouteAction
 from tai42_kit.clients.testing import client_ctx_yielding
 from tests._route_door import TEST_ROUTES_DOOR
 
@@ -24,7 +25,6 @@ from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.route_registry.metadata import CORE_OWNER
 from tai42_skeleton.app.route_registry.registry import RouteRegistry
-from tai42_skeleton.app.route_registry.route_action import RouteAction
 from tai42_skeleton.interactions import callback_claim, served_media
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore

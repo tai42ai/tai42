@@ -12,8 +12,8 @@ from __future__ import annotations
 from typing import Any
 
 from starlette.requests import Request
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import StateSubject
-from tai42_contract.tools import RetryLevel
 
 from tai42_skeleton.operations.adapter import read_json_object, validate_body
 from tai42_skeleton.operations.errors import BadRequestError
@@ -26,7 +26,7 @@ async def read_tool_call(request: Request) -> dict[str, Any]:
     ``subject`` is the :class:`~tai42_contract.states.StateSubject` the run indexes an async park under. Raises
     :class:`BadRequestError` on invalid JSON, a non-object body, a missing/empty ``tool_name``, a non-object
     ``arguments``, a ``subject`` that is no valid :class:`~tai42_contract.states.StateSubject`, or a ``retry``
-    that names no :class:`~tai42_contract.tools.RetryLevel`.
+    that names no :class:`~tai42_contract.retry.RetryLevel`.
     """
     body = await read_json_object(request)
     name = body.get("tool_name", "")

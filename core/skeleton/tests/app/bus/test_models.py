@@ -7,8 +7,15 @@ import json
 
 import pytest
 
-from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerResult, presence_fresh
-from tai42_skeleton.app.bus.models import _beat_age_seconds, _decode, _merge_terminal
+from tai42_skeleton.app.bus.models import (
+    FleetResult,
+    OpOutcome,
+    WorkerResult,
+    _beat_age_seconds,
+    _decode,
+    _merge_terminal,
+    presence_fresh,
+)
 
 from .conftest import make_bus
 

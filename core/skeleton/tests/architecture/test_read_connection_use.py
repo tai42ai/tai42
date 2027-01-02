@@ -1,10 +1,11 @@
-"""A stand-alone Postgres read runs on ``read_connection``, never on a transactional ``pool.connection()``.
+"""A stand-alone Postgres read runs on ``read_connection``, never on a transactional connection.
 
 ``pool.connection()`` opens psycopg's implicit transaction, so a plain read pays a ``BEGIN`` and a
 ``COMMIT`` around its statements. Every function in the skeleton that opens ``pool.connection()``
 must therefore open ``conn.transaction()``, or run a statement that is not a plain ``SELECT`` (a
-write, a locking read), or be one of the named exceptions; a new stand-alone read on
-``pool.connection()`` fails here, naming the function.
+write, a locking read), or be one of the named exceptions; and a function that opens
+``skeleton_transaction()`` and holds statements must hold one that is not a plain ``SELECT``. A new
+stand-alone read on either fails here, naming the function.
 """
 
 from __future__ import annotations
@@ -19,8 +20,6 @@ _SKELETON_SRC = Path(tai42_skeleton.__file__).parent
 
 # Functions that open ``pool.connection()`` for a plain read on purpose.
 _EXCEPTIONS = {
-    # The run index's one cursor serves its index writes too.
-    ("runs/store.py", "_cursor"),
     # The liveness probes prove the ordinary connection path as it is.
     ("routers/health.py", "_ping_postgres"),
     ("cli/native/doctor_checks.py", "_probe_postgres"),
@@ -73,6 +72,13 @@ def _opens_pool_connection(node: ast.AST) -> bool:
     )
 
 
+def _opens_skeleton_transaction(node: ast.AST) -> bool:
+    return any(
+        isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "skeleton_transaction"
+        for sub in ast.walk(node)
+    )
+
+
 def _functions(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
     return [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
 
@@ -113,10 +119,17 @@ def _standalone_reads_of(tree: ast.Module, relative: str) -> list[str]:
         if opens_transaction or any(_NOT_A_PLAIN_SELECT.search(text) for text in sql):
             continue
         offenders.append(f"{relative}:{fn.lineno} {fn.name}")
+    offenders += [
+        f"{relative}:{fn.lineno} {fn.name}"
+        for fn in functions
+        if _opens_skeleton_transaction(fn)
+        and (sql := _sql_of(fn, constants, methods))
+        and not any(_NOT_A_PLAIN_SELECT.search(text) or text.startswith("SET ") for text in sql)
+    ]
     return offenders
 
 
-def _standalone_reads_on_pool_connection() -> list[str]:
+def _standalone_reads_in_a_transaction() -> list[str]:
     return [
         offender
         for path in sorted(_SKELETON_SRC.rglob("*.py"))
@@ -127,8 +140,10 @@ def _standalone_reads_on_pool_connection() -> list[str]:
 
 
 def test_every_standalone_read_runs_on_read_connection() -> None:
-    offenders = _standalone_reads_on_pool_connection()
-    assert offenders == [], "stand-alone reads on pool.connection() (use read_connection):\n" + "\n".join(offenders)
+    offenders = _standalone_reads_in_a_transaction()
+    assert offenders == [], "stand-alone reads in a transaction (use read_connection or skeleton_reading):\n" + (
+        "\n".join(offenders)
+    )
 
 
 def test_the_scan_sees_a_standalone_read() -> None:
@@ -158,3 +173,19 @@ def test_the_scan_reads_a_statement_through_the_constants_it_is_composed_from() 
         "        await conn.execute(_READ)\n"
     )
     assert _standalone_reads_of(tree, "things.py") == ["things.py:10 read"]
+
+
+def test_the_scan_sees_a_standalone_read_in_a_skeleton_transaction() -> None:
+    tree = ast.parse(
+        "async def read():\n"
+        "    async with skeleton_transaction() as conn:\n"
+        "        await conn.execute('SELECT 1 FROM things')\n"
+        "async def write():\n"
+        "    async with skeleton_transaction() as conn:\n"
+        "        await conn.execute('SELECT 1 FROM things')\n"
+        "        await conn.execute('DELETE FROM things')\n"
+        "async def handed_on():\n"
+        "    async with skeleton_transaction() as conn:\n"
+        "        await write_things_on(conn)\n"
+    )
+    assert _standalone_reads_of(tree, "things.py") == ["things.py:1 read"]

@@ -23,10 +23,11 @@ from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.access_control.user import restricted_identity
 from tai42_skeleton.app.admission import mark_current_request_drain_exempt
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.log import LoggedEvent, log_holds, read_events_after
 from tai42_skeleton.sessions.settings import sessions_settings
-from tai42_skeleton.sessions.store import read_record, sessions_read
+from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.streams import events_key, read_stream, stream_moved_past, stream_position
 
 #: The comment frame an empty stream block sends: no event and no ``id``.
@@ -86,7 +87,7 @@ class _KeyReach:
         self._foreign_turns: set[int] = set()
 
     async def _refresh(self) -> None:
-        async with sessions_read() as conn:
+        async with skeleton_reading(None) as conn:
             cursor = await conn.execute(_KEY_INPUTS_SQL, (self._session_id, self._key))
             self._inputs.update(input_id for (input_id,) in await cursor.fetchall())
         self._turns = await get_run_index_store().session_turns_of_key(self._session_id, self._key)

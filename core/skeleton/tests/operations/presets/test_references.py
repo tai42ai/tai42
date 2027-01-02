@@ -8,8 +8,10 @@ import asyncio
 import pytest
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import ConflictError, OperationFailedError
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import ConflictError, OperationFailedError
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.read import get_preset, list_presets, preset_referees
+from tai42_skeleton.operations.presets.rename import rename_preset
 from tai42_skeleton.operations.reference_graph import STORED_PRESET_UNREADABLE
 from tai42_skeleton.tools import holder_kinds
 
@@ -26,7 +28,7 @@ def test_uses_used_by_reference_chain(versioning_pg) -> None:
             await store_preset_body("composer", "plan_tool", {"plan": {"refs": ["leaf"]}})
             await store_preset_body("lonely", "weather", {"units": "x"})
 
-            rows = {r["name"]: r for r in await preset_ops.list_presets()}
+            rows = {r["name"]: r for r in await list_presets()}
             assert rows["composer"]["uses"] == ["leaf"]
             assert rows["composer"]["used_by"] == []
             assert rows["leaf"]["uses"] == []
@@ -79,7 +81,7 @@ def test_uses_excludes_self_and_non_preset_base_tools(versioning_pg) -> None:
             # the population, so ``uses`` is empty.
             await store_preset_body("selfref", "plan_tool", {"plan": {"refs": ["selfref", "weather"]}})
 
-            rows = {r["name"]: r for r in await preset_ops.list_presets()}
+            rows = {r["name"]: r for r in await list_presets()}
             assert rows["selfref"]["uses"] == []
             assert rows["selfref"]["used_by"] == []
 
@@ -92,8 +94,8 @@ def test_get_row_carries_same_references_as_list_row(versioning_pg) -> None:
             await store_preset_body("leaf", "weather", {"units": "v"})
             await store_preset_body("composer", "plan_tool", {"plan": {"refs": ["leaf"]}})
 
-            list_row = next(r for r in await preset_ops.list_presets() if r["name"] == "composer")
-            get_row = await preset_ops.get_preset(name="composer")
+            list_row = next(r for r in await list_presets() if r["name"] == "composer")
+            get_row = await get_preset(name="composer")
             assert get_row["uses"] == list_row["uses"] == ["leaf"]
             assert get_row["used_by"] == list_row["used_by"] == []
 
@@ -107,8 +109,8 @@ def test_used_by_matches_referees_op(versioning_pg) -> None:
             await store_preset_body("leaf", "weather", {"units": "v"})
             await store_preset_body("composer", "plan_tool", {"plan": {"refs": ["leaf"]}})
 
-            leaf_row = next(r for r in await preset_ops.list_presets() if r["name"] == "leaf")
-            holders = (await preset_ops.preset_referees(name="leaf", action="rename"))["holders"]
+            leaf_row = next(r for r in await list_presets() if r["name"] == "leaf")
+            holders = (await preset_referees(name="leaf", action="rename"))["holders"]
             assert leaf_row["used_by"] == [holder["name"] for holder in holders] == ["composer"]
 
     asyncio.run(run())
@@ -128,7 +130,7 @@ def test_declared_refs_feed_uses_and_used_by(versioning_pg) -> None:
             await store_preset_body("leaf", "weather", {"units": "v"})
             await store_preset_body("comp", "plan_tool", {"plan": {"refs": ["leaf"]}})
 
-            rows = {r["name"]: r for r in await preset_ops.list_presets()}
+            rows = {r["name"]: r for r in await list_presets()}
             assert rows["comp"]["uses"] == ["leaf"]
             assert rows["comp"]["used_by"] == []
             assert rows["leaf"]["uses"] == []
@@ -142,7 +144,7 @@ def test_declared_referee_blocks_rename_and_lists_in_referees(versioning_pg) -> 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("leaf", base_tool="weather", fixed_kwargs={"units": "v"})
-            await preset_ops.create_preset(
+            await create_preset(
                 name="comp",
                 base_tool="plan_tool",
                 description="d",
@@ -151,13 +153,13 @@ def test_declared_referee_blocks_rename_and_lists_in_referees(versioning_pg) -> 
                 output_schema=None,
             )
 
-            holders = (await preset_ops.preset_referees(name="leaf", action="rename"))["holders"]
+            holders = (await preset_referees(name="leaf", action="rename"))["holders"]
             assert holders == [
                 holder_kinds.PRESET.holder(name="comp", summary="preset 'comp' composes 'leaf'").model_dump()
             ]
             # The rename guard now sees the declared reference too.
             with pytest.raises(ConflictError, match="cannot be renamed"):
-                await preset_ops.rename_preset(name="leaf", new_name="leaf2")
+                await rename_preset(name="leaf", new_name="leaf2")
 
     asyncio.run(run())
 
@@ -166,7 +168,7 @@ def test_create_response_carries_declared_refs(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("leaf", base_tool="weather", fixed_kwargs={"units": "v"})
-            created = await preset_ops.create_preset(
+            created = await create_preset(
                 name="comp",
                 base_tool="plan_tool",
                 description="d",
@@ -187,7 +189,7 @@ def test_no_declaration_ignores_nested_config(versioning_pg) -> None:
             await store_preset_body("leaf", "weather", {"units": "v"})
             await store_preset_body("plainish", "weather", {"plan": {"refs": ["leaf"]}, "units": "z"})
 
-            rows = {r["name"]: r for r in await preset_ops.list_presets()}
+            rows = {r["name"]: r for r in await list_presets()}
             assert rows["plainish"]["uses"] == []
             assert rows["leaf"]["used_by"] == []
 
@@ -200,7 +202,7 @@ def test_declared_refs_extractor_raising_is_a_stored_preset_500(versioning_pg) -
             await store_preset_body("boom", "boom_tool", {})
             # The extractor raises; the listing refuses loudly, naming the stored preset.
             with pytest.raises(OperationFailedError) as caught:
-                await preset_ops.list_presets()
+                await list_presets()
             assert caught.value.message == (
                 "stored preset 'boom': tool_refs extractor of base tool 'boom_tool' raised RuntimeError"
             )
@@ -215,7 +217,7 @@ def test_declared_refs_non_string_entry_is_a_stored_preset_500(versioning_pg) ->
             await store_preset_body("comp", "plan_tool", {"plan": {"refs": [123]}})
             # A body the extractor refuses is unreadable, raised loudly naming the stored preset.
             with pytest.raises(OperationFailedError) as caught:
-                await preset_ops.list_presets()
+                await list_presets()
             assert caught.value.message == "stored preset 'comp': plan.refs entries must be strings"
             assert caught.value.extra == {"code": STORED_PRESET_UNREADABLE, "preset": "comp"}
 

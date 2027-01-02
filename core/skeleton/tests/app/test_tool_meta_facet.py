@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import BadRequestError, NotFoundError
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError
 from tai42_skeleton.routers import tool_meta as router
 
 from .._fakes.mcp_surface import clean_server

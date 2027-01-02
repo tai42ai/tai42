@@ -35,7 +35,8 @@ from tai42_skeleton.conversations.route_writes import (
     routed_identity,
     write_route,
 )
-from tai42_skeleton.ownership import acting_owns, owners_upsert
+from tai42_skeleton.ownership.check import acting_owns
+from tai42_skeleton.ownership.owner_write import owners_upsert
 
 #: The programs written against a tool's arguments and result, which a session target cannot read.
 _TOOL_PROGRAMS = ("start_expr", *TOOL_TARGET_ONLY_PROGRAMS, "reply_expr")

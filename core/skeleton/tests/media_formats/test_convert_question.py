@@ -11,8 +11,9 @@ from tai42_contract.states import StateContext
 from tai42_contract.tools import get_run_delivery_id
 from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.interactions import InteractionStore, parked_runs
+from tai42_skeleton.interactions import parked_runs
 from tai42_skeleton.interactions.settings import interactions_settings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.media_formats import convert
 from tai42_skeleton.states.context import state_context
 

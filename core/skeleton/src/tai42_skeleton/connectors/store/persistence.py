@@ -18,7 +18,7 @@ from tai42_contract.connectors.store import StoredConnection
 
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.session_ttl import session_ttl
-from tai42_skeleton.connectors.store import token_store
+from tai42_skeleton.connectors.store.redis_pg import token_store
 
 logger = logging.getLogger(__name__)
 

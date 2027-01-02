@@ -49,12 +49,12 @@ from tai42_skeleton.app.mount_map import bind_module
 from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.route_registry.scan import _SpecApp, load_api_routes
-from tai42_skeleton.authz import check
+from tai42_skeleton.authz.check import check
 from tai42_skeleton.authz.condition_view import bound_conditions_view
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.operations import OperationRegistry, operation
-from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.operations.registry import OperationRegistry
 
 from ..app._fixtures import synthetic_reach_plugin
 from ._auth_backend import TokenTableVerifier, auth_backend, authenticate_and_decide, http_connection

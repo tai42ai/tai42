@@ -303,13 +303,18 @@ async def test_message_missing_id_is_skipped_and_acked(
     # A message with no id is odd (Meta always sends one); in a batch it is logged
     # and skipped, and the POST is 200-acked — never a per-message 400 that would
     # abandon the batch's other messages.
-    payload = message_payload()
+    typed = "typed-by-a-person"
+    payload = message_payload(text=typed)
     del payload["entry"][0]["changes"][0]["value"]["messages"][0]["id"]
     with caplog.at_level("WARNING"):
         result = await handler(signed_request(payload))
     assert result.status_code == 200
     assert stub_app.conversations.accept_calls == []
-    assert any("missing a string id" in record.message for record in caplog.records)
+    assert (
+        f"whatsapp message of type 'text' to the number {PHONE_NUMBER_ID} is missing a string id; skipping"
+        in caplog.messages
+    )
+    assert typed not in "".join(repr(vars(record)) for record in caplog.records)
 
 
 async def test_signature_failure_short_circuits_before_bridge(

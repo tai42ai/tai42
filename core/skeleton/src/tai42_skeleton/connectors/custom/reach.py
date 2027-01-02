@@ -7,7 +7,7 @@ from collections.abc import Collection
 from tai42_contract.ownership import OwnedRecord, OwnershipAct, RecordDisabledError, RecordOutOfReachError
 
 from tai42_skeleton.connectors.custom.store import custom_connectors_ownership
-from tai42_skeleton.ownership import check_principal_act, records_permitting_principal
+from tai42_skeleton.ownership.check import check_principal_act, records_permitting_principal
 
 
 async def permitted_connectors(

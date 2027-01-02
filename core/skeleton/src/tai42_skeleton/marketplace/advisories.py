@@ -39,7 +39,7 @@ from pydantic import BaseModel, ConfigDict
 from tai42_kit.db import component_binding, component_store_configured, database_password_env
 
 from tai42_skeleton.app.epoch import start_periodic_loop
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.marketplace.client import RegistryClient
 from tai42_skeleton.marketplace.errors import ListingNotFoundError, RegistryResponseError
 from tai42_skeleton.marketplace.settings import marketplace_settings

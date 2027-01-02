@@ -22,7 +22,8 @@ from __future__ import annotations
 
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.operations.tools import list_tools as _list_tools_op
 from tai42_skeleton.operations.tools import reload_tool as _reload_tool_op

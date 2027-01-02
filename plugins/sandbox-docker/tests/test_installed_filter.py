@@ -10,7 +10,7 @@ import aiohttp
 import pytest
 from aiodocker.exceptions import DockerError
 from tai42_contract.sandbox import SandboxError
-from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch
 from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources
 from tai42_kit.sandbox import MARKER_NETWORK, MARKER_ROW, MARKER_SANDBOX, ComputeMarkers, put_reach_in_force
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy

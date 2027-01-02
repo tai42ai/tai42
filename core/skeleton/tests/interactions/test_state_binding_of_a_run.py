@@ -17,7 +17,6 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     DeferredBinding,
-    DeliveryAddress,
     InteractionRequest,
     RunEnd,
     RunEndRecord,
@@ -28,15 +27,15 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateAttach, StateBinding, StateSubject, StateUpdate
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
+from tai42_contract.tools import DeliveryAddress, RunDelivery, run_delivery, tool_call_frame
 
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions.ask.park import resolve_async_continuation
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.tools.door_run import door_run
 from tai42_skeleton.tools.state_binding import run_attaches

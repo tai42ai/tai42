@@ -15,7 +15,7 @@ import pytest
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import server as server_module
-from tai42_skeleton.tools.binding import ToolBinding
+from tai42_skeleton.tools.binding.facet import ToolBinding
 
 from ..._fakes.async_returning import async_returning
 from ..._fakes.function_tool import function_tool_running

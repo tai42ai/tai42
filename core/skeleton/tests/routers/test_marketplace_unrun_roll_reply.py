@@ -32,7 +32,8 @@ from tai42_skeleton.app.error_envelope import install_error_handlers
 from tai42_skeleton.marketplace import locks
 from tai42_skeleton.marketplace.errors import UnrunRollError
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
-from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.registry import OperationRegistry
 
 from .._fakes.bus import FakeBus
 from .._fakes.projected_tools import projected_operation_tools

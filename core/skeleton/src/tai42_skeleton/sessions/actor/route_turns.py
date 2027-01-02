@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import JsonValue
 from tai42_contract.sessions import SessionInput
-from tai42_kit.utils.data import current_user_of_record
+from tai42_kit.utils.data.jq_util import current_user_of_record
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import execution_identity_scope

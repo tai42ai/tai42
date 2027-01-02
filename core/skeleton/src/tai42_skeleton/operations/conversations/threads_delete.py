@@ -22,11 +22,11 @@ from tai42_skeleton.conversations.thread_ids import (
     parse_thread_id,
     person_thread_id,
 )
-from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
-from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
 from tai42_skeleton.operations.sessions.session_acts import close_refusal, close_refused
-from tai42_skeleton.states import states_store_configured
+from tai42_skeleton.states.db import states_store_configured
 
 from .backend import _require_backend, _thread_not_found
 from .listed_thread import _thread_named

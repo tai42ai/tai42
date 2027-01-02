@@ -32,8 +32,9 @@ from tai42_skeleton.config.service import validation
 from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.marketplace.env_apply import EnvWrite, apply_provides_change
 from tai42_skeleton.marketplace.unwind import _put_config_back
-from tai42_skeleton.operations import BadRequestError, versioning_gate
 from tai42_skeleton.operations import settings_profiles as profile_ops
+from tai42_skeleton.operations import versioning_gate
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.plugins.settings import HostedUiSettings
 from tai42_skeleton.settings_profiles.store import SettingsProfileStoreView
 

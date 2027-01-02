@@ -23,13 +23,14 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, Intera
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
-from tai42_skeleton.interactions import InteractionStore, continuation_due, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
+from tai42_skeleton.interactions import continuation_due, continuation_frame
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER, EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import interactions as ops
 
 from .._fakes.access_control_gate import set_execution_gate

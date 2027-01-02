@@ -26,19 +26,19 @@ from tests._fakes.served_routes import routes_serving_every_operation_of
 
 import tai42_skeleton.operations.templates as templates_ops
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+from tai42_skeleton.app.bus.models import LocalApplyResult, OpOutcome
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
     OperationFailedError,
-    OperationRegistry,
-    operation_metadata_of,
 )
-from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.operations.response_models.templates import TemplateTextEntry
 from tai42_skeleton.operations.templates import (
     clear_templates_cache,

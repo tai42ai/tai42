@@ -38,7 +38,7 @@ from tai42_skeleton.connectors.store.mounted_settings_store import (
     read_mounted_settings,
     write_mounted_settings,
 )
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 from tai42_skeleton.operations.holders import JudgedConfig
 from tai42_skeleton.operations.reference_graph import StoredPresets
@@ -339,8 +339,8 @@ def test_only_a_profile_a_key_and_a_session_life_are_taken_off_by_null() -> None
 
 
 @pytest.fixture
-async def run(process_app_bound: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SaveRun]:
-    async with real_save_run(monkeypatch, "one transaction over the tables an edit writes") as run:
+async def run(process_app_bound: Any) -> AsyncIterator[SaveRun]:
+    async with real_save_run("one transaction over the tables an edit writes") as run:
         yield run
 
 

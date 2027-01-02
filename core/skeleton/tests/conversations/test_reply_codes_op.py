@@ -7,8 +7,8 @@ from tai42_contract.conversations import ReplyTextDeclaration
 from tests._fakes.addressing_channels import NotifyRecordingChannel
 
 from tai42_skeleton.conversations.reply_codes import PLATFORM_REPLY_TEXTS
-from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.conversations import list_conversation_reply_codes
+from tai42_skeleton.operations.errors import BadRequestError
 
 _VISIT_OVER = ReplyTextDeclaration(code="visit_over", description="The visit ended.", default="Your visit is over.")
 

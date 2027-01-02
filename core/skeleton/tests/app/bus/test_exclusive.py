@@ -22,8 +22,10 @@ from tai42_kit.time_testing import (
     wait_reached,
 )
 
-from tai42_skeleton.app.bus import WorkerBus, WorkerKind, exclusive
+from tai42_skeleton.app.bus import exclusive
 from tai42_skeleton.app.bus.exclusive import process_exclusive
+from tai42_skeleton.app.bus.models import WorkerKind
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.utils import redis_lease
 from tai42_skeleton.utils.redis_lease import LeaseWaitExpiredError

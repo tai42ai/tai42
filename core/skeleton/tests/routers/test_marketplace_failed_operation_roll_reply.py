@@ -31,7 +31,8 @@ from tai42_skeleton.app.error_envelope import install_error_handlers
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON
 from tai42_skeleton.marketplace.errors import LocalStateError
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
-from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.registry import OperationRegistry
 
 from .._fakes.projected_tools import projected_operation_tools
 from ..marketplace._roll_hold_world import RECYCLE_KEY, World, keys, relay_spec, world

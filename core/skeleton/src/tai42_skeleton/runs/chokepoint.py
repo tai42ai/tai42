@@ -74,7 +74,7 @@ from tai42_kit.monitoring import RunTraceRoot, open_run_trace
 from tai42_kit.utils.error_text import error_text, failure_text
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.runs.models import RunKind, RunOutcome
 from tai42_skeleton.runs.nested_calls import collecting_nested_calls
 from tai42_skeleton.runs.store import get_run_index_store

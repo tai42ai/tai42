@@ -35,7 +35,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import component_store_configured, component_store_settings
 from tai42_kit.settings import KeyMaterial, TaiBaseSettings, settings_cache
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
 _KEK_BYTE_LENGTH = 32
 _STATE_HMAC_MIN_BYTE_LENGTH = 32

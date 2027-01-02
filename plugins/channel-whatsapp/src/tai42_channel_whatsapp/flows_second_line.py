@@ -143,7 +143,7 @@ def data_source_item(name: str, prop: dict[str, Any], choice: dict[str, Any]) ->
     folded onto the chip title after an em dash (``Gold — 2-3 days``) and the row carries only
     ``id``/``title``; Meta documents no cap on the chip title, so none is applied. A dropdown / radio
     group / checkbox group draws the line under the title as the item ``description``, capped at
-    Meta's 300 characters — a longer one raises ``ChannelInputError`` naming the property and option.
+    Meta's 300 characters — a longer one raises ``ChannelInputError`` naming the property.
     """
     value = choice["value"]
     item: dict[str, str] = {"id": value, "title": shown_name(prop, choice)}
@@ -153,7 +153,7 @@ def data_source_item(name: str, prop: dict[str, Any], choice: dict[str, Any]) ->
     if description is not None:
         if len(description) > _DS_ITEM_DESCRIPTION_MAX_CHARS:
             raise ChannelInputError(
-                f"form property {name!r} option {value!r} description is {len(description)} characters; "
+                f"form property {name!r} option description is {len(description)} characters; "
                 f"WhatsApp caps an option description at {_DS_ITEM_DESCRIPTION_MAX_CHARS}"
             )
         item["description"] = description

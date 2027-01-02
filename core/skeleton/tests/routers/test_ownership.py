@@ -16,9 +16,10 @@ from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.routers.ownership as router
 from tai42_skeleton.app.route_registry.scan import load_api_routes
-from tai42_skeleton.operations import my_things, operation_metadata_of
+from tai42_skeleton.operations import my_things
 from tai42_skeleton.operations import team_things as ops
 from tai42_skeleton.operations._authority import Caller
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.ownership.owed_completion import FormerOwnerNotToldError
 from tai42_skeleton.ownership.team_thing_transfer import TransferredThing
 from tai42_skeleton.ownership.team_things import TeamThingCursor, TeamThingPage

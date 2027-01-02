@@ -19,7 +19,7 @@ from tai42_kit.compute import ComputeWorkerLostError
 from tai42_kit.states import template_jq as template_jq_mod
 from tai42_kit.utils.data import JqBudgetExceededError
 
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.states_gate import set_states_service_gate

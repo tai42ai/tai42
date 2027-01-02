@@ -22,9 +22,9 @@ from tai42_contract.tools import TOOL_META_PAUSES, tool_call_frame
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions import visit as visit_module
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.run_completion import run_completion_id
 
 from .._fakes.mcp_surface import clean_server

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
-from tai42_kit.clients.testing import client_ctx_yielding
 
-import tai42_skeleton.connectors.store.catalog_store as catalog_store
 from tai42_skeleton.connectors.store.catalog_store import ConnectorCategory, fetch_categories
+
+from .._fakes.skeleton_pg import serve_skeleton_pg
 
 
 class _FakeCursor:
@@ -65,7 +65,7 @@ def install_pg(monkeypatch):
     def _install(*, categories=None):
         pg = _FakePg(categories=categories)
 
-        monkeypatch.setattr(catalog_store, "client_ctx", client_ctx_yielding(pg))
+        serve_skeleton_pg(monkeypatch, pg, "connector_category")
         return pg
 
     return _install

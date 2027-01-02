@@ -5,6 +5,7 @@ path, sender_identity, and the send-failure retry classification."""
 from __future__ import annotations
 
 import json
+import traceback
 
 import httpx
 import pytest
@@ -427,13 +428,13 @@ async def test_send_rejection_raises_and_releases_reservation(fake_redis: FakeRe
     await WhatsAppChannel().deliver(make_delivery())
 
 
-async def test_send_rejection_detail_bounded_for_non_json_body(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(queued_response(502, text="<html>" + "x" * 2000 + "</html>"))
+async def test_send_rejection_does_not_quote_a_non_json_body(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    fake_httpx.responses.append(queued_response(502, text="<html>typed-by-a-person</html>"))
 
-    with pytest.raises(ChannelDeliveryError, match="HTTP 502") as excinfo:
+    with pytest.raises(ChannelDeliveryError) as excinfo:
         await WhatsAppChannel().deliver(make_delivery())
 
-    assert len(str(excinfo.value)) < 600  # detail capped at 500 chars
+    assert str(excinfo.value) == "WhatsApp rejected the text message: HTTP 502"
 
 
 async def test_transport_failure_raises_and_releases_reservation(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
@@ -815,58 +816,59 @@ async def test_send_failure_carries_its_retry_classification(
     assert excinfo.value.retry_after == retry_after
 
 
-async def test_non_dict_json_body_uses_raw_text_and_stays_non_retryable(fake_httpx: FakeHttpx, number: SendingNumber):
+async def test_non_dict_json_body_names_the_status_and_stays_non_retryable(
+    fake_httpx: FakeHttpx, number: SendingNumber
+):
     # A body that is valid JSON but NOT an object (a bare string or array) has no
-    # ``error`` map — the raw response text carries the detail (never a bare
-    # code=None message=None), and a 400 without a rate-limit code stays non-retryable.
+    # ``error`` map: the status alone is named, never a bare code=None, and a 400 without a
+    # rate-limit code stays non-retryable.
     fake_httpx.responses.append(queued_response(400, json=["oops", 1]))
 
-    with pytest.raises(ChannelDeliveryError, match="HTTP 400") as excinfo:
+    with pytest.raises(ChannelDeliveryError) as excinfo:
         await send_message(number, ALLOWED_A, "hi")
 
-    assert "oops" in str(excinfo.value)  # the raw JSON body text
-    assert "code=None" not in str(excinfo.value)
+    assert str(excinfo.value) == "WhatsApp rejected the text message: HTTP 400"
     assert excinfo.value.retryable is False
 
 
-async def test_non_dict_error_value_uses_raw_text_and_stays_non_retryable(fake_httpx: FakeHttpx, number: SendingNumber):
+async def test_non_dict_error_value_names_the_status_and_stays_non_retryable(
+    fake_httpx: FakeHttpx, number: SendingNumber
+):
     # An object body whose ``error`` is NOT a map (a bare string or null) has no
-    # ``error.code``/``error.message`` to read — the raw response text carries the
-    # detail (a ``ChannelDeliveryError``, never an AttributeError leaking out of
-    # ``_error_detail``), and a 400 without a rate-limit code stays non-retryable.
+    # ``error.code`` to read: the status alone is named (a ``ChannelDeliveryError``, never an
+    # AttributeError), and a 400 without a rate-limit code stays non-retryable.
     fake_httpx.responses.append(queued_response(400, json={"error": "forbidden"}))
 
-    with pytest.raises(ChannelDeliveryError, match="HTTP 400") as excinfo:
+    with pytest.raises(ChannelDeliveryError) as excinfo:
         await send_message(number, ALLOWED_A, "hi")
 
-    assert "forbidden" in str(excinfo.value)  # the raw JSON body text
-    assert "code=None" not in str(excinfo.value)
+    assert str(excinfo.value) == "WhatsApp rejected the text message: HTTP 400"
     assert excinfo.value.retryable is False
 
 
-async def test_error_detail_surfaces_every_documented_graph_field(fake_httpx: FakeHttpx, number: SendingNumber):
-    # The vendor's full error object is kept, in Meta's documented field order, none
-    # dropped: each present field a name=<render> token (repr for a scalar, compact
-    # sorted JSON for error_data), joined by one space — the operator's diagnostic.
+async def test_a_refused_send_names_the_fault_and_not_what_was_sent(fake_httpx: FakeHttpx, number: SendingNumber):
+    # Meta's code, type, title and trace id are kept in its documented field order, each a
+    # name=<render> token; the texts that can quote the message are not.
+    typed = "typed-by-a-person"
     body = {
         "error": {
             "code": 131009,
             "error_subcode": 4016011,
             "type": "OAuthException",
-            "message": "bad flow",
+            "message": f"(#131009) {typed} is not valid",
             "error_user_title": "Title",
-            "error_user_msg": "User message",
-            "error_data": {"z": 1, "a": 2},
+            "error_user_msg": f"{typed} is not valid",
+            "error_data": {"messaging_product": "whatsapp", "details": typed},
             "fbtrace_id": "trace-xyz",
         }
     }
     fake_httpx.responses.append(queued_response(400, json=body))
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
-        await send_message(number, ALLOWED_A, "hi")
+        await send_message(number, ALLOWED_A, typed)
 
-    assert (
-        "code=131009 error_subcode=4016011 type='OAuthException' message='bad flow' "
-        "error_user_title='Title' error_user_msg='User message' error_data={\"a\":2,\"z\":1} "
-        "fbtrace_id='trace-xyz'"
-    ) in str(excinfo.value)
+    assert str(excinfo.value) == (
+        "WhatsApp rejected the text message: HTTP 400: code=131009 error_subcode=4016011 type='OAuthException' "
+        "error_user_title='Title' fbtrace_id='trace-xyz'"
+    )
+    assert typed not in "".join(traceback.format_exception(excinfo.value))

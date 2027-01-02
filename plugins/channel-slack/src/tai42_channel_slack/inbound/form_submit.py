@@ -13,8 +13,6 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import InboundAnswerOutcome, InboundAnswerResult, InboundBridge
 from tai42_contract.conversations import ResolvedReplyTexts, refused_answer_text
 from tai42_contract.interactions import (
-    FormReactionError,
-    FormReactionHandlerError,
     FormShapeError,
     FormShapeKind,
     QuestionFormat,
@@ -39,6 +37,7 @@ from tai42_channel_slack.inbound.form_paint import (
     Painting,
     gone,
     paint,
+    reaction_failed_line,
     read_form,
     redrawn,
     update_failed_line,
@@ -119,15 +118,16 @@ async def _outcome(bot: SlackBot, shown: Mapping[str, Any], turn: ViewTurn, *, r
         return unread
     answer = answer_of(question, view)
     update: dict[str, Any] = {}
+    failure: Exception | None = None
     if _has_submit_check(question):
         try:
             update = await tai42_app.interactions.react(question.interaction_id, SubmittedEvent(), answer)
         except Exception as exc:
-            # The reaction logged its handler's failure.
-            if not isinstance(exc, FormReactionHandlerError):
-                logger.exception("slack interactive: the submit check of form %s failed", question.interaction_id)
-            reason = exc.reason if isinstance(exc, FormReactionError) else ""
-            return await _fields_again(question, view, failed=await update_failed_line(view, reason=reason))
+            failure = exc
+    # Outside the handler: a failed read of the line would carry the refusal, whose text can quote a typed value.
+    if failure is not None:
+        act = f"the submit check of form {question.interaction_id}"
+        return await _fields_again(question, view, failed=await reaction_failed_line(view, failure, act=act))
     refused = await _refusals(question, view, answer, update)
     if refused:
         return await _fields_again(question, view, update, refused)

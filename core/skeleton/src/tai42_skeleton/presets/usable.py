@@ -14,7 +14,7 @@ from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.versioning.models import DocumentRecord
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.ownership import (
+from tai42_skeleton.ownership.check import (
     check_act,
     check_principal_act,
     records_permitting,

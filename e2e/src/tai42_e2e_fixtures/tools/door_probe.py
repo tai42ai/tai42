@@ -33,7 +33,7 @@ async def e2e_schedule_park(question: str, expiry_seconds: float, record_key: st
     from datetime import UTC, datetime, timedelta
 
     from tai42_skeleton.authz.execution_identity import get_execution_identity
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     bound = get_execution_identity()
     identity = bound.user_id if bound is not None else None
@@ -72,7 +72,7 @@ async def e2e_caller_hold(question: str, expiry_seconds: float) -> object:
     """
     from datetime import UTC, datetime, timedelta
 
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     with driving_as(continuation="e2e_caller_hold_deliver"):
         expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)

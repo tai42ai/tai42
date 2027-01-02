@@ -14,7 +14,7 @@ from tai42_contract.agent_kinds import ConnectionEntries, ConnectionsSetting
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions import template_writes
 from tai42_skeleton.operations.sessions.kinds import list_agent_kinds
 from tai42_skeleton.sessions import kind_registry

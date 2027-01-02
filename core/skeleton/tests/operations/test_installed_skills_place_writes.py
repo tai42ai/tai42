@@ -13,9 +13,9 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.marketplace.skill_files import INSTALLED_SKILLS_DIR_ID
-from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations import storage as storage_ops
 from tai42_skeleton.operations import templates as templates_ops
+from tai42_skeleton.operations.errors import BadRequestError
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file

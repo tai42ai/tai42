@@ -558,9 +558,9 @@ To put an emoji on a participant's message, call
 `POST /api/conversations/{route_name}/messages/{message_id}/reaction` or the tool
 `send_conversation_reaction` ([Conversation bridge](/reference/conversation-bridge)); this channel
 sends it as Meta's reaction message. A request Meta refuses for an invalid value (error 131009)
-fails with `400` and Meta's error: of the request's values the emoji is the one the caller gives.
+fails with `400` and Meta's error code: of the request's values the emoji is the one the caller gives.
 Any other refusal is a delivery error, `503` when a retry can help and `502` when not, with Meta's
-error. A reaction to a message that is over 30 days old, deleted, or itself a reaction is not
+error code. A reaction to a message that is over 30 days old, deleted, or itself a reaction is not
 delivered: Meta reports it afterwards in a `failed` status with the same error, which is logged as a
 warning.
 
@@ -672,7 +672,7 @@ the ids and addresses it records:
   typed, so write the `+` and the country code: without the `+`, Meta puts the sending number's
   own country code in front.
 - An id goes to Meta as an id. Meta refuses one kind of message to it, an authentication
-  template with a one-tap, zero-tap or copy-code button, and the send fails with Meta's error.
+  template with a one-tap, zero-tap or copy-code button, and the send fails with Meta's error code.
 - A completed send reports the recipient as Meta's answer names them, a number for a send to a
   number and the id for a send to an id. A number may come back in another form than the one sent.
   A send that went out as several messages reports every `wamid`, in send order.

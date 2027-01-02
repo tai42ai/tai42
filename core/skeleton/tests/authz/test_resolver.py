@@ -16,8 +16,9 @@ from tai42_contract.tools import ComposedToolRef, ToolRefsExtractor
 
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError, resolve_dispatch
-from tai42_skeleton.operations import OperationRegistry, operation
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.tools.binding.preset_tool import AuthoredArguments, PresetTool
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 

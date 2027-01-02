@@ -16,10 +16,9 @@ from typing import Any, cast
 import pytest
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from tai42_skeleton.app.bus import (
+from tai42_skeleton.app.bus.models import (
     FleetResult,
     OpOutcome,
-    WorkerBus,
     WorkerIdentity,
     WorkerKind,
     WorkerResult,
@@ -27,6 +26,7 @@ from tai42_skeleton.app.bus import (
     WorkerState,
 )
 from tai42_skeleton.app.bus.ops import FleetOp
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleReport, RecycleTimeoutError, orchestrate_recycle
 from tai42_skeleton.config.recycle_policy import RecycleDecision, ReportedKeys

@@ -15,8 +15,8 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_contract.media_formats import PlaceConversionsBody
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object, validate_body
+from tai42_skeleton.operations.adapter import read_json_object, register_operation_route, validate_body
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import ValidationRejectedError
 from tai42_skeleton.operations.media_formats import declare_media_conversion as _declare_media_conversion_op
 from tai42_skeleton.operations.media_formats import declare_my_media_conversion as _declare_my_media_conversion_op

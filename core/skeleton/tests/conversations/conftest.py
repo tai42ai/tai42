@@ -399,7 +399,7 @@ class _OpsFakeTools:
         return "model-call" if tool is not None and tool.name == MODEL_CALL_BASE else "tool"
 
     async def get_tool(self, key: str) -> object:
-        from tai42_skeleton.tools.binding import UnknownToolError
+        from tai42_skeleton.tools.binding.errors import UnknownToolError
 
         tool = self._tools.get(key)
         if tool is None:

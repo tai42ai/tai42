@@ -21,7 +21,7 @@ from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
 from tai42_skeleton.app.lifecycle import lifespan
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import NotSupportedError
+from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.routers import storage as router
 from tai42_skeleton.storage import ownership as ownership_module
 from tai42_skeleton.storage.kind_registration import stored_file_registration

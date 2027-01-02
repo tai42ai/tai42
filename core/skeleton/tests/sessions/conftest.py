@@ -29,6 +29,7 @@ from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.interactions import AskAnswer, MediaKind, MediaNotFoundError
 from tai42_contract.media_formats import ConversionLine
+from tai42_contract.retry import RetryLevel
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
     PreparedEnvironment,
@@ -40,7 +41,6 @@ from tai42_contract.sandbox import (
 from tai42_contract.sandbox.models import SandboxDirEntry
 from tai42_contract.sessions import AgentTemplate, AgentTemplateBody, AgentTemplateOwnership
 from tai42_contract.states import StateContext
-from tai42_contract.tools import RetryLevel
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import database_settings
@@ -57,7 +57,7 @@ from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.interactions.ask.shape import AskShape
 from tai42_skeleton.interactions.asker_context import SessionAsker
@@ -66,7 +66,7 @@ from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.sessions import input_seam
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
-from tai42_skeleton.ownership import OwnershipRegistry
+from tai42_skeleton.ownership.registry import OwnershipRegistry
 from tai42_skeleton.runs.models import RunRow
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sandbox.policy import resolve_sandbox_policy

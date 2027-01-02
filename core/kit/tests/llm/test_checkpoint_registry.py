@@ -271,7 +271,7 @@ def test_the_deployments_address_goes_to_its_own_store_alone(deployment, provide
 async def test_an_in_memory_thread_outlives_a_settings_reload():
     from langgraph.checkpoint.base import empty_checkpoint
 
-    from tai42_kit.clients.base import advance_client_epoch
+    from tai42_kit.client_epoch import advance_client_epoch
     from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
 
     config: Any = {"configurable": {"thread_id": "kept", "checkpoint_ns": ""}}

@@ -12,11 +12,9 @@ from typing import Any
 
 import pytest
 from fastmcp import Client
-from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.routers import presets as router
@@ -49,10 +47,9 @@ async def _create(name: str, title: str) -> Any:
 
 
 @pytest.fixture
-async def kept(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+async def kept() -> AsyncIterator[str]:
     """The name of a preset saved through the door, in a running app over the real store."""
     require_real_pg("a json column's check")
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     reset_all_settings()
     await apply_platform_chains()
     name = f"kept_{uuid.uuid4().hex[:12]}"

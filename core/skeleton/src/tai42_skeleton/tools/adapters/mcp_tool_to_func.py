@@ -19,12 +19,13 @@ from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.errors import ClientDisconnectedError, ClientRequestNotRunError, error_kind
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
+from tai42_contract.retry import FailureState, failure_state, note_failure_state
 from tai42_contract.secrets import SecretValue, contains_secrets
-from tai42_contract.tools import FailureState, current_extras, failure_state, note_failure_state
+from tai42_contract.tools import current_extras
 from tai42_kit.clients.impl.mcp import FastMCPClient
 from tai42_kit.model_refusals import refusals_text
-from tai42_kit.utils.data.argument_schema import ArgumentSchema
 from tai42_kit.utils.data.json_schema_util import json_schema_to_pydantic_model
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema
 from tai42_kit.utils.data.mcp_output_util import (
     extract_tool_error,
     extract_tool_output,

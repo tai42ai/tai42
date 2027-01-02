@@ -17,10 +17,9 @@ from typing import Any, cast
 import pytest
 from tai42_kit.time_testing import in_virtual_time
 
-from tai42_skeleton.app.bus import (
+from tai42_skeleton.app.bus.models import (
     FleetResult,
     OpOutcome,
-    WorkerBus,
     WorkerIdentity,
     WorkerKind,
     WorkerResult,
@@ -28,6 +27,7 @@ from tai42_skeleton.app.bus import (
     WorkerState,
 )
 from tai42_skeleton.app.bus.ops import FleetOp
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS
 from tai42_skeleton.app.recycle import FAILED, RECYCLED, RecycleReport, _ready_restart, orchestrate_recycle
 from tai42_skeleton.config import recycle_policy, recycle_roll

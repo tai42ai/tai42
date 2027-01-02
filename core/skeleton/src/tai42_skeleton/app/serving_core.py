@@ -20,7 +20,8 @@ from tai42_skeleton.app.route_registry.route_action import MOUNT_METHODS
 from tai42_skeleton.app.sessions import ReloadRejectionMiddleware, SessionRegistry, SessionTrackingMiddleware
 from tai42_skeleton.app.transport_stream import SessionCallAdmissionMiddleware
 from tai42_skeleton.backend.registry import BackendHolder
-from tai42_skeleton.backup import BackupRegistry, register_core_sections
+from tai42_skeleton.backup.registry import BackupRegistry
+from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.channels.registry import ChannelRegistry
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.extensions import ExtensionRegistry
@@ -33,30 +34,28 @@ from tai42_skeleton.presets.seeds import PresetSeedRegistry
 from tai42_skeleton.presets.write_validators import PresetWriteValidatorRegistry
 from tai42_skeleton.sandbox import SandboxHolder
 from tai42_skeleton.states.seeds import StateTemplateSeedRegistry
-from tai42_skeleton.states.service import (
+from tai42_skeleton.states.service.registries import (
     StatesAttachReconcilerRegistry,
     StatesAttachValidatorRegistry,
     StatesConsumerListerRegistry,
-    StatesService,
 )
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
-from tai42_skeleton.tools import (
-    TemplateRefsRegistry,
-    ToolExtrasRegistry,
-    ToolPauseRegistry,
-    ToolRefsRegistry,
-    ToolRegistry,
-    ToolRunKindRegistry,
-    ToolTierRegistry,
-)
-from tai42_skeleton.tools.binding import ToolBinding
+from tai42_skeleton.tools.binding.facet import ToolBinding
 from tai42_skeleton.tools.binding.surface import SurfaceToolIndex, bump_tool_surface_generation
 from tai42_skeleton.tools.delete_cascades import ToolDeleteCascadeRegistry
 from tai42_skeleton.tools.delete_referees import ToolDeleteRefereeRegistry
 from tai42_skeleton.tools.detach_referees import StateTemplateDetachRefereeRegistry
+from tai42_skeleton.tools.extras import ToolExtrasRegistry
+from tai42_skeleton.tools.pause_registry import ToolPauseRegistry
+from tai42_skeleton.tools.registry import ToolRegistry
 from tai42_skeleton.tools.rename_cascades import ToolRenameCascadeRegistry
 from tai42_skeleton.tools.rename_referees import ToolRenameRefereeRegistry
+from tai42_skeleton.tools.run_kind_registry import ToolRunKindRegistry
+from tai42_skeleton.tools.template_refs import TemplateRefsRegistry
+from tai42_skeleton.tools.tier import ToolTierRegistry
+from tai42_skeleton.tools.tool_refs import ToolRefsRegistry
 from tai42_skeleton.webhooks.registry import WebhookVerifierRegistry
 
 if TYPE_CHECKING:

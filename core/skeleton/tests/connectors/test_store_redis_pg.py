@@ -20,8 +20,7 @@ from tai42_contract.connectors.store import (
     SlotHolder,
 )
 
-from tai42_skeleton.connectors.store import token_store
-from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore, RestoreRowResult
+from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore, RestoreRowResult, token_store
 
 from ._connections_pg import FakePg, FlakyRedis, stored, wire_store
 from .conftest import CID, CID2

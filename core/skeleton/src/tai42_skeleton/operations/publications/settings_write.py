@@ -9,14 +9,9 @@ from typing import Any
 from tai42_contract.ownership import OwnershipAct
 from tai42_kit.utils.unset import without_unset
 
-from tai42_skeleton.operations import (
-    BadRequestError,
-    ConflictError,
-    NotSupportedError,
-    OperationFailedError,
-    operation,
-)
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotSupportedError, OperationFailedError
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets.versions import LEFT_OUT
 from tai42_skeleton.operations.publications.settings_checks import (

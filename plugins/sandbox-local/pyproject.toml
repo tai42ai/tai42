@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-sandbox-local"
-version = "8.0.0"
+version = "8.0.1"
 description = "Host sandbox provider for the TAI ecosystem — runs each session on the host in namespaces of its own, its network tier enforced; no container, isolation none."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -27,13 +27,13 @@ dependencies = [
     # the session/stream models, SandboxPolicy, the error family, PluginItemKind.SANDBOX,
     # and the tai42_app.sandboxes facet.
     # The release rewrites the contract floor.
-    "tai42-contract>=47.0,<48",
+    "tai42-contract>=48.0,<49",
     # ManagedSandbox / ManagedSandboxSession (the ledger, TTL, reap, orphan-recovery
     # and the session-create policy chokepoint), SandboxDispatchSettings, HostProcess /
     # HostExecHandle (the exec as a host child process, and its handle), and the
     # importable conformance suite. The release rewrites the kit floor, so it names
     # the kit release this provider was built against.
-    "tai42-kit[redis]>=45.0,<46",
+    "tai42-kit[redis]>=46.0,<47",
     # SettingsConfigDict / SecretStr for the settings model and the env credential
     # channel; imported directly, so declared directly rather than leaned on as a
     # transitive.
@@ -54,6 +54,7 @@ dev = [
     # The sandbox ledger's in-process Redis, with Lua, under every test that creates a session.
     "fakeredis[lua]>=2.21",
     "pytest>=8",
+    "pytest-socket>=0.8",
     "pytest-timeout>=2.3",
     "pytest-asyncio>=1.3",
     "pytest-cov>=5",
@@ -77,7 +78,14 @@ tai42_sandbox_local = ["py.typed", "tai-plugin.yml", "docs/*"]
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the
 # scoped rootdir here and the repo-root rootdir of a whole-repo run.
-addopts = ["--import-mode=importlib"]
+# The network block (pytest-socket): a connect of Python's socket to a host not in --allow-hosts
+# raises SocketConnectBlockedError. uvloop, connect_ex and native clients are not covered.
+addopts = [
+    "--import-mode=importlib",
+    "--disable-socket",
+    "--allow-unix-socket",
+    "--allow-hosts=127.0.0.1,localhost,::1",
+]
 # The root check scripts, which the import-graph test imports.
 pythonpath = ["../../scripts"]
 asyncio_mode = "auto"

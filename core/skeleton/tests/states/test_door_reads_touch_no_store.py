@@ -19,7 +19,7 @@ from tai42_kit.doors import lookup_door
 from tests._held_door import held_door
 
 from tai42_skeleton.states.context import current_state_context, state_context
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 _PROBE_NO_STORE_DOOR = DoorDeclaration(name="probe:no-store", identity="record", thread="session", owner="probe.owner")
 

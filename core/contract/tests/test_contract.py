@@ -20,8 +20,7 @@ import pytest
 
 import tai42_contract
 from tai42_contract import tai42_app
-from tai42_contract.app import TaiApp
-from tai42_contract.tools import AppTools
+from tai42_contract.app import AppTools, TaiApp
 
 from ._refusals import assert_cannot_be_built
 
@@ -149,7 +148,7 @@ def test_tai_app_is_the_only_behavioral_member():
     # Purity: every contract member is a pydantic model / Protocol / ABC / enum /
     # plain function-free interface — EXCEPT the whitelisted `tai42_app` handle, which
     # is the sole object carrying forwarding behavior + mutable state.
-    from tai42_contract.app.handle import tai42_app
+    from tai42_contract.app_handle import tai42_app
 
     assert "__getattr__" in vars(type(tai42_app))
     # The handle forwards; it is not a pydantic model / Protocol / ABC.
@@ -159,7 +158,7 @@ def test_tai_app_is_the_only_behavioral_member():
 def test_tai_app_raises_before_bind_and_forwards_after():
     # A fresh handle (not the module singleton) raises loudly on any access before
     # bind, then forwards every attribute to the injected impl after bind.
-    from tai42_contract.app.handle import tai42_app as app_handle
+    from tai42_contract.app_handle import tai42_app as app_handle
 
     handle = type(app_handle)()
     # AttributeError (not RuntimeError) so the attribute protocol stays intact:
@@ -183,7 +182,7 @@ def test_tai_app_raises_before_bind_and_forwards_after():
 
 def test_tai_app_scoped_bind_restores_its_predecessor():
     # ``bound`` restores exactly what it replaced, nesting included.
-    from tai42_contract.app.handle import tai42_app as app_handle
+    from tai42_contract.app_handle import tai42_app as app_handle
 
     class Impl:
         def __init__(self, tag: str) -> None:

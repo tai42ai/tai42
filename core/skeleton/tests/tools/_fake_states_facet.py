@@ -39,10 +39,10 @@ from tai42_contract.states.ownership import STATE_KIND, StateOwnership
 from tai42_contract.template import TemplatedText
 from tai42_kit.states.template_jq import select_template_jq
 
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.states.service.subjects import _SubjectMixin
-from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.states.store.declarations import DeclarationScalars
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.states_set_unit import FakeSetUnit

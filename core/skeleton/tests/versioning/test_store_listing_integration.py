@@ -11,11 +11,9 @@ from collections.abc import AsyncIterator
 
 import pytest
 from tai42_contract.versioning import ActiveVersion
-from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
 from .._env_gated_tiers import require_real_pg
@@ -25,11 +23,8 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresVersionedStore, str]]:
+async def real_store() -> AsyncIterator[tuple[PostgresVersionedStore, str]]:
     require_real_pg("the JOIN reads run as SQL")
-    # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory fake;
-    # these reads need the real database, so the genuine seam is restored.
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     reset_all_settings()
     await apply_platform_chains()
     kind = f"listing_it_{uuid.uuid4().hex}"

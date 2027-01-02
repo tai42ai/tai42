@@ -11,11 +11,11 @@ from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
 from tai42_contract.plugins.routes import PATH_SEGMENT_SLUG_RE
 from tai42_contract.record_target import refuse_another_targets_members
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.sessions.inputs import SessionInput
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.states.models import SUBJECT_KIND_RE
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, ConditionMixin, TemplatedText, expression_annotation
-from tai42_contract.tools.retry import RetryLevel, ToolRetry
 
 HOOK_DELIVERY_BLURB = (
     "the parsed webhook delivery (structured bodies merged top-level with query params; arbitrary text under raw_body)"

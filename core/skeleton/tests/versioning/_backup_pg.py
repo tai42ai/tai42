@@ -1,6 +1,5 @@
 """A stateful in-memory model of the ``versioned_documents`` and ``versioned_document_versions`` tables that
-the versioned-document backup's export and import SQL runs against, served at the ``client_ctx`` of
-``db.transactions``."""
+the versioned-document backup's export and import SQL runs against."""
 
 from __future__ import annotations
 
@@ -8,17 +7,29 @@ import copy
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from psycopg.errors import UniqueViolation
 from tai42_kit.clients.impl.postgres import Json
 
-import tai42_skeleton.db.transactions as transactions_module
-
-from .._fakes.client_ctx import serve_fake_postgres
+from .._deployment_settings import turn_default_database_on
+from .._fakes.skeleton_pg import serve_skeleton_pg
 
 ROW_CREATED_AT = datetime(2024, 1, 1, tzinfo=UTC)
+
+#: The starts of the backup's own statements: a store's fake may serve the same tables beside it.
+_STATEMENTS: Final = (
+    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+    "SELECT id, kind, name, active_version, is_active, created_at, ownership FROM versioned_documents ORDER BY id",
+    "SELECT id, document_id, version, body, tags, created_at FROM versioned_document_versions",
+    "SELECT kind, name, is_active, created_at FROM versioned_documents",
+    "SELECT id, active_version, ownership FROM versioned_documents",
+    "SELECT version, body FROM versioned_document_versions",
+    "INSERT INTO versioned_documents (kind, name, active_version, is_active,",
+    "INSERT INTO versioned_document_versions (document_id, version, body, tags, created_at)",
+    "UPDATE versioned_documents SET active_version = %s, ownership",
+)
 
 
 def _unwrap(value: Any) -> Any:
@@ -165,9 +176,14 @@ class FakeVersioningBackupPg:
 
 
 def serve_fake_versioning_backup_pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningBackupPg:
-    """A fresh ``FakeVersioningBackupPg`` served as the versioned-document backup's Postgres."""
-    fake = FakeVersioningBackupPg()
-    serve_fake_postgres(monkeypatch, transactions_module, fake)
+    """A fresh ``FakeVersioningBackupPg`` served the versioned-document backup's statements."""
+    turn_default_database_on(monkeypatch)
+    return serve_versioning_backup(monkeypatch, FakeVersioningBackupPg())
+
+
+def serve_versioning_backup(monkeypatch: pytest.MonkeyPatch, fake: FakeVersioningBackupPg) -> FakeVersioningBackupPg:
+    """``fake`` served the versioned-document backup's statements."""
+    serve_skeleton_pg(monkeypatch, fake, claims=_STATEMENTS)
     return fake
 
 

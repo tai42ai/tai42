@@ -13,7 +13,7 @@ from tests.config.fake_pipeline import run_store_steps
 
 import tai42_skeleton.routers.manifest as router
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import operation
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.registry import operation_registry
 
 from .._deployment_env import recapture_deployment_env

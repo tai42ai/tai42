@@ -20,16 +20,17 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDelivery, SendOutcome
 from tai42_contract.conversations import channel_door
-from tai42_contract.interactions import DeliveryAddress, InteractionResponse
+from tai42_contract.interactions import InteractionResponse
 from tai42_contract.states.models import StateContext
-from tai42_contract.tools import RunDelivery, run_delivery
+from tai42_contract.tools import DeliveryAddress, RunDelivery, run_delivery
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 from tai42_skeleton.conversations.turn.errors import CompletionDeliveryError
-from tai42_skeleton.interactions import InteractionStore, ask
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.states.context import state_context
 
 from .._deployment_settings import set_public_base_url

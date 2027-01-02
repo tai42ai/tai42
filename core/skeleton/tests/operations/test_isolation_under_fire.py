@@ -29,11 +29,11 @@ from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
-from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.operations import ForbiddenError
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import interactions as interactions_ops
 from tai42_skeleton.operations import notifications as notifications_ops
+from tai42_skeleton.operations.errors import ForbiddenError
 from tai42_skeleton.operations.tool_runs import capacity
 from tai42_skeleton.operations.tool_runs.doors import get_run, list_tool_runs, submit_run
 from tai42_skeleton.operations.tool_runs.in_flight import _SUPERVISORS

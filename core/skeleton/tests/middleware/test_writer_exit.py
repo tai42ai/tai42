@@ -23,7 +23,8 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 from starlette.types import Message
 
-from tai42_skeleton.app.bus import FleetResult, WorkerBus
+from tai42_skeleton.app.bus.models import FleetResult
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.error_envelope import install_error_handlers
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, open_writer_exit_scope
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware

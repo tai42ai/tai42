@@ -16,8 +16,9 @@ from tai42_contract.versioning.models import DocumentVersion
 from tai42_kit.db import component_store_configured
 from tai42_kit.sessions import agent_template_defaults
 
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, operation
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.agent_templates import (
     AgentTemplateDefaults,
@@ -28,7 +29,7 @@ from tai42_skeleton.operations.response_models.agent_templates import (
 )
 from tai42_skeleton.operations.sessions.default_agent_file import DEFAULT_AGENT_INSTRUCTIONS
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
-from tai42_skeleton.ownership import records_in_reach
+from tai42_skeleton.ownership.check import records_in_reach
 from tai42_skeleton.sessions.template_reach import reached_template
 from tai42_skeleton.sessions.template_store import (
     agent_template_store,

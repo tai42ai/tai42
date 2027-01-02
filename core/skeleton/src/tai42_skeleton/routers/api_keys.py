@@ -60,8 +60,13 @@ from tai42_kit.doors import register_door
 
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.user import TaiUser
-from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_body_int, read_json_object, require_body_int, validate_body
+from tai42_skeleton.operations.adapter import (
+    read_body_int,
+    read_json_object,
+    register_operation_route,
+    require_body_int,
+    validate_body,
+)
 from tai42_skeleton.operations.api_keys.capabilities import get_capabilities as _get_capabilities_op
 from tai42_skeleton.operations.api_keys.capabilities import list_roles as _list_roles_op
 from tai42_skeleton.operations.api_keys.conditions import validate_condition as _validate_condition_op
@@ -82,6 +87,8 @@ from tai42_skeleton.operations.api_keys.scopes import add_scope_url as _add_scop
 from tai42_skeleton.operations.api_keys.scopes import delete_scope as _delete_scope_op
 from tai42_skeleton.operations.api_keys.scopes import list_scopes as _list_scopes_op
 from tai42_skeleton.operations.api_keys.scopes import remove_scope_url as _remove_scope_url_op
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.roles import create_role as _create_role_op
 from tai42_skeleton.operations.roles import delete_role as _delete_role_op
 from tai42_skeleton.operations.roles import list_role_versions as _list_role_versions_op

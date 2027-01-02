@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from tai42_skeleton.app.bus import (
+from tai42_skeleton.app.bus.models import (
     FleetResult,
     LocalApplyResult,
     OpOutcome,

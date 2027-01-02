@@ -487,11 +487,6 @@ def discover_plugin_chains() -> MigrationChainDiscovery:
     return MigrationChainDiscovery(entries=resolved.entries, skipped=resolved.skipped, unlocatable=unlocatable)
 
 
-def installed_plugin_entries() -> list[MigrationEntry]:
-    """Runner entries for every installed plugin that declares a chain, dropping the skips."""
-    return discover_plugin_chains().entries
-
-
 def discover_all_migration_chains() -> MigrationChainDiscovery:
     """Discovery result for every chain this process is responsible for, each under its bound identity.
 
@@ -509,12 +504,3 @@ def discover_all_migration_chains() -> MigrationChainDiscovery:
         skipped=[*platform.skipped, *plugin.skipped],
         unlocatable=plugin.unlocatable,
     )
-
-
-def all_migration_entries() -> list[MigrationEntry]:
-    """Every chain this process is responsible for, each under its component's bound identity.
-
-    The two skeleton-owned chains (the skeleton baseline and the ``states`` record store) plus every
-    installed plugin chain.
-    """
-    return discover_all_migration_chains().entries

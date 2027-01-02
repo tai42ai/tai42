@@ -10,10 +10,10 @@ from typing import Any, get_args
 from tai42_contract.conversations import ConversationTargetKind, TargetConversationConfig
 from tai42_contract.states.binding import StateBinding
 
-from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.definition_door import definition_door
-from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.reference_check import assert_references_resolve
 from tai42_skeleton.operations.response_models.conversations import (
     ConversationConfigDeleteResult,

@@ -1,12 +1,9 @@
 """The concrete :class:`~tai42_contract.tool_meta.ToolMetaStore` — two plain Postgres tables behind the contract.
 
 ``tool_folders`` is a tree of real folder entities; ``tool_meta`` is a per-tool
-overlay row keyed by tool name. Postgres is reached through the app-pooled
-``PostgresClient`` (module-level ``client_ctx`` import so tests can monkeypatch the
-seam), sharing one pool per DSN with the other durable stores. Each mutation runs
-inside one ``conn.transaction()`` so a multi-statement change (the clean-slate
-delete-then-re-key on :meth:`rename_tool`, the delete-dest before an upsert claim)
-commits or rolls back as a unit.
+overlay row keyed by tool name. Each mutation runs inside one transaction, so a
+multi-statement change (the clean-slate delete-then-re-key on :meth:`rename_tool`, the
+delete-dest before an upsert claim) commits or rolls back as a unit.
 
 Invariants the tables cannot express are enforced here:
 
@@ -32,7 +29,6 @@ not empty, cycle, sibling-name conflict) raises loudly.
 
 from __future__ import annotations
 
-from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -46,20 +42,14 @@ from tai42_contract.tool_meta import (
     ToolMetaRecord,
     ToolMetaStore,
 )
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
-from tai42_kit.db import component_store_settings
 
-from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.db.lock_keys import TOOL_FOLDER_MOVE_LOCK_KEY
+from tai42_skeleton.db.reads import skeleton_reading
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.versioning.transaction import write_cursor
 
 if TYPE_CHECKING:
     from tai42_contract.versioning import VersionedStoreTransaction
-
-
-def _pool() -> AbstractAsyncContextManager[Any]:
-    return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
 
 
 def _folder_record(row: tuple[Any, ...]) -> FolderRecord:
@@ -89,12 +79,7 @@ class PostgresToolMetaStore(ToolMetaStore):
 
         A duplicate sibling name raises ``FolderNameConflictError``.
         """
-        async with (
-            _pool() as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             parent = None if parent_id is None else (await self._require_folder(cur, parent_id)).id
             try:
                 await cur.execute(
@@ -107,12 +92,7 @@ class PostgresToolMetaStore(ToolMetaStore):
 
     async def rename_folder(self, folder_id: str, name: str) -> FolderRecord:
         """Rename ``folder_id`` to ``name``; a duplicate sibling name raises ``FolderNameConflictError``."""
-        async with (
-            _pool() as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             folder = await self._require_folder(cur, folder_id)
             try:
                 await cur.execute(
@@ -128,12 +108,7 @@ class PostgresToolMetaStore(ToolMetaStore):
 
         A cycle raises ``FolderCycleError``; a destination name clash raises ``FolderNameConflictError``.
         """
-        async with (
-            _pool() as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             # The move lock comes before any folder row's: taken after one, two moves could each
             # hold what the other waits for.
             if parent_id is not None:
@@ -159,12 +134,7 @@ class PostgresToolMetaStore(ToolMetaStore):
 
     async def delete_folder(self, folder_id: str) -> None:
         """Delete an empty ``folder_id``; raises ``FolderNotEmptyError`` when it holds subfolders or overlay rows."""
-        async with (
-            _pool() as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             folder = await self._require_folder(cur, folder_id)
             await cur.execute("SELECT 1 FROM tool_folders WHERE parent_id = %s LIMIT 1", (folder.id,))
             if await cur.fetchone() is not None:
@@ -176,11 +146,7 @@ class PostgresToolMetaStore(ToolMetaStore):
 
     async def list_folders(self) -> list[FolderRecord]:
         """Every folder, ordered by name."""
-        async with (
-            _pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute("SELECT id, name, parent_id FROM tool_folders ORDER BY name")
             return [_folder_record(row) for row in await cur.fetchall()]
 
@@ -201,7 +167,7 @@ class PostgresToolMetaStore(ToolMetaStore):
 
         ``created_at`` is preserved on conflict.
         """
-        async with write_cursor(tx, _pool) as cur:
+        async with write_cursor(tx) as cur:
             if folder_id is not None:
                 folder_id = (await self._require_folder(cur, folder_id)).id
             # ``created_at`` is stamped on first insert and preserved on conflict — an
@@ -235,12 +201,7 @@ class PostgresToolMetaStore(ToolMetaStore):
         # crash. With the lock taken by the upsert itself, a concurrent delete instead
         # blocks until we commit; and if a delete committed first, the row is simply
         # re-materialized here and the merge proceeds on a clean base.
-        async with (
-            _pool() as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute(
                 "INSERT INTO tool_meta (tool_name) VALUES (%s) "
                 "ON CONFLICT (tool_name) DO UPDATE SET tool_name = EXCLUDED.tool_name "
@@ -281,11 +242,7 @@ class PostgresToolMetaStore(ToolMetaStore):
 
     async def get_meta(self, tool_name: str) -> ToolMetaRecord | None:
         """The overlay row for ``tool_name``, or ``None`` when it owns none."""
-        async with (
-            _pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT tool_name, display_name, folder_id, tags, hidden, badges FROM tool_meta WHERE tool_name = %s",
                 (tool_name,),
@@ -295,11 +252,7 @@ class PostgresToolMetaStore(ToolMetaStore):
 
     async def list_meta(self) -> list[ToolMetaRecord]:
         """Every overlay row, ordered by tool name."""
-        async with (
-            _pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT tool_name, display_name, folder_id, tags, hidden, badges FROM tool_meta ORDER BY tool_name"
             )
@@ -309,7 +262,7 @@ class PostgresToolMetaStore(ToolMetaStore):
         """Delete ``tool_name``'s overlay row, within ``tx`` when given; a no-op when it owns none."""
         # NO-OP when no row exists (most tools never own one, and this runs on every
         # preset delete) — a missing row is not an error here.
-        async with write_cursor(tx, _pool) as cur:
+        async with write_cursor(tx) as cur:
             await cur.execute("DELETE FROM tool_meta WHERE tool_name = %s", (tool_name,))
 
     async def rename_tool(self, old_name: str, new_name: str, *, tx: VersionedStoreTransaction | None = None) -> None:
@@ -321,7 +274,7 @@ class PostgresToolMetaStore(ToolMetaStore):
         # never inherit a ghost's overlay), then re-key — both in one transaction so
         # the re-key can never hit a PK violation. When ``old_name`` owns no row the
         # re-key moves nothing, but the destination ghost is still cleared.
-        async with write_cursor(tx, _pool) as cur:
+        async with write_cursor(tx) as cur:
             await cur.execute("DELETE FROM tool_meta WHERE tool_name = %s", (new_name,))
             await cur.execute("UPDATE tool_meta SET tool_name = %s WHERE tool_name = %s", (new_name, old_name))
 

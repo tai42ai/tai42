@@ -26,9 +26,9 @@ from tai42_kit.backup.payload import read_payload_version
 from tai42_kit.backup.report import section_report
 from tai42_kit.utils.data.jq_errors import JqLibraryError
 
-from tai42_skeleton.jq_library import checked_library_write
 from tai42_skeleton.jq_library.backup import ArchivedLibraryFiles, export_files
 from tai42_skeleton.jq_library.store import write_library_files
+from tai42_skeleton.jq_library.writes import checked_library_write
 from tai42_skeleton.template.errors import HolderUnreadableError, NoStorageProviderError, StoredObjectHeldError
 
 _SECTION = "jq_library"

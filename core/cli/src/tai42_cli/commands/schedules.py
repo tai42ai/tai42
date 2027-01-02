@@ -12,7 +12,7 @@ import typer
 from pydantic import ValidationError
 from tai42_contract.backend import ScheduleCreate
 from tai42_contract.conversations import ConversationTargetKind
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 
 from tai42_cli.commands._common import (
     app_context,

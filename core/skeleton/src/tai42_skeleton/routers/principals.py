@@ -19,8 +19,9 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 from tai42_kit.model_refusals import validation_error_fields
 
-from tai42_skeleton.operations import ValidationRejectedError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_optional_json_object
+from tai42_skeleton.operations.adapter import read_optional_json_object, register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import ValidationRejectedError
 from tai42_skeleton.operations.principals import PrincipalDelete
 from tai42_skeleton.operations.principals import create_principal as _create_principal_op
 from tai42_skeleton.operations.principals import delete_principal as _delete_principal_op

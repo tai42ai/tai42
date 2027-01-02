@@ -18,9 +18,10 @@ from tai42_contract.app import tai42_app
 from tai42_contract.errors import FailedCallResultError
 from tai42_contract.monitoring import RunAttribution, TraceContext
 from tai42_contract.ownership import RecordFrame
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states.errors import DeferredCallRefusedError
 from tai42_contract.states.models import StateContext
-from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, RetryLevel
+from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tai42_kit.monitoring import RunTraceRoot, open_lineage_span
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 

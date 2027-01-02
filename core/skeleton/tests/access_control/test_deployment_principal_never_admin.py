@@ -15,7 +15,6 @@ import pytest
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.template import TemplatedText
 
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, management, principal_lifecycle
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
@@ -28,6 +27,7 @@ from tai42_skeleton.operations import principals as principals_ops
 from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.operations.api_keys import keys, policy_history
 from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.resolved_caller import resolve_caller_as_admin

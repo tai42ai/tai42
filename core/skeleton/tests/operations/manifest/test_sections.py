@@ -12,7 +12,8 @@ from __future__ import annotations
 import pytest
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.operations import BadRequestError, NotFoundError, operation_metadata_of
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError
 from tai42_skeleton.operations.manifest import api_tools as api_tools_ops
 from tai42_skeleton.operations.manifest import sections as section_ops
 

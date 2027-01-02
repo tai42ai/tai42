@@ -13,7 +13,7 @@ from tai42_kit.states.templates import validate_template
 
 from tai42_skeleton.states.seeds import StateTemplateSeedRegistry, apply_template_seeds
 from tai42_skeleton.states.service.templates import TemplateWrite
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .._fakes.jq_owner_views import serve_owner_views
 

@@ -26,12 +26,20 @@ from tai42_kit.time_testing import (
     wait_reached,
 )
 
-import tai42_skeleton.app.bus as bus_module
 import tai42_skeleton.app.bus.life as life_module
-from tai42_skeleton.app.bus import LastOp, OpOutcome, WorkerBus, WorkerKind, WorkerState, _PresenceValue
 from tai42_skeleton.app.bus.life import _Heartbeat
-from tai42_skeleton.app.bus.models import WorkerRow
+from tai42_skeleton.app.bus.models import (
+    LastOp,
+    OpOutcome,
+    SlotLostError,
+    WorkerKind,
+    WorkerRow,
+    WorkerState,
+    _PresenceValue,
+    presence_fresh,
+)
 from tai42_skeleton.app.bus.ops import ReloadConfig
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.config.deployment_env import published_env_readers
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
@@ -293,11 +301,11 @@ async def test_claim_survives_a_subscription_loop_stall(
         assert readies == ["ready"]
         messages = [r.getMessage() for r in caplog.records]
         assert not any("presence heartbeat for" in m or "re-minting" in m for m in messages), messages
-        assert not any(r.exc_info and isinstance(r.exc_info[1], bus_module.SlotLostError) for r in caplog.records)
+        assert not any(r.exc_info and isinstance(r.exc_info[1], SlotLostError) for r in caplog.records)
         assert await probe.get(worker._settings.slot_key("serve-1")) == worker._claim_token
         assert await probe.pttl(worker._settings.slot_key("serve-1")) > 0
         presence_pttl = await probe.pttl(worker._settings.presence_key("serve-1"))
-        assert bus_module.presence_fresh(presence_pttl, ttl), presence_pttl
+        assert presence_fresh(presence_pttl, ttl), presence_pttl
     finally:
         await probe.aclose()
         await _stop(task)
@@ -740,7 +748,7 @@ async def test_the_life_outlives_the_subscription_until_it_leaves_the_census(
             return json.loads(await probe.get(presence_key))["beat_at"] > before
 
         await poll_until(a_beat_refreshed_the_row)
-        assert bus_module.presence_fresh(await probe.pttl(presence_key), settings.heartbeat_ttl)
+        assert presence_fresh(await probe.pttl(presence_key), settings.heartbeat_ttl)
         assert await probe.get(settings.slot_key(ident.name)) == bus._claim_token
     finally:
         # The life's end, which the stop runs after its shutdown handlers.
@@ -784,7 +792,7 @@ async def test_a_heartbeat_that_ends_after_the_subscription_is_logged_when_it_en
         assert len(errors) == 1, [r.getMessage() for r in errors]
         assert ident.name in errors[0].getMessage()
         assert errors[0].exc_info is not None
-        assert isinstance(errors[0].exc_info[1], bus_module.SlotLostError)
+        assert isinstance(errors[0].exc_info[1], SlotLostError)
     finally:
         await _stop(task)
 

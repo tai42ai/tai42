@@ -14,7 +14,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient, hgetall
 from tai42_kit.settings import register_settings_reset
 from tai42_kit.utils.async_cache import AsyncCache
-from tai42_kit.utils.data import run_jq_first
+from tai42_kit.utils.data.jq_util import run_jq_first
 
 from tai42_skeleton.access_control.policy_version_scope import memoized_policy_version, remember_policy_version
 from tai42_skeleton.access_control.settings import AccessControlSettings

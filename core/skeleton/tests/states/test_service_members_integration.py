@@ -37,7 +37,7 @@ from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.states.db import STATES_COMPONENT
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .._env_gated_tiers import require_real_pg
 from .._fakes.states_gate import set_states_service_gate

@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import pytest
 from pydantic import BaseModel, Field
+from tai42_contract.app.facets.routing import RouteAction
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry.metadata import RouteMetadata
-from tai42_skeleton.app.route_registry.route_action import RouteAction
 from tai42_skeleton.cli.openapi import _operation as _emit_operation
 from tai42_skeleton.cli.openapi import (
     _query_parameters,

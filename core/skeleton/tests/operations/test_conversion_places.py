@@ -33,9 +33,8 @@ from tai42_skeleton.media_formats.places import (
     ConversionPlaceRecord,
     register_conversion_place_kind,
 )
-from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations import media_formats as ops
-from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
 from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
@@ -44,7 +43,8 @@ from tai42_skeleton.operations.errors import (
     OperationFailedError,
     PermissionDeniedError,
 )
-from tai42_skeleton.ownership import check_act, records_in_reach
+from tai42_skeleton.operations.registry import OperationRegistry
+from tai42_skeleton.ownership.check import check_act, records_in_reach
 from tai42_skeleton.routers import media_formats as router
 
 from .._deployment_settings import turn_default_database_on

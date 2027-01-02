@@ -18,13 +18,13 @@ from tai42_contract.conversations import channel_door
 from tai42_contract.interactions import (
     AnswerFormat,
     DeferredBinding,
-    DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
     SuspendedInteraction,
     current_caller_ask_landing,
 )
 from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
+from tai42_contract.tools import DeliveryAddress
 from tai42_kit.time_testing import park_until
 from tai42_kit.utils.state_context import state_context
 
@@ -32,7 +32,6 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import (
-    InteractionStore,
     callback_claim,
     continuation_due,
     continuation_frame,
@@ -46,7 +45,7 @@ from tai42_skeleton.interactions import drive_end as drive_end_module
 from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.interactions.store import ContinuationDue
+from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.runs.chokepoint import get_resume_lineage

@@ -33,7 +33,7 @@ from tai42_kit.transport import stdio_launch
 
 from tai42_skeleton.cli.native import db_migrations
 from tai42_skeleton.config import ConfigManagerFactory
-from tai42_skeleton.db import MigrationChainDiscovery
+from tai42_skeleton.db.discovery import MigrationChainDiscovery
 from tai42_skeleton.marketplace.environments import activate
 
 from .._fakes.migration_connection import install_migration_connections
@@ -129,7 +129,7 @@ import sys
 from tai42_cli.main import main
 from tai42_kit.db import MigrationError
 from tai42_skeleton.cli.native import db_migrations
-from tai42_skeleton.db import MigrationChainDiscovery
+from tai42_skeleton.db.discovery import MigrationChainDiscovery
 
 
 async def apply(entries):
@@ -260,7 +260,7 @@ def _closed_loopback_port() -> int:
 
 def test_migrate_surfaces_the_real_connect_error_from_a_closed_port(monkeypatch: pytest.MonkeyPatch) -> None:
     # A refused connect is reported cleanly and credential-free, exit 1.
-    from tai42_skeleton.db import discover_all_migration_chains
+    from tai42_skeleton.db.discovery import discover_all_migration_chains
 
     port = _closed_loopback_port()
     monkeypatch.setattr(db_migrations, "discover_all_migration_chains", discover_all_migration_chains)
@@ -295,7 +295,7 @@ def _use_real_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
     # Undo the autouse chain-discovery stub so the real registry runs: a half-set
     # admin identity is raised EAGERLY from discovery (through the skeleton entry's
     # migrator-settings resolve), before any status/apply fake.
-    from tai42_skeleton.db import discover_all_migration_chains
+    from tai42_skeleton.db.discovery import discover_all_migration_chains
 
     monkeypatch.setattr(db_migrations, "discover_all_migration_chains", discover_all_migration_chains)
     monkeypatch.delenv("TAI_DB_BINDING_SKELETON", raising=False)
@@ -450,8 +450,8 @@ def _wire_installed_chain(monkeypatch: pytest.MonkeyPatch, installed) -> None:
     located specs (no distribution is unlocatable). The password-only
     database config lets the migrator identity resolve without a connection; only each
     test's PG-touching runner (``migration_status`` / ``apply_migrations``) is stubbed."""
-    from tai42_skeleton.db import discover_all_migration_chains
     from tai42_skeleton.db import discovery as db_discovery
+    from tai42_skeleton.db.discovery import discover_all_migration_chains
 
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     monkeypatch.setattr(db_migrations, "discover_all_migration_chains", discover_all_migration_chains)

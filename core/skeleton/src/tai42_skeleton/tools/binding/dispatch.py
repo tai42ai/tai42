@@ -7,9 +7,11 @@ from typing import Any
 from fastmcp.tools.base import Tool
 from tai42_contract.errors import FailedCallResultError
 from tai42_contract.interactions import ParkSignal
-from tai42_contract.tools import FailureState, RetryLevel, UndeclaredPauseError, note_failure_state
+from tai42_contract.retry import FailureState, RetryLevel, note_failure_state
+from tai42_contract.tools import UndeclaredPauseError
 from tai42_kit.utils.unset import without_unset
 
+from tai42_skeleton.authz import execution
 from tai42_skeleton.tools.binding.call_connection import call_connection_of
 from tai42_skeleton.tools.binding.door_call import DoorCall, FailureNotingCall, InProcessCall
 from tai42_skeleton.tools.binding.in_process_run import offloading_plain_functions
@@ -113,9 +115,6 @@ class _DispatchMixin(_ResolutionMixin):
         retry: RetryLevel,
     ) -> Any:
         """Gate, scope, authorize and run one dispatch of ``key`` on ``arguments`` (:meth:`run_tool`)."""
-        # Imported here: ``authz`` reaches back into this package.
-        from tai42_skeleton.authz.execution import authorize_bound_dispatch
-
         # The dispatch gate is enforced before the scope and the invoked-tool deposit, so a
         # refused run has no visible effect — no run opens, no row; a detached fire resolves its
         # bound execution identity inside the scope, so its refusal is a recorded failed run.
@@ -132,7 +131,7 @@ class _DispatchMixin(_ResolutionMixin):
             # Execution-identity seam: decided at INVOCATION, before the tool is resolved, on the
             # arguments at hand; a preset's by name in its body, on those it makes. With no identity
             # bound it is a contextvar read and the path below is untouched.
-            await authorize_bound_dispatch(key, arguments)
+            await execution.authorize_bound_dispatch(key, arguments)
             tool = await self.resolve_door_target(key)
 
             async def connection() -> AbstractContextManager[None]:

@@ -17,7 +17,7 @@ from tai42_contract.publications import (
 from tai42_contract.sandbox.models import PreparedEnvironment
 
 from tai42_skeleton.interactions.asker_context import session_asker
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, PayloadTooLargeError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, PayloadTooLargeError
 from tai42_skeleton.operations.publications.publish import PublishOptions, publish_upload, publish_version
 from tai42_skeleton.publications import kinds, sources
 from tai42_skeleton.publications.places import app_archive_key, version_file_key

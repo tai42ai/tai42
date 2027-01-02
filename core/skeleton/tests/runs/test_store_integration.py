@@ -35,7 +35,7 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.error_text import error_text
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.operations import runs as run_operations
 from tai42_skeleton.operations.adapter import _render_envelope
 from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunScope

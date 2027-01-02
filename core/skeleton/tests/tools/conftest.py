@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from tai42_contract.tools import ClientTool, RetryLevel
+from tai42_contract.retry import RetryLevel
+from tai42_contract.tools import ClientTool
 
 import tai42_skeleton.runs.chokepoint as chokepoint
 from tai42_skeleton.app.build import build_app

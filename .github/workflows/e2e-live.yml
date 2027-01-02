@@ -1,0 +1,117 @@
+name: e2e-live
+
+# The e2e suites (pytest, and the browser suite in e2e/ui) against a RUNNING stack instead of
+# one built from the commit. A run tests that stack, not the commit, so it is started by hand
+# and is no check of a pull request.
+on:
+  workflow_dispatch:
+    inputs:
+      e2e_target:
+        description: The running stack (an origin, or the name of a file in e2e/targets); empty uses the TAI_E2E_TARGET variable
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# Runs against one target would meet in its data and its logins, so they take turns: one runs,
+# and the newest one started meanwhile waits for it.
+concurrency:
+  group: e2e-live-${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TAI_E2E_TARGET: ${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
+  # The target's login key.
+  TAI_E2E_KEY: ${{ secrets.TAI_E2E_KEY }}
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Require a target
+        # Without one the suites would build a stack of their own.
+        run: |
+          [ -n "$TAI_E2E_TARGET" ] || { echo "::error::pass e2e_target or set the TAI_E2E_TARGET variable"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: '0.11.26'
+          enable-cache: true
+      - run: uv python install 3.13
+      - name: Sync the locked venv
+        run: uv sync --locked --package tai42-e2e
+      - name: Run the suite against the target
+        # A test the target cannot serve is left out of the run, with its reason in pytest's
+        # summary. TAI_E2E_FLEET opts in tests/fleet, which holds a test a target can serve.
+        working-directory: e2e
+        env:
+          TAI_E2E_FLEET: '1'
+        run: uv run --no-sync pytest -q --timeout=120 -o log_cli=true -m "not claude_code_real"
+      - name: Upload the JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-live-junit
+          path: e2e/junit.xml
+          if-no-files-found: error
+      - name: Summarize the JUnit report
+        if: ${{ !cancelled() }}
+        uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2.6
+        with:
+          paths: e2e/junit.xml
+
+  # After the pytest suite, and one engine at a time, so no two suites drive the target at once.
+  ui-e2e:
+    needs: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        engine: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up pnpm and Node
+        uses: ./.github/actions/studio-spa
+        with:
+          build: 'false'
+      - name: Install the ui/ workspace
+        working-directory: e2e/ui
+        run: pnpm install --frozen-lockfile
+      - name: Install the browser engine
+        working-directory: e2e/ui
+        run: pnpm exec playwright install --with-deps ${{ matrix.engine }}
+      - name: Run the browser suite against the target
+        working-directory: e2e/ui
+        env:
+          PLAYWRIGHT_HTML_REPORT: playwright-report/${{ matrix.engine }}
+        run: pnpm exec playwright test --project=${{ matrix.engine }} --output=test-results/${{ matrix.engine }}
+      - name: Upload the JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-live-ui-junit-${{ matrix.engine }}
+          path: e2e/ui/junit.xml
+          if-no-files-found: error
+      - name: Summarize the JUnit report
+        if: ${{ !cancelled() }}
+        uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2.6
+        with:
+          paths: e2e/ui/junit.xml
+      - name: Upload browser diagnostics
+        # Playwright keeps traces and screenshots only on failure.
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-live-ui-diagnostics-${{ matrix.engine }}
+          path: |
+            e2e/ui/test-results/${{ matrix.engine }}/**
+            e2e/ui/playwright-report/${{ matrix.engine }}/**
+          if-no-files-found: ignore

@@ -16,10 +16,6 @@ Written only by the installer: :meth:`~MarketplaceInstallStore.record` serves
 both install and update (the update flow replaces the row), :meth:`delete`
 drops it on uninstall. There is no cache layer — the table is read on operator
 requests and the advisory-poll cadence, never on a hot per-request path.
-
-Postgres is reached through the app-pooled ``PostgresClient`` (module-level
-``client_ctx`` import so tests can monkeypatch the seam), sharing one pool per
-DSN with the other durable stores and closed centrally at shutdown.
 """
 
 from __future__ import annotations
@@ -28,11 +24,10 @@ from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
-from tai42_kit.db import component_store_settings
+from tai42_kit.clients.impl.postgres import Json
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.reads import skeleton_reading
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 
 class InstallRecord(BaseModel):
@@ -131,11 +126,7 @@ class MarketplaceInstallStore:
 
     async def _upsert(self, *row: Any) -> None:
         """Write one row, its values in the statement's column order; a ``None`` ``installed_at`` is now."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute(
                 "INSERT INTO marketplace_installs "
                 "(ref, version, source, repository_url, tag, artifact_ref, sha256, spec, "
@@ -153,11 +144,7 @@ class MarketplaceInstallStore:
 
     async def get(self, ref: str) -> InstallRecord | None:
         """The install record for ``ref``, or ``None`` when it is not installed."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT ref, version, source, repository_url, tag, artifact_ref, sha256, spec, "
                 "contract_version, skeleton_version, route_mounts, installed_at "
@@ -171,21 +158,13 @@ class MarketplaceInstallStore:
 
     async def delete(self, ref: str) -> bool:
         """Drop the install row; ``True`` when a row existed, ``False`` otherwise."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute("DELETE FROM marketplace_installs WHERE ref = %s", (ref,))
             return cur.rowcount > 0
 
     async def list_installed(self) -> list[InstallRecord]:
         """Every install record, ordered by ``ref``."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT ref, version, source, repository_url, tag, artifact_ref, sha256, spec, "
                 "contract_version, skeleton_version, route_mounts, installed_at "

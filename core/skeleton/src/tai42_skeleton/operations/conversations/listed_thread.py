@@ -13,7 +13,7 @@ from tai42_skeleton.conversations.thread_ids import (
     parse_thread_id,
     route_thread_id,
 )
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 
 from .backend import _thread_not_found
 

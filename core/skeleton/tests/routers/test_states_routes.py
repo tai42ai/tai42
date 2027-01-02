@@ -33,9 +33,9 @@ from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.route_registry.scan import load_api_routes
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError
 from tai42_skeleton.operations import state_templates as template_ops
 from tai42_skeleton.operations import states as ops
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError
 from tai42_skeleton.routers import states as router
 from tai42_skeleton.tools import holder_kinds
 
@@ -663,7 +663,7 @@ class _ProgramResourceManager(FakeTemplateRenderer):
 def _real_states_door(monkeypatch: pytest.MonkeyPatch):
     """Wire ``states_facet`` to a real :class:`StatesService` over the in-memory store, with
     a resource manager bound for the render at the save door, and return the service."""
-    from tai42_skeleton.states.service import StatesService
+    from tai42_skeleton.states.service.service import StatesService
 
     from ..states.fake_service_store import FakeStatesStore, states_facet_over
 

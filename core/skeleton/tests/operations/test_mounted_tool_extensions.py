@@ -6,14 +6,14 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from tai42_contract.app.responses import ApplyResponse
+from tai42_contract.responses import ApplyResponse
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.connectors import mounted_servers
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations import tool_extensions as ops
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.response_models.tool_extensions import ToolExtensionCombosModified
 
 from .._fakes.mounted_deployment import CONNECTOR_CHANGED, MountedDeployment, deployment

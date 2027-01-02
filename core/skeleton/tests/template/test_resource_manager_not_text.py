@@ -15,7 +15,7 @@ from tai42_contract.template import TemplatedText, TemplateNotTextError, Templat
 
 import tai42_skeleton.operations.templates as templates_ops
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 

@@ -310,6 +310,6 @@ class PresetStoreView(PresetStore):
 
 def preset_store(*, name_conflicts: Callable[[str], Awaitable[bool]] | None = None) -> PresetStoreView:
     """Build the active preset view over the generic versioned-document store."""
-    from tai42_skeleton.versioning import versioned_store
+    from tai42_skeleton.versioning.store import versioned_store
 
     return PresetStoreView(versioned_store(), name_conflicts=name_conflicts)

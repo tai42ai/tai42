@@ -72,11 +72,12 @@ from tai42_kit.settings import (
 )
 
 from tai42_skeleton.app.boot_rules import ConfigInvariantError
+from tai42_skeleton.app.bus.models import TRANSPORT_ERRORS
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
-    from tai42_skeleton.app.bus import WorkerRow
+    from tai42_skeleton.app.bus.models import WorkerRow
 
 
 class PublishedEnvReaders(NamedTuple):
@@ -331,9 +332,6 @@ async def resolve_deployment_ownership(bus: _Census, op_name: str) -> Deployment
     read, this process's own deployment env) and logs a WARNING naming the operation. Any other
     error raises.
     """
-    # Imported here: the bus package imports this module at load.
-    from tai42_skeleton.app.bus.models import TRANSPORT_ERRORS
-
     try:
         return await fleet_deployment_ownership(bus)
     except TRANSPORT_ERRORS:

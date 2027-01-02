@@ -30,7 +30,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.build import build_app
 from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import ConflictError
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.tools.binding.surface import add_surface_tool, remove_surface_tool
 
 from .._deployment_env import recapture_deployment_env

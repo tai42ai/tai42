@@ -16,7 +16,6 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     ChainedResume,
-    DeliveryAddress,
     RunEndRecord,
     open_nested_run_face,
     reset_chained_resume,
@@ -25,7 +24,7 @@ from tai42_contract.interactions import (
     set_resume_continuation_tool,
 )
 from tai42_contract.presets import PresetOutputStage, PresetParkStages
-from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
+from tai42_contract.tools import DeliveryAddress, RunDelivery, run_delivery, tool_call_frame
 
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
 from tai42_skeleton.app.server import TaiMCP

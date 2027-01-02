@@ -36,9 +36,9 @@ from tai42_skeleton.app import tool_referees
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.backup.schedules_section import _export_schedules, _import_schedules
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError, NotFoundError, OperationFailedError
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations import tools as tools_ops
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, OperationFailedError
 from tai42_skeleton.operations.schedule_creation import derived_schedule_name
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools import holder_kinds

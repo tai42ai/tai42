@@ -27,7 +27,7 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.states.service.unit import current_state_unit
 from tai42_skeleton.tools.state_binding import apply_binding_updates
 

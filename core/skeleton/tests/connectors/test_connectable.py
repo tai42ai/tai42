@@ -22,7 +22,8 @@ from tai42_skeleton.connectors.providers.registry import (
     usable_connector,
 )
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.ownership import share_preset, unshare_preset
 from tai42_skeleton.presets.store import PresetStoreView
 from tai42_skeleton.sessions.template_store import AgentTemplateStore, agent_template_store
 from tai42_skeleton.tools.naming import normalized_name
@@ -91,11 +92,11 @@ def _in_app(body: Callable[[], Awaitable[None]]) -> None:
 async def _preset(owner: str, name: str, *holds: str, share_with: list[str] | None = None) -> None:
     """``owner``'s preset ``name``, its active version composing each of ``holds``, shared with ``share_with``."""
     with bound_caller_identity(owner):
-        await preset_ops.create_preset(
+        await create_preset(
             name=name, base_tool="echo", description="d", fixed_kwargs={"text": name}, extensions=[], output_schema=None
         )
         if share_with is not None:
-            await preset_ops.share_preset(name, share_with)
+            await share_preset(name, share_with)
     await _composing(name, {"refs": list(holds)})
 
 
@@ -140,7 +141,7 @@ def test_a_connector_is_connectable_while_the_thing_is_shared() -> None:
         await _preset("alice", "outer", SEARCH, share_with=["bob"])
         assert await _connectable("bob")
         with bound_caller_identity("alice"):
-            await preset_ops.unshare_preset("outer")
+            await unshare_preset("outer")
         assert not await _connectable("bob")
 
     _in_app(body)
@@ -174,7 +175,7 @@ def test_a_link_its_holder_s_owner_may_not_use_leads_nowhere() -> None:
         await _preset("carol", "outer", "inner", share_with=["bob"])
         assert not await _connectable("bob")
         with bound_caller_identity("alice"):
-            await preset_ops.share_preset("inner", ["carol"])
+            await share_preset("inner", ["carol"])
         assert await _connectable("bob")
 
     _in_app(body)

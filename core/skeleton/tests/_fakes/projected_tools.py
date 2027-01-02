@@ -9,8 +9,8 @@ from typing import Any
 from tai42_contract.manifest import ApiToolsConfig
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
-from tai42_skeleton.operations import OperationRegistry
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.registry import OperationRegistry
 
 
 class ProjectedToolsRecorder:

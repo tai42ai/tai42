@@ -12,13 +12,9 @@ from typing import Any, Literal, cast
 
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
-from tai42_contract.interactions import (
-    DeliveryAddress,
-    InteractionRequest,
-    InteractionState,
-    ParkRunTakenDownError,
-)
+from tai42_contract.interactions import InteractionRequest, InteractionState, ParkRunTakenDownError
 from tai42_contract.states import SubjectCandidates
+from tai42_contract.tools import DeliveryAddress
 from tai42_kit.clients.redis_text import redis_key_text
 
 from tai42_skeleton.utils.finite_json import UnstorableJsonError

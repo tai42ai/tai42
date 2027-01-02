@@ -47,8 +47,8 @@ from tai42_kit.backup.report import section_report
 
 from tai42_skeleton.conversations.persons import PersonErasingError
 from tai42_skeleton.states.db import states_store_configured
-from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.states.store.restore import RestoreOutcome
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 _SECTION = "states"
 _VERSION = 4

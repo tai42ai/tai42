@@ -18,9 +18,9 @@ from tai42_contract.states.models import AttachBody, WriteOrigin
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
-from tai42_skeleton.operations import ValidationRejectedError
 from tai42_skeleton.operations import state_templates as ops
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.operations.errors import ValidationRejectedError
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus

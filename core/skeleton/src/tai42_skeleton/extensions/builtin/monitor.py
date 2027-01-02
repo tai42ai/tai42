@@ -17,7 +17,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.monitoring import MonitoringLevel, SpanKind
 from tai42_kit.utils.data import makefun_func_name
-from tai42_kit.utils.data.argument_schema import ArgumentSchema
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema
 from tai42_kit.utils.data.recorded_arguments import recorded_arguments
 from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.off_loop_call import call_off_loop

@@ -8,6 +8,7 @@ from tai42_contract.access_control import UNIVERSAL_SCOPE
 from tai42_contract.access_control.models import AccessPolicy
 
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL, PLATFORM_PROVENANCE_PREFIX
+from tai42_skeleton.authz import execution_identity
 
 if TYPE_CHECKING:
     from tai42_skeleton.authz.identity import CallerIdentity
@@ -136,14 +137,8 @@ class TaiUser(AuthenticatedUser):
 
 
 def bound_identity() -> "CallerIdentity | None":
-    """The execution identity bound to the current run, ``None`` when none is bound.
-
-    Imported at call time: ``authz`` reaches this module back through ``authz.check`` →
-    ``access_control.policy`` → ``access_control.store`` → ``access_control.principals_mixin``.
-    """
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-
-    return get_execution_identity()
+    """The execution identity bound to the current run, ``None`` when none is bound."""
+    return execution_identity.get_execution_identity()
 
 
 def acting_key() -> str | None:

@@ -18,8 +18,8 @@ import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskWithdrawn, WithdrawCause
 from tai42_contract.interactions import AskAnswer
+from tai42_contract.retry import FailureState, failure_state, failure_state_scope
 from tai42_contract.secrets import SecretValue
-from tai42_contract.tools import FailureState, failure_state, failure_state_scope
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError

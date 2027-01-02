@@ -18,9 +18,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from tai42_contract.agent_kinds import AgentKind, AskOutcome, ConnectionEntry, WithdrawCause
 from tai42_contract.monitoring import TokenUsage
+from tai42_contract.retry import RetryLevel
 from tai42_contract.sandbox import SandboxSession
 from tai42_contract.sessions import AgentTemplate, SessionRecord
-from tai42_contract.tools import RetryLevel
 
 from tai42_skeleton.sessions.act_refusals import LeftToNextHolderError
 from tai42_skeleton.sessions.store import read_record

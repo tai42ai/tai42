@@ -45,7 +45,8 @@ from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.plugins import list_studio_plugins as _list_studio_plugins_op
 from tai42_skeleton.plugins.registry import (
     STUDIO_MANIFEST_FILENAME,

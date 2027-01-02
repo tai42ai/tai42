@@ -33,8 +33,8 @@ from tai42_skeleton.conversations.turn.event_door import _resolve_event_thread
 from tai42_skeleton.conversations.turn.overlap import _gather_superseded
 from tai42_skeleton.conversations.turn.record import _superseded_record
 from tai42_skeleton.conversations.turn_handing import TurnHanding
-from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.conversations.operator_send import _resolve_operator_target
+from tai42_skeleton.operations.errors import BadRequestError
 
 from .._fakes.conversation_delivery import serve_delivery_app
 from .conftest import RETENTION, FakeChannel, _FakeApp, create_record

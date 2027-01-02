@@ -30,16 +30,17 @@ from tai42_contract.ownership import (
     OwnershipLevel,
     RecordOutOfReachError,
 )
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
-from tai42_kit.db import component_store_configured, component_store_settings
+from tai42_kit.clients.impl.postgres import Json
+from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app.reload_gate import hold_recorded
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.db.dedicated_pools import dedicated_pool
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.db.not_configured import not_configured_message
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.operations.storage_provider import require_storage_provider, storage_provider
-from tai42_skeleton.ownership import check_act, check_principal_acts
+from tai42_skeleton.ownership.check import check_act, check_principal_acts
 
 logger = logging.getLogger(__name__)
 
@@ -228,11 +229,7 @@ class PostgresStoredFileOwnership:
         return [(resource_id, StoredFileOwnership.model_validate(raw)) for resource_id, raw in rows]
 
     async def _rows(self, query: LiteralString | sql.Composed, params: tuple[str | list[str], ...]) -> list[TupleRow]:
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(query, params)
             return await cur.fetchall()
 

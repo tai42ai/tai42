@@ -2,7 +2,7 @@
 
 Homed in kit so anything below the skeleton — a plugin, an execution backend — renders a
 templated text without importing the skeleton that implements the manager. The bound
-``tai42_app`` handle is the seam, the way :func:`~tai42_kit.utils.data.run_jq_first` is
+``tai42_app`` handle is the seam, the way :func:`~tai42_kit.utils.data.jq_util.run_jq_first` is
 the seam for evaluating a jq expression.
 """
 

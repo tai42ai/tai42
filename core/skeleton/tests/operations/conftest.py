@@ -7,7 +7,7 @@ test. Routes are cleaned by TARGETED DELETION of the rows each test added (a
 whole-snapshot restore would drop a route another suite recorded once at import);
 operations are rebuilt from their leaf snapshot before every test, as below.
 
-The registry has a PAIRED module-global — ``operations._leaf_snapshot``, the
+The registry has a PAIRED module-global — ``operations.registration._leaf_snapshot``, the
 one-time capture ``reregister_operations`` primes on its first call and replays
 on every later call. It is shared state the registry must stay consistent with: a
 ``reregister_operations()`` replay re-adds the snapshot's records, and the
@@ -43,7 +43,7 @@ from tai42_skeleton.app.route_registry.scan import load_api_routes
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.operations import hooks as hooks_ops
-from tai42_skeleton.operations import reregister_operations
+from tai42_skeleton.operations.registration import reregister_operations
 from tai42_skeleton.operations.registry import operation_registry
 
 

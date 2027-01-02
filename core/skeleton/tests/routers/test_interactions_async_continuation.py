@@ -15,10 +15,11 @@ from tai42_contract.channels import AnswerClaimOutcome
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
 from tai42_skeleton.conversations.drawn_replies import DrawnReplies
-from tai42_skeleton.interactions import InteractionStore, callback_claim, continuation_due
+from tai42_skeleton.interactions import callback_claim, continuation_due
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 
 from .._deployment_settings import set_public_base_url
 from .._interactions_store import configure_interactions_store

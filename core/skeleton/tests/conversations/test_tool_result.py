@@ -396,7 +396,7 @@ async def test_a_parked_typed_value_binds_completion_and_delivers_on_resume(conv
     # generic tool-route completion is bound around the dispatch naming THIS thread — so when the
     # resume drives past the pause and fires deliver_tool_completion, the route's reply_expr maps the
     # final result and it is delivered back into the thread.
-    from tai42_contract.interactions import get_park_completion
+    from tai42_contract.tools import get_park_completion
 
     channel = FakeChannel()
     route = _tool_channel_route(reply_expr=".result.outputs.compose_messages")

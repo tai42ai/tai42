@@ -8,6 +8,8 @@ from typing import Any
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import DeliveryReceipt
 
+from tai42_channel_whatsapp.graph import reported_errors
+
 logger = logging.getLogger(__name__)
 
 # WhatsApp delivery status → the terminal receipt to record. Any other status ("sent", a future
@@ -31,21 +33,24 @@ async def handle_status(status: dict[str, Any]) -> None:
     """
     wamid = status.get("id")
     state = status.get("status")
+    errors = reported_errors(status.get("errors"))
     if not isinstance(wamid, str) or not wamid or not isinstance(state, str) or not state:
-        logger.warning("whatsapp status entry missing string id/status; skipping: %r", status)
+        logger.warning(
+            "whatsapp status entry missing string id/status (%r, %r); skipping; its errors: %r", wamid, state, errors
+        )
         return
     receipt = _DELIVERY_RECEIPTS.get(state)
     if receipt is None:
         logger.debug("whatsapp status %r for %s ignored", state, wamid)
         return
     if receipt is DeliveryReceipt.FAILED:
-        logger.warning("whatsapp reported delivery failure for %s: %r", wamid, status.get("errors"))
+        logger.warning("whatsapp reported delivery failure for %s: %r", wamid, errors)
     try:
-        await tai42_app.conversations.record_delivery_status("whatsapp", wamid, receipt, errors=status.get("errors"))
+        await tai42_app.conversations.record_delivery_status("whatsapp", wamid, receipt, errors=errors)
     except LookupError as exc:
         # Not a bridge outbound: it may be a ``notify_user`` send with no conversation
         # record. Post the receipt onto the originating trace via the send-outcome index;
         # only a genuine miss (neither the bridge nor such a send owns the id) keeps the
         # untracked-message log.
-        if not await tai42_app.channels.record_send_receipt("whatsapp", wamid, receipt, errors=status.get("errors")):
+        if not await tai42_app.channels.record_send_receipt("whatsapp", wamid, receipt, errors=errors):
             logger.info("whatsapp status for untracked message %s ignored: %s", wamid, exc)

@@ -14,6 +14,7 @@ from tai42_contract.connectors.providers import McpServerDescriptor
 from tai42_contract.errors import ClientDisconnectedError
 
 from tai42_skeleton.connectors.command_entry import CommandServerEntry
+from tai42_skeleton.connectors.command_server import doors
 from tai42_skeleton.connectors.command_server.asking import (
     CommandServer,
     CommandServerAsking,
@@ -35,6 +36,7 @@ from tai42_skeleton.connectors.token_injection import (
     require_managed,
     with_token_refresh,
 )
+from tai42_skeleton.tools.mcp_start import McpStartPending
 
 #: The moment of the kept listing of a server never listed.
 _NEVER_LISTED: Final = datetime.min.replace(tzinfo=UTC)
@@ -125,16 +127,12 @@ async def call_command_entry(
     refreshed for the next call and this one raises
     :class:`~tai42_skeleton.connectors.runtime.refresh.ConnectorAuthExpiredError`.
     """
-    # Imported here: the command server and the tools reach this module.
-    from tai42_skeleton.connectors.command_server.doors import call_command_server
-    from tai42_skeleton.tools.mcp_start import McpStartPending
-
     served = await connection_served(config, connection=connection)
 
     async def once(auth: ManagedAuth) -> mcp.types.CallToolResult | TokenExpired:
         asking = await _asking(config, served, auth)
         try:
-            result = await call_command_server(asking, tool_name, arguments)
+            result = await doors.call_command_server(asking, tool_name, arguments)
         except (ClientDisconnectedError, CommandServerRefusedError, McpStartPending):
             raise
         except Exception as exc:
@@ -148,7 +146,4 @@ async def call_command_entry(
 
 async def list_command_entry(config: CommandServerEntry, connection: ResolvedConnection) -> list[mcp.types.Tool]:
     """List ``config``'s tools with ``connection``, waiting its server's start out."""
-    # Imported here: the command server reaches this module.
-    from tai42_skeleton.connectors.command_server.doors import list_command_server
-
-    return await list_command_server(await _asking(config, connection, managed_auth_of(connection)))
+    return await doors.list_command_server(await _asking(config, connection, managed_auth_of(connection)))

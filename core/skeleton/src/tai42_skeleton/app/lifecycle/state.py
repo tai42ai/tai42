@@ -11,7 +11,8 @@ from tai42_contract.backend import FleetOpApplied
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.template import TemplateEviction
 
-from tai42_skeleton.app.bus import FleetResult, WorkerBus, WorkerKind
+from tai42_skeleton.app.bus.models import FleetResult, WorkerKind
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.lifecycle.drain import DrainBudgetRegistry
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 from tai42_skeleton.app.lifecycle.handler_table import HandlerTable
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.app.lifecycle.carried_roll import HeldRoll
     from tai42_skeleton.app.server import ServingCore
     from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
-    from tai42_skeleton.jq_library import StoredJqLibrary
+    from tai42_skeleton.jq_library.holder import StoredJqLibrary
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
     from tai42_skeleton.presets.manager import PresetManager

@@ -57,13 +57,18 @@ def test_a_reason_at_the_bound_is_kept_whole():
     assert str(error) == reason
 
 
-def test_a_reason_past_the_bound_is_shortened_for_the_person_and_logged_whole(caplog: pytest.LogCaptureFixture):
-    reason = "x" * (FORM_REACTION_REASON_MAX_CHARS + 50)
+def test_a_reason_past_the_bound_is_shortened_for_the_person_and_logged_by_its_length_alone(
+    caplog: pytest.LogCaptureFixture,
+):
+    typed = "typed-by-a-person"
+    reason = typed + "x" * (FORM_REACTION_REASON_MAX_CHARS + 50 - len(typed))
     with caplog.at_level("WARNING", logger="tai42_contract.interactions.models.reaction_errors"):
         error = FormReactionRequestError(reason)
     assert len(error.reason) == FORM_REACTION_REASON_MAX_CHARS
-    assert error.reason == "x" * (FORM_REACTION_REASON_MAX_CHARS - 1) + "\u2026"
+    assert error.reason == reason[: FORM_REACTION_REASON_MAX_CHARS - 1] + "\u2026"
     assert str(error) == reason
     (record,) = caplog.records
-    assert reason in record.getMessage()
-    assert "FormReactionRequestError" in record.getMessage()
+    assert record.getMessage() == (
+        "FormReactionRequestError reason is 550 characters, over the 500-character bound; the person sees it shortened"
+    )
+    assert typed not in repr(vars(record))

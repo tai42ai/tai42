@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
-from tai42_kit.clients.base import current_client_epoch
+from tai42_kit.client_epoch import current_client_epoch
 
 from tai42_skeleton.app import applied_env
 from tai42_skeleton.app import epoch as epoch_mod

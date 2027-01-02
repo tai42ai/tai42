@@ -13,7 +13,8 @@ import os
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from tai42_contract.app import tai42_app
-from tai42_kit.clients import client_ctx, current_client_epoch
+from tai42_kit.client_epoch import current_client_epoch
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.doors import register_door
 from tai42_kit.time_testing import poll_until

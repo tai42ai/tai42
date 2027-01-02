@@ -27,8 +27,7 @@ from tai42_kit.db import (
     component_store_settings,
 )
 
-from tai42_skeleton.db import installed_plugin_entries
-from tai42_skeleton.db.discovery import SkippedChain, plugin_chain
+from tai42_skeleton.db.discovery import SkippedChain, discover_plugin_chains, plugin_chain
 
 _DISCOVERY_LOGGER = "tai42_skeleton.db.discovery"
 
@@ -83,7 +82,7 @@ def _installed(monkeypatch: pytest.MonkeyPatch, *specs: PluginSpec) -> None:
 def _migrate_entry(monkeypatch: pytest.MonkeyPatch, spec: PluginSpec) -> MigrationEntry | None:
     """The entry ``tai db migrate`` builds for ``spec`` installed alone, or ``None`` when it builds none."""
     _installed(monkeypatch, spec)
-    entries = installed_plugin_entries()
+    entries = discover_plugin_chains().entries
     return entries[0] if entries else None
 
 
@@ -201,7 +200,7 @@ def test_installed_entries_omit_and_surface_the_skip(
     )
 
     with caplog.at_level(logging.WARNING, logger=_DISCOVERY_LOGGER):
-        entries = installed_plugin_entries()
+        entries = discover_plugin_chains().entries
 
     # Only the ordinary chain contributes an entry; the override skip is omitted.
     assert [entry.component for entry in entries] == ["tai42-skeleton"]
@@ -212,7 +211,7 @@ def test_installed_entries_omit_and_surface_the_skip(
 def test_all_chains_discovery_includes_skips(monkeypatch: pytest.MonkeyPatch) -> None:
     # The whole-process discovery result carries the two skeleton-owned chains as
     # entries AND the unset-binding override chain as a skip — never silently dropped.
-    from tai42_skeleton.db import SKELETON_COMPONENT, SkippedChain, discover_all_migration_chains
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT, SkippedChain, discover_all_migration_chains
     from tai42_skeleton.states.db import STATES_COMPONENT
 
     monkeypatch.delenv("TAI_DB_BINDING_ACME_ALERTS", raising=False)

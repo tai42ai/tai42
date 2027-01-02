@@ -26,6 +26,7 @@ from tai42_contract.interactions import (
 from tai42_kit.clients import client_ctx
 from tai42_kit.utils.error_text import error_text
 
+from tai42_skeleton.channels.notify import prepare_channel_media
 from tai42_skeleton.channels.send_span import send_span
 from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.conversations.send_media import SendClaim
@@ -351,9 +352,6 @@ def _sent_part(frame: ChannelDelivery) -> AnswerPart:
 
 async def _frames_for_reader(channel_obj: Channel, frames: DeliveryFrames) -> DeliveryFrames:
     """``frames`` with the ask's media, which both carry, made ready for the reader of ``channel_obj``."""
-    # Deferred: the notify module imports the interactions package, which imports this one.
-    from tai42_skeleton.channels.notify import prepare_channel_media
-
     if frames.first.media is None:
         return frames
     media = await prepare_channel_media(channel_obj, frames.first.media)

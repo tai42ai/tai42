@@ -31,8 +31,9 @@ from tai42_skeleton.connectors.oauth.discovery import ProtectedResource, ServerP
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.store.listing_store import KeptListing
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, connector_views
+from tai42_skeleton.operations import connector_views
 from tai42_skeleton.operations import connectors as ops
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.variables.store import StoredVariable
 
 from .._fakes.caller_identity import bound_caller_identity

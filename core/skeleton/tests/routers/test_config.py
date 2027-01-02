@@ -213,6 +213,30 @@ async def test_settings_schema_shape(install, monkeypatch):
     assert field["value_source"] == "field_default"
 
 
+async def test_settings_schema_lists_the_groups_by_name_whatever_order_they_registered_in(install, monkeypatch):
+    install({})
+    registered = [
+        SettingsClassInfo(
+            name=qualname.rsplit(".", 1)[1],
+            module="mod",
+            qualname=qualname,
+            env_prefix="",
+            env_prefix_owned=False,
+            fields=[],
+        )
+        for qualname in ("mod.Zeta", "mod_b.Same", "mod.alpha", "mod_a.Same", "mod.Beta")
+    ]
+    monkeypatch.setattr(config_ops, "registered_settings", lambda: registered)
+    resp = await router.read_settings_schema(path_params_request())
+    assert [group["qualname"] for group in response_data(resp)["groups"]] == [
+        "mod.alpha",
+        "mod.Beta",
+        "mod_a.Same",
+        "mod_b.Same",
+        "mod.Zeta",
+    ]
+
+
 async def test_settings_schema_reports_the_graceful_shutdown_timeout_as_launcher_set(install):
     importlib.import_module("tai42_skeleton.settings.settings")  # registers AppArgsSettings
 

@@ -13,6 +13,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.presets import PRESET_KIND, PresetOwnership, PresetSpec
+from tai42_contract.retry import RetryLevel
 from tai42_contract.sessions import (
     AGENT_TEMPLATE_KIND,
     AgentTemplate,
@@ -21,16 +22,16 @@ from tai42_contract.sessions import (
     StoredFolder,
 )
 from tai42_contract.states import StateContext
-from tai42_contract.tools import ComposedToolRef, RetryLevel
+from tai42_contract.tools import ComposedToolRef
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
-from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations import tools as tools_ops
 from tai42_skeleton.operations.model_call import prepare
 from tai42_skeleton.operations.model_call.tools import model_tools
+from tai42_skeleton.operations.presets.ownership import share_preset, unshare_preset
 from tai42_skeleton.presets.store import PresetStoreView
 from tai42_skeleton.sessions.template_reach import reached_build_sources
 from tai42_skeleton.sessions.template_store import agent_template_store
@@ -143,7 +144,7 @@ def test_a_chain_of_shared_presets_is_read_link_by_link() -> None:
             with record_frame(PRESET_KIND, "mid"):
                 assert await _refused("deep") == "unknown tool: deep"
         with bound_caller_identity("carol"):
-            await preset_ops.unshare_preset("mid")
+            await unshare_preset("mid")
         with (
             bound_caller_identity("bob"),
             record_frame(PRESET_KIND, "outer"),
@@ -160,7 +161,7 @@ def test_a_record_out_of_its_caller_s_reach_since_lends_no_right() -> None:
         await _preset("alice", "inner")
         await _preset("alice", "outer", "inner", share_with=["bob"])
         with bound_caller_identity("alice"):
-            await preset_ops.unshare_preset("outer")
+            await unshare_preset("outer")
         with bound_caller_identity("bob"), record_frame(PRESET_KIND, "outer"):
             assert await _refused("inner") == "unknown tool: inner"
 
@@ -331,7 +332,7 @@ def test_a_shared_preset_run_once_by_a_schedule_answers_a_deleted_tool_as_the_ru
             await _create("relays", "relay", fixed_kwargs={"target": "inner"})
             await _create("asks", "model_call", fixed_kwargs={"tools": ["inner"], "input": {"text": "hi"}})
             for name in ("relays", "asks"):
-                await preset_ops.share_preset(name, ["bob"])
+                await share_preset(name, ["bob"])
         with bound_caller_identity("bob"):
             assert await schedules_ops.create_schedule("tool", "relays", {}) == "inner"
         await _deleted("inner")

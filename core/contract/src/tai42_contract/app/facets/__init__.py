@@ -48,6 +48,7 @@ from tai42_contract.app.facets.runtime import (
     AppSubApp,
 )
 from tai42_contract.app.facets.states import AppStates
+from tai42_contract.app.facets.tools import AppTools
 
 __all__ = [
     "AppAccounts",
@@ -75,6 +76,7 @@ __all__ = [
     "AppStorage",
     "AppSubApp",
     "AppToolMeta",
+    "AppTools",
     "AppVersioning",
     "AppWebhookVerifiers",
     "DeclaredRouteMetadata",

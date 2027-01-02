@@ -8,7 +8,7 @@ from tai42_contract.connectors.store import ConnectionSlotTakenError, slot_of
 
 from tai42_skeleton.access_control.management import principal_display_name
 from tai42_skeleton.connectors.runtime.locks import connection_lock
-from tai42_skeleton.connectors.store import token_store
+from tai42_skeleton.connectors.store.redis_pg import token_store
 
 from .letting_go import purge_lapsed_slot_holder
 from .persist import _persist

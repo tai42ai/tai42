@@ -28,8 +28,7 @@ from tai42_skeleton.connectors.oauth.crypto import ConnectorStateKeyConfigError
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.service.connection_service.persist import ConcurrentConnectionUpdateError
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
-from tai42_skeleton.operations import BadRequestError
-from tai42_skeleton.operations.errors import standing_changed_refusal
+from tai42_skeleton.operations.errors import BadRequestError, standing_changed_refusal
 
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_connections import hold_connections

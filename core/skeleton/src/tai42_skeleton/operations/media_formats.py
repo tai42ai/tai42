@@ -26,10 +26,11 @@ from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.access_control.management import principal_display_names, shown_principal_name
 from tai42_skeleton.app import instance
-from tai42_skeleton.authz import check
+from tai42_skeleton.authz.check import check
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.db.not_configured import not_configured_message
 from tai42_skeleton.media_formats.fit import check_everyone_may_run, check_fit
 from tai42_skeleton.media_formats.formats import offered_formats, pair_label
 from tai42_skeleton.media_formats.lines import ConversionLinesRefusedError, check_lines
@@ -66,7 +67,8 @@ from tai42_skeleton.operations.response_models.media_formats import (
     MediaConversionRemoved,
     MediaFormatListView,
 )
-from tai42_skeleton.ownership import acting_owner, acting_owns
+from tai42_skeleton.ownership.check import acting_owns
+from tai42_skeleton.ownership.standing import acting_owner
 from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 from tai42_skeleton.tools.registered import registered_tools
 

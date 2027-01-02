@@ -18,7 +18,7 @@ import logging
 
 from tai42_kit.db import component_store_configured
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.marketplace.environments.settings import configured_plugins_dir
 from tai42_skeleton.marketplace.environments.verify import verify_environments

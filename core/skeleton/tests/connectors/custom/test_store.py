@@ -32,7 +32,7 @@ from tai42_skeleton.connectors.custom.store import (
     read_custom_connector,
     replace_custom_connector,
 )
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
 from ..._env_gated_tiers import require_real_pg
 from ..._platform_chains import apply_platform_chains

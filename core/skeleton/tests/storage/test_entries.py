@@ -11,7 +11,7 @@ from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.storage import ObjectStat
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.storage import entries
 from tai42_skeleton.storage.entries import read_stored_entry
 from tai42_skeleton.template import NoStorageProviderError, file_loading

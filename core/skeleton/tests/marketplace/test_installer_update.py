@@ -28,8 +28,8 @@ from tai42_skeleton.marketplace.manifest_patch import apply_provides
 from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED, NEW_BUILD_KEPT
-from tai42_skeleton.operations import ConflictError, NotSupportedError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
 from tai42_skeleton.storage import ownership as ownership_module
 from tai42_skeleton.template import NoStorageProviderError
 

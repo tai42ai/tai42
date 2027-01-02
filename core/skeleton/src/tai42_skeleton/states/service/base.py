@@ -36,9 +36,9 @@ if TYPE_CHECKING:
     from tai42_kit.states.templates import StateTemplate
 
     from tai42_skeleton.states.seeds import StateTemplateSeedRegistry
-    from tai42_skeleton.states.store import PostgresStatesStore
     from tai42_skeleton.states.store.declarations import DeclarationScalars
     from tai42_skeleton.states.store.schema_change import ChangedDeclaration, WriteRow
+    from tai42_skeleton.states.store.store import PostgresStatesStore
     from tai42_skeleton.states.store.writes import DerivedOps
 
     from .catalog import CatalogSnapshot, StateEntry, StoredTemplate

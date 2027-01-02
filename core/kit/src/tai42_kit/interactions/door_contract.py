@@ -37,7 +37,8 @@ from tai42_contract.interactions.door_contract import (
 )
 from tai42_contract.template import TemplatedText, TemplateRenderError
 
-from tai42_kit.utils.data import JqProgramError, run_jq_bounded
+from tai42_kit.utils.data import JqProgramError
+from tai42_kit.utils.data.jq_util import run_jq_bounded
 from tai42_kit.utils.render import render_templated_text
 
 

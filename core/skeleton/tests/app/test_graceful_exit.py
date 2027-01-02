@@ -23,13 +23,8 @@ from fakeredis import aioredis
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.app.bus.worker_bus as worker_bus_module
-from tai42_skeleton.app.bus import (
-    WorkerBus,
-    WorkerIdentity,
-    WorkerKind,
-    WorkerState,
-    _PresenceValue,
-)
+from tai42_skeleton.app.bus.models import WorkerIdentity, WorkerKind, WorkerState, _PresenceValue
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.graceful_exit import depart
 

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from tai42_kit.time_testing import park_until
 
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 
 class RunnableTools:

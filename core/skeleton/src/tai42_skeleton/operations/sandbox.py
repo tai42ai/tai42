@@ -20,7 +20,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.sandbox import network_openness
 
-from tai42_skeleton.operations import operation
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.response_models.sandbox import SandboxInfo
 
 #: The sandbox family's door: the identity's router and the profiles' serve under it.

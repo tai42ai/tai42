@@ -21,14 +21,12 @@ from tai42_contract.sessions import (
     SessionOriginKind,
     SessionOriginRecord,
 )
-from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import pinned_connection
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tests.sessions._session_map_worker import first_fire_on_another_worker
 
 import tai42_skeleton.db.locks as db_locks
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import LimitReachedError
@@ -109,9 +107,8 @@ async def _reported(reader: multiprocessing.connection.Connection) -> tuple[str,
 async def shared_template(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     """A template of the world's kind in the real versioned store, under the real advisory lock: what two workers share.
 
-    The suite points the versioned store and the advisory lock at in-process fakes, which another worker never sees.
+    The suite points the advisory lock at an in-process fake, which another worker never sees.
     """
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     monkeypatch.setattr(db_locks, "pinned_connection", pinned_connection)
     agent = f"{world.agent}-shared"
     await agent_template_store().create(

@@ -221,7 +221,7 @@ def test_registration_tier_reuses_the_route_action_vocabulary():
 
 
 def test_app_tools_declares_the_run_time_tier_accessors():
-    from tai42_contract.tools import AppTools
+    from tai42_contract.app import AppTools
 
     members = protocol_members(AppTools)
     for name in ("register_tier", "tier"):
@@ -229,15 +229,14 @@ def test_app_tools_declares_the_run_time_tier_accessors():
 
 
 def test_app_tools_declares_the_read_of_a_branchs_origin():
-    from tai42_contract.tools import AppTools
+    from tai42_contract.app import AppTools
 
     assert "base_of" in protocol_members(AppTools)
     assert get_type_hints(AppTools.base_of) == {"name": str, "return": str}
 
 
 def test_tools_tier_reuses_the_route_action_vocabulary():
-    from tai42_contract.app import RouteAction
-    from tai42_contract.tools import AppTools
+    from tai42_contract.app import AppTools, RouteAction
 
     # The tools-facet tier declaration and read use the SAME RouteAction vocabulary as the
     # presets-side name — one registry, one tier type, no second vocabulary.

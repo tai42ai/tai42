@@ -16,7 +16,7 @@ import uvloop
 
 from tai42_toolbox.extensions.proxy import proxy
 
-from ._proxy_support import _HangingProxy, _settings, _Site, _TunnelProxy
+from ._proxy_support import _HangingProxy, _settings, _Site, _TunnelProxy, reaches_the_proxy_over_ipv6
 
 # These kinds are given the site's name; the other two an address looked up here.
 NAMED = ["http", "https", "socks4a", "socks5h"]
@@ -123,6 +123,7 @@ def test_async_client_leaves_the_name_to_the_proxy(scheme, fetch, site, ca, loop
     assert tunnel.targets == [(UNKNOWN, target.port)]
 
 
+@reaches_the_proxy_over_ipv6
 @pytest.mark.parametrize("fetch", [_httpx, _async_httpx])
 @pytest.mark.parametrize("scheme", ADDRESSED)
 def test_a_proxy_that_takes_addresses_is_given_one(scheme, fetch, site, ca, loop_factory, monkeypatch):

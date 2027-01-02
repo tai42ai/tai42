@@ -43,16 +43,16 @@ from tai42_skeleton.access_control.path_canon import MalformedPathError, canonic
 from tai42_skeleton.access_control.role_apply import apply_role
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError, DeploymentPrincipalRemovalError
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations.accounts_providers import active_accounts_providers
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
     ValidationRejectedError,
-    operation,
 )
-from tai42_skeleton.operations._authority import require_admin, resolve_caller
-from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 
 
 def _is_one_path_segment(value: str) -> bool:

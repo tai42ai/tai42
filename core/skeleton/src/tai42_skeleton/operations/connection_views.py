@@ -16,7 +16,7 @@ from tai42_contract.connectors.store import StoredConnection
 from tai42_skeleton.access_control.management import principal_display_names, shown_principal_name
 from tai42_skeleton.connectors.providers.registry import ConnectorEntry, get_connector, unusable_connectors
 from tai42_skeleton.connectors.store.persistence import open_record_or_none
-from tai42_skeleton.ownership import acting_owns
+from tai42_skeleton.ownership.check import acting_owns
 
 
 async def stored_connection_views(

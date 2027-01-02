@@ -28,7 +28,7 @@ from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.time_testing import park_until, wait_reached
 
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.interactions import ask
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.tools import door_run as door_run_module
 
 from .._fakes.mcp_surface import clean_server

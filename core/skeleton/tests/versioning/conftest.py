@@ -2,8 +2,7 @@
 
 Mirrors the repo's pg-backed store test pattern (``connectors/store`` fakes): a
 stand-in that models the two tables in memory and interprets the store's SQL by
-normalized prefix, monkeypatched in over the pooled ``client_ctx``. It is faithful
-to the real Postgres semantics the store leans on:
+normalized prefix. It is faithful to the real Postgres semantics the store leans on:
 
 * ``transaction()`` snapshots the tables on enter and RESTORES them on an
   exception (a real rollback), so a partial-failure write leaves no orphan;
@@ -18,10 +17,6 @@ to the real Postgres semantics the store leans on:
   nothing and returns no row;
 * the FK ``ON DELETE CASCADE`` removes a document's version rows with its row.
 
-Served beside the tool-metadata fake (``tool_meta``), the two are one database, as the stores
-have it: a statement over the overlay's tables made on this fake's connection runs there, in the
-same transaction.
-
 An injectable ``fault`` forces a chosen statement to raise, driving the
 partial-failure rollback paths.
 """
@@ -31,17 +26,17 @@ from __future__ import annotations
 import copy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from psycopg.errors import InFailedSqlTransaction, UniqueViolation
 from tai42_kit.clients.impl.postgres import Json
 
-import tai42_skeleton.versioning.store as store_module
-
-from .._fakes.client_ctx import serve_fake_postgres
-from ..tool_meta.conftest import FakeToolMetaPg
+from .._deployment_settings import turn_default_database_on
+from .._fakes.skeleton_pg import serve_skeleton_pg
 from ._backup_pg import FakeVersioningBackupPg, serve_fake_versioning_backup_pg
+
+VERSIONING_TABLES: Final = ("versioned_documents", "versioned_document_versions")
 
 _ACTIVE_NAME_UNIQUE_INDEX = "versioned_documents_active_name_unique"
 _BASE_TIME = datetime(2024, 1, 1, tzinfo=UTC)
@@ -79,14 +74,10 @@ class _FakeTxn:
         self._pg = pg
         self._conn = conn
         self._snapshot: tuple[list[dict], list[dict]] | None = None
-        self._tool_meta_txn: Any = None
 
     async def __aenter__(self) -> _FakeTxn:
         self._snapshot = (copy.deepcopy(self._pg.documents), copy.deepcopy(self._pg.versions))
         self._conn.in_transaction = True
-        if self._conn.tool_meta is not None:
-            self._tool_meta_txn = self._conn.tool_meta.transaction()
-            await self._tool_meta_txn.__aenter__()
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> bool:
@@ -94,8 +85,6 @@ class _FakeTxn:
             self._pg.documents, self._pg.versions = self._snapshot
         self._conn.in_transaction = False
         self._conn.aborted = False
-        if self._tool_meta_txn is not None:
-            await self._tool_meta_txn.__aexit__(exc_type, exc, tb)
         return False
 
 
@@ -135,11 +124,7 @@ class _FakeCursor:
         self._all = []
         self.rowcount = 0
 
-        if self._conn.tool_meta is not None and ("tool_meta" in norm or "tool_folders" in norm):
-            async with self._conn.tool_meta.cursor() as overlay:
-                await overlay.execute(sql, params)
-                self._one, self._all = await overlay.fetchone(), await overlay.fetchall()
-        elif norm.startswith("INSERT INTO versioned_documents"):
+        if norm.startswith("INSERT INTO versioned_documents"):
             kind, name, ownership = params
             if any(d["kind"] == kind and d["name"] == name and d["is_active"] for d in pg.documents):
                 # ``ON CONFLICT ... DO NOTHING`` absorbs the live duplicate (nothing
@@ -350,7 +335,6 @@ class _FakeConn:
         # ``aborted`` is set by an erroring statement inside an open block.
         self.in_transaction = False
         self.aborted = False
-        self.tool_meta = None if pg.tool_meta is None else pg.tool_meta.new_connection()
 
     async def __aenter__(self) -> _FakeConn:
         return self
@@ -378,7 +362,6 @@ class FakeVersioningPg:
         self.versions: list[dict] = []
         self.executed: list[str] = []
         self.fault: tuple[str, Exception] | None = None
-        self.tool_meta: FakeToolMetaPg | None = None
         self._doc_seq = 0
         self._ver_seq = 0
         self._time_seq = 0
@@ -406,9 +389,10 @@ class FakeVersioningPg:
 
 
 def serve_fake_versioning_pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningPg:
-    """A fresh ``FakeVersioningPg`` served as the versioning store's Postgres, the default database turned on."""
+    """A fresh ``FakeVersioningPg`` served as the versioned documents' tables, the default database turned on."""
+    turn_default_database_on(monkeypatch)
     fake = FakeVersioningPg()
-    serve_fake_postgres(monkeypatch, store_module, fake)
+    serve_skeleton_pg(monkeypatch, fake, *VERSIONING_TABLES)
     return fake
 
 

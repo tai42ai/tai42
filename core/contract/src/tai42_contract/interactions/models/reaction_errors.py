@@ -19,20 +19,19 @@ class FormReactionError(Exception):
     """A mid-form reaction that could not complete.
 
     ``reason`` is the sentence that tells the person why, at most
-    :data:`FORM_REACTION_REASON_MAX_CHARS` characters. A longer sentence is logged whole at WARNING,
-    kept whole as the exception message, and shortened in ``reason`` to the bound with a trailing
-    ellipsis.
+    :data:`FORM_REACTION_REASON_MAX_CHARS` characters. A longer sentence is kept whole
+    as the exception message and shortened in ``reason`` to the bound with a trailing ellipsis; a WARNING
+    tells its length and none of its text, which can repeat what a person typed.
     """
 
     def __init__(self, reason: str) -> None:
         """Carry ``reason`` (bounded), and use the whole sentence as the exception message."""
         if len(reason) > FORM_REACTION_REASON_MAX_CHARS:
             logger.warning(
-                "%s reason is %d characters, over the %d-character bound; the person sees it shortened: %s",
+                "%s reason is %d characters, over the %d-character bound; the person sees it shortened",
                 type(self).__name__,
                 len(reason),
                 FORM_REACTION_REASON_MAX_CHARS,
-                reason,
             )
             self.reason = reason[: FORM_REACTION_REASON_MAX_CHARS - 1] + "…"
         else:

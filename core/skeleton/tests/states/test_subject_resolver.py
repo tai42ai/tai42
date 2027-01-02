@@ -17,7 +17,7 @@ from tai42_contract.states import StateSubject
 from tai42_contract.states.errors import SubjectRefusedError
 
 from tai42_skeleton.app.facets.states import StatesFacet
-from tai42_skeleton.states.service import state_context
+from tai42_skeleton.states.context import state_context
 
 from .._probe_state import HOOK_CONTEXT
 from .conftest import FakeStatesPg

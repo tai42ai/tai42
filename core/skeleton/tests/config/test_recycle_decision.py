@@ -7,7 +7,8 @@ from typing import Any, cast
 
 import pytest
 
-from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerBus, WorkerIdentity, WorkerKind, WorkerResult
+from tai42_skeleton.app.bus.models import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS
 from tai42_skeleton.app.recycle import RecycleReport
 from tai42_skeleton.config import recycle_policy

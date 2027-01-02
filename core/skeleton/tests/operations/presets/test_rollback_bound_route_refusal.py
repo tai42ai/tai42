@@ -13,8 +13,9 @@ from tai42_contract.conversations import ApiConversationRoute, ConversationRoute
 from tai42_contract.presets import PresetBody
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import ConflictError
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.presets.ownership import share_preset
+from tai42_skeleton.operations.presets.versions import rollback_preset, save_version
 
 from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.conversation_operations import serve_operations_manager
@@ -33,7 +34,7 @@ class _RoutesManager:
 
 @pytest.fixture
 def routes(monkeypatch) -> _RoutesManager:
-    import tai42_skeleton.conversations as conv_pkg
+    from tai42_skeleton.conversations import cache as conv_pkg
 
     manager = _RoutesManager()
     monkeypatch.setattr(conv_pkg, "get_conversations_manager", lambda: manager)
@@ -73,7 +74,7 @@ async def _plan_validator(route: ConversationRouteCreate, candidate: PresetBody 
 
 async def _p_with_good_version_2_active() -> None:
     await _create("p", fixed_kwargs={"units": "bad"})
-    await preset_ops.save_version(
+    await save_version(
         name="p",
         fixed_kwargs={"units": "good"},
     )
@@ -96,7 +97,7 @@ def test_a_rollback_to_a_version_that_cannot_bind_a_bound_route_is_refused(
             routes.routes["rp"] = _route("rp", "p")
 
             with pytest.raises(ConflictError) as refused:
-                await preset_ops.rollback_preset(name="p", version=1)
+                await rollback_preset(name="p", version=1)
             assert str(refused.value) == (
                 "preset 'p' cannot be rolled back to version 1 — that version would leave conversation route(s) "
                 "unable to bind: route 'rp', bound to preset 'p': version 1 cannot bind it "
@@ -120,7 +121,7 @@ def test_a_rollback_to_a_version_that_breaks_a_composing_route_is_refused(
             routes.routes["rq"] = _route("rq", "q")
 
             with pytest.raises(ConflictError) as refused:
-                await preset_ops.rollback_preset(name="p", version=1)
+                await rollback_preset(name="p", version=1)
             assert str(refused.value) == (
                 "preset 'p' cannot be rolled back to version 1 — that version would leave conversation route(s) "
                 "unable to bind: route 'rq', bound to preset 'q': preset 'q' would no longer bind with version 1 "
@@ -133,7 +134,7 @@ def test_a_rollback_to_a_version_that_breaks_a_composing_route_is_refused(
 
 async def _p_with_a_branch_from_version_2() -> None:
     await _create("p", fixed_kwargs={"units": "good"})
-    await preset_ops.save_version(name="p", extensions=[["exta"]])
+    await save_version(name="p", extensions=[["exta"]])
 
 
 async def _assert_p_keeps_its_branch() -> None:
@@ -149,7 +150,7 @@ def test_a_version_without_the_branch_a_route_is_bound_to_is_refused(versioning_
             routes.routes["rb"] = _route("rb", "p_exta")
 
             with pytest.raises(ConflictError) as saved:
-                await preset_ops.save_version(name="p", extensions=[])
+                await save_version(name="p", extensions=[])
             assert str(saved.value) == (
                 "preset 'p' cannot be saved — the new version would leave conversation route(s) unable to bind: "
                 "route 'rb', bound to branch 'p_exta' of preset 'p': the new version has no such branch"
@@ -157,7 +158,7 @@ def test_a_version_without_the_branch_a_route_is_bound_to_is_refused(versioning_
             await _assert_p_keeps_its_branch()
 
             with pytest.raises(ConflictError) as rolled_back:
-                await preset_ops.rollback_preset(name="p", version=1)
+                await rollback_preset(name="p", version=1)
             assert str(rolled_back.value) == (
                 "preset 'p' cannot be rolled back to version 1 — that version would leave conversation route(s) "
                 "unable to bind: route 'rb', bound to branch 'p_exta' of preset 'p': version 1 has no such branch"
@@ -173,7 +174,7 @@ def test_a_version_that_keeps_the_branch_a_route_is_bound_to_is_saved(versioning
         async with instance.app.app_context(_manifest()):
             await _p_with_a_branch_from_version_2()
             routes.routes["rb"] = _route("rb", "p_exta")
-            await preset_ops.save_version(name="p", extensions=[["exta"], ["extb"]])
+            await save_version(name="p", extensions=[["exta"], ["extb"]])
             assert (await instance.app.presets.store.get_preset("p")).active_version == 3
 
     asyncio.run(run())
@@ -188,7 +189,7 @@ def test_a_route_on_a_kept_branch_is_judged_by_the_new_version(versioning_pg, ro
             routes.routes["rb"] = _route("rb", "p_exta")
 
             with pytest.raises(ConflictError) as refused:
-                await preset_ops.save_version(name="p", fixed_kwargs={"units": "bad"})
+                await save_version(name="p", fixed_kwargs={"units": "bad"})
             assert str(refused.value) == (
                 "preset 'p' cannot be saved — the new version would leave conversation route(s) unable to bind: "
                 "route 'rb', bound to branch 'p_exta' of preset 'p': the new version cannot bind it "
@@ -210,7 +211,7 @@ def test_a_route_on_a_branch_of_a_composing_preset_is_judged_too(versioning_pg, 
             routes.routes["rq"] = _route("rq", "q_exta")
 
             with pytest.raises(ConflictError) as refused:
-                await preset_ops.save_version(name="p", fixed_kwargs={"units": "bad"})
+                await save_version(name="p", fixed_kwargs={"units": "bad"})
             assert str(refused.value) == (
                 "preset 'p' cannot be saved — the new version would leave conversation route(s) unable to bind: "
                 "route 'rq', bound to branch 'q_exta' of preset 'q': branch 'q_exta' of preset 'q' would no longer "
@@ -227,7 +228,7 @@ def test_a_save_and_a_rollback_name_no_route_or_preset_of_another_person(routes:
             instance.app.conversations.register_target_validator("tool", "plan_tool", _plan_validator)
             with bound_caller_identity("alice"):
                 await _p_with_good_version_2_active()
-                await preset_ops.share_preset("p", ["bob"])
+                await share_preset("p", ["bob"])
             with bound_caller_identity("bob"):
                 await _create("bobs-plan", base_tool="plan_tool", fixed_kwargs={"plan": {"refs": ["p"]}})
             routes.routes["bobs-chat"] = _route("bobs-chat", "bobs-plan", owner="bob")
@@ -235,9 +236,9 @@ def test_a_save_and_a_rollback_name_no_route_or_preset_of_another_person(routes:
             told = "conversation route: 1 you may not read — ask their owners to update those routes first"
             with bound_caller_identity("alice"):
                 with pytest.raises(ConflictError) as saved:
-                    await preset_ops.save_version(name="p", fixed_kwargs={"units": "bad"})
+                    await save_version(name="p", fixed_kwargs={"units": "bad"})
                 with pytest.raises(ConflictError) as rolled_back:
-                    await preset_ops.rollback_preset(name="p", version=1)
+                    await rollback_preset(name="p", version=1)
             assert str(saved.value) == (
                 f"preset 'p' cannot be saved — the new version would leave conversation route(s) unable to bind: {told}"
             )

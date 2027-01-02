@@ -15,10 +15,11 @@ from typing import Any, Final, Literal, LiteralString
 
 from psycopg import sql
 
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.sessions.lease_terms import LAPSED, LEASE_AHEAD
 from tai42_skeleton.sessions.settings import sessions_settings
-from tai42_skeleton.sessions.store import lock_record_on, sessions_read
+from tai42_skeleton.sessions.store import lock_record_on
 from tai42_skeleton.sessions.writes import SessionWrite
 
 #: Every kind of command a session's queue carries.
@@ -146,7 +147,7 @@ def _command(session_id: str, row: Any) -> Command:
 
 async def pending_commands(session_id: str) -> list[Command]:
     """The session's commands not done, in the order they were written."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_PENDING_SQL, (session_id,))
         rows = await cursor.fetchall()
     return [_command(session_id, row) for row in rows]
@@ -154,7 +155,7 @@ async def pending_commands(session_id: str) -> list[Command]:
 
 async def queued_input_messages(session_id: str) -> frozenset[str]:
     """The ids of the route's records of the messages whose inputs wait on the session's queue, not yet taken."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_QUEUED_INPUT_MESSAGES_SQL, (session_id,))
         rows = await cursor.fetchall()
     return frozenset(str(row[0]) for row in rows)
@@ -176,7 +177,7 @@ async def _first_command(
         cursor = await write.execute(sql, params)
         row = await cursor.fetchone()
     else:
-        async with sessions_read() as conn:
+        async with skeleton_reading(None) as conn:
             cursor = await conn.execute(sql, params)
             row = await cursor.fetchone()
     return None if row is None else _command(session_id, row)

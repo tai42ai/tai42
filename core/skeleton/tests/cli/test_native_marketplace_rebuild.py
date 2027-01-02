@@ -25,7 +25,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.build import build_app
 from tai42_skeleton.cli.native import marketplace_rebuild
 from tai42_skeleton.config.file_manager import FileConfigManager
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.marketplace import locks, store
 from tai42_skeleton.marketplace import pip as marketplace_pip
 from tai42_skeleton.marketplace.environments import rebuild as rebuild_module

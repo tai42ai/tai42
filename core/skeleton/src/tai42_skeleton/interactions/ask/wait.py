@@ -10,8 +10,9 @@ from __future__ import annotations
 import asyncio
 
 from tai42_contract.interactions import AskAnswer
+from tai42_contract.retry import FailureState, note_failure_state
 from tai42_contract.secrets import SecretValue
-from tai42_contract.tools import FailureState, note_failure_state, note_person_waited
+from tai42_contract.tools import note_person_waited
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient, blocking_read_settings
 

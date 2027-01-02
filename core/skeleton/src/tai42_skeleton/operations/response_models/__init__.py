@@ -7,6 +7,6 @@ offline emitter registers ``components.schemas`` by ``model.__name__``, so a nam
 a stable, unique component). A genuinely-open sub-field (arbitrary per-deployment JSON, not a
 fixed platform shape) is typed ``JsonValue``. Shared cross-seam models (``ApplyResponse``,
 ``FanoutSummary``, ``ProfileApplyResponse``, ``OpaqueJson``) live in
-:mod:`tai42_contract.app.responses` and existing record models are imported and reused, never
+:mod:`tai42_contract.responses` and existing record models are imported and reused, never
 redefined here. The bodies several domains return live in :mod:`.shared`.
 """

@@ -19,8 +19,8 @@ from tai42_contract.versioning.models import ActiveVersion
 from tai42_skeleton.app.conversion_place_kinds import register_platform_conversion_place_kinds
 from tai42_skeleton.media_formats import places
 from tai42_skeleton.media_formats.places import ConversionPlaceKind, conversion_place_kind
-from tai42_skeleton.operations import ConflictError, NotSupportedError
 from tai42_skeleton.operations import versioning_gate as gate_module
+from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
 from tai42_skeleton.operations.sessions import template_reads, template_writes
 from tai42_skeleton.sessions.template_store import AgentTemplateStore, agent_template_store
 

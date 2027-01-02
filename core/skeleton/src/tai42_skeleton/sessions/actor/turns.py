@@ -37,6 +37,7 @@ from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.authz.execution import rebuild_door_identity, rebuild_execution_identity
 from tai42_skeleton.authz.refusals import IdentityBindError
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.interactions.asker_context import SessionAsker
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.actor.address_replies import (
@@ -106,7 +107,7 @@ from tai42_skeleton.sessions.input_binding import InputBindingError
 from tai42_skeleton.sessions.inputs import InputRecord, input_of_turn, read_input
 from tai42_skeleton.sessions.log import LIVE_ONLY_EVENTS, LoggedEvent, bridge_result_of
 from tai42_skeleton.sessions.queue import Command
-from tai42_skeleton.sessions.store import newest_event_seq, sessions_read
+from tai42_skeleton.sessions.store import newest_event_seq
 from tai42_skeleton.sessions.streams import publish_delta
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
 from tai42_skeleton.sessions.turn_rows import turn_run_id, turn_start
@@ -629,12 +630,12 @@ async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
 
 
 async def _taken_command_of(session_id: str, input_id: str) -> int:
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(
             "SELECT id FROM session_commands WHERE session_id = %s AND kind = 'input' AND payload ->> 'input_id' = %s",
             (session_id, input_id),
         )
-        (command_id,) = await cursor.fetchone()
+        ((command_id,),) = await cursor.fetchall()
     return int(command_id)
 
 

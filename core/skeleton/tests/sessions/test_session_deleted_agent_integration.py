@@ -19,14 +19,10 @@ from tai42_skeleton.sessions.actor import workers
 from tai42_skeleton.sessions.actor.running_holders import held_here
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
-from tai42_skeleton.versioning import store as versioning_store
 
 from .conftest import SessionWorld, moment_past, until_commands_done, walked
 
 pytestmark = pytest.mark.integration
-
-#: The store's own client, read before any test's fake takes its place.
-_REAL_CLIENT = versioning_store.client_ctx
 
 _MAKER = "maker"
 
@@ -36,16 +32,14 @@ _OWN_RETENTION = timedelta(hours=1)
 
 
 @pytest.fixture
-async def shared_agent(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> str:
+async def shared_agent(world: SessionWorld) -> str:
     """The name of an agent of the maker's, shared with everyone, at its second version in the real store."""
-    monkeypatch.setattr(versioning_store, "client_ctx", _REAL_CLIENT)
     return await _shared_agent(world, None)
 
 
 @pytest.fixture
-async def shared_agent_with_a_retention(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> str:
+async def shared_agent_with_a_retention(world: SessionWorld) -> str:
     """The name of an agent as ``shared_agent``'s, each version with ``_OWN_RETENTION``."""
-    monkeypatch.setattr(versioning_store, "client_ctx", _REAL_CLIENT)
     return await _shared_agent(world, int(_OWN_RETENTION.total_seconds()))
 
 

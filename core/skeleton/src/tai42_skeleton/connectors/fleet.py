@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.app.bus.ops import ConnectorChanged
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.operations._broadcast import broadcast

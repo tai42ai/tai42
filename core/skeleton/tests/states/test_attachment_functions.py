@@ -17,12 +17,12 @@ from tai42_kit.utils.data.jq_library_testing import provider_bound
 from tai42_kit.utils.data.jq_util import run_jq_first, undefined_calls
 
 from tai42_skeleton.app.facets import StatesFacet
-from tai42_skeleton.jq_library import StoredJqLibrary, evictions
+from tai42_skeleton.jq_library import evictions
 from tai42_skeleton.jq_library.evictions import LIBRARY_EVICTION
-from tai42_skeleton.jq_library.holder import build_held_library
+from tai42_skeleton.jq_library.holder import StoredJqLibrary, build_held_library
 from tai42_skeleton.jq_library.sources import LibrarySources
-from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
 from .fake_service_store import states_facet_over

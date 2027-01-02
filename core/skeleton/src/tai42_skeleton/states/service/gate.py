@@ -16,7 +16,7 @@ from tai42_contract.states.errors import StateNotFoundError
 from tai42_contract.states.ownership import STATE_KIND, STATE_TEMPLATE_KIND, StateOwnership, StateTemplateOwnership
 from tai42_kit.ownership import held_name_gone
 
-from tai42_skeleton.ownership import check_act, check_principal_act, check_principal_acts
+from tai42_skeleton.ownership.check import check_act, check_principal_act, check_principal_acts
 from tai42_skeleton.states.gone_state import gone_state
 from tai42_skeleton.states.service.base import _StatesServiceBase
 

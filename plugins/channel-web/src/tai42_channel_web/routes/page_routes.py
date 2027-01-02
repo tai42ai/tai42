@@ -16,6 +16,7 @@ from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entr
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.chat_settings import chat_settings
+from tai42_channel_web.identity import clean_identity
 from tai42_channel_web.page import (
     HTML_CONTENT_TYPE,
     PAGE_CSP,
@@ -27,7 +28,6 @@ from tai42_channel_web.page import (
     render_refusal,
 )
 from tai42_channel_web.reply_texts import chat_replies, page_replies
-from tai42_channel_web.routes.dtos import _clean_identity
 from tai42_channel_web.routes.entry_admission import _ENTRY_REFUSED_CODE, _entry_gate_outcome
 from tai42_channel_web.routes.envelope import _NO_STORE, _NOSNIFF, _REFERRER_POLICY, _error, _refusal_page
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
@@ -37,14 +37,13 @@ from tai42_channel_web.routes.session_access import (
     _mint_session,
     _mount_base,
     _serves,
-    _store_configured,
 )
 from tai42_channel_web.session import (
     is_document_navigation,
     session_token,
     set_session_cookie,
 )
-from tai42_channel_web.settings import web_settings
+from tai42_channel_web.settings import store_configured, web_settings
 from tai42_channel_web.store.registrations import SessionRecordError, resolve_session, update_session_params
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
@@ -180,11 +179,11 @@ async def web_chat_page(request: Request) -> Response:
     and text from them, and the served page carries every reply the widget draws on
     ``#root``'s ``data-words``.
     """
-    if not _store_configured():
+    if not store_configured():
         settings = web_settings()
         return _refusal_page(_store_off_page(settings.store_off_title, settings.store_off_text), 501)
     raw_identity = request.path_params["identity"]
-    identity = _clean_identity(raw_identity) or raw_identity
+    identity = clean_identity(raw_identity) or raw_identity
     settings = await chat_settings(identity)
     locale = accept_language_locale(request.headers)
 

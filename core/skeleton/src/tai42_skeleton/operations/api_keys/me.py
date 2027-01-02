@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_skeleton.access_control.projection import ProjectionResult, build_projection, synthetic_full_projection
-from tai42_skeleton.operations import operation
+from tai42_skeleton.operations.decorator import operation
 
 
 @operation(

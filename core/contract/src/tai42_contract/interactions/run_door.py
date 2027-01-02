@@ -8,11 +8,11 @@ from pydantic import BaseModel, ConfigDict
 
 from tai42_contract.interactions.binding_in_force import BindingInForce
 from tai42_contract.interactions.caller_ask_landing import CallerAskLanding
-from tai42_contract.interactions.continuation import DeliveryAddress
 from tai42_contract.interactions.follow_up import RunFollowUp
 from tai42_contract.interactions.models.deferred_binding import DeferredBinding
 from tai42_contract.ownership.record_frame import RecordFrame
 from tai42_contract.states import StateContext
+from tai42_contract.tools.call_frame import DeliveryAddress
 
 __all__ = ["RunDoor", "SeenRunDoor"]
 

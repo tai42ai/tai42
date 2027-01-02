@@ -9,14 +9,12 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 
 import pytest
-from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.publications.create import create_publication
 from tai42_skeleton.operations.publications.publish import publish_version
 from tai42_skeleton.publications.kinds import register_page_kind, reset_page_kind_registry
-from tai42_skeleton.versioning import store as versioning_store
 
 from .._deployment_settings import set_public_base_url
 from .._env_gated_tiers import require_real_pg
@@ -33,7 +31,6 @@ pytestmark = pytest.mark.integration
 async def pages(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PagesKind]:
     """The one page kind of a deployment that publishes; alice calls, and she and her publications go after the test."""
     require_real_pg("the publications' tables")
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     reset_all_settings()
     set_public_base_url(monkeypatch, "https://platform.example.com")
     await apply_platform_chains()

@@ -4,6 +4,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
+    rebase-strategy: disabled
     groups:
       github-actions:
         patterns:
@@ -15,6 +18,16 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
+      semver-major-days: 7
+    rebase-strategy: disabled
+    groups:
+      python:
+        patterns:
+          - '*'
+        exclude-patterns:
+          - 'tai42*'
     # The group `lint`, moved by the update of the shared lints.
     ignore:
       - dependency-name: 'import-linter'
@@ -26,6 +39,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
+      semver-major-days: 7
+    rebase-strategy: disabled
     groups:
       npm:
         patterns:
@@ -41,6 +58,10 @@ updates:
     directory: /plugins/channel-web
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
+      semver-major-days: 7
+    rebase-strategy: disabled
     groups:
       npm:
         patterns:
@@ -56,6 +77,10 @@ updates:
     directory: /e2e
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
+      semver-major-days: 7
+    rebase-strategy: disabled
     groups:
       npm:
         patterns:
@@ -73,6 +98,10 @@ updates:
     directory: /scripts/release-please
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
+      semver-major-days: 7
+    rebase-strategy: disabled
     groups:
       npm:
         patterns:

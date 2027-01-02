@@ -18,10 +18,17 @@ from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import BadRequestError, ConflictError, OperationRegistry, operation_metadata_of
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 from tai42_skeleton.operations.presets import create as create_door
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.delete import delete_preset
+from tai42_skeleton.operations.presets.read import get_preset, get_version, list_presets, list_versions, preset_referees
+from tai42_skeleton.operations.presets.rename import rename_preset
+from tai42_skeleton.operations.presets.validate import validate_preset
+from tai42_skeleton.operations.presets.versions import rollback_preset, save_version, set_preset_version_tags
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .conftest import _create, _manifest, preset_stored, take_after_the_check
@@ -33,18 +40,18 @@ def test_destructive_preset_ops_project_with_destructive_hint() -> None:
     """The mutating preset ops carry ``destructiveHint`` when projected; the reads
     and the dry-run validate do not."""
     all_ops = (
-        "list_presets",
-        "create_preset",
-        "get_preset",
-        "list_versions",
-        "get_version",
-        "save_version",
-        "rollback_preset",
-        "rename_preset",
-        "delete_preset",
-        "preset_referees",
-        "validate_preset",
-        "set_preset_version_tags",
+        list_presets,
+        create_preset,
+        get_preset,
+        list_versions,
+        get_version,
+        save_version,
+        rollback_preset,
+        rename_preset,
+        delete_preset,
+        preset_referees,
+        validate_preset,
+        set_preset_version_tags,
     )
     destructive = {
         "create_preset",
@@ -56,8 +63,8 @@ def test_destructive_preset_ops_project_with_destructive_hint() -> None:
     }
 
     reg = OperationRegistry()
-    for name in all_ops:
-        op = operation_metadata_of(getattr(preset_ops, name))
+    for declared in all_ops:
+        op = operation_metadata_of(declared)
         assert op.destructive is (op.name in destructive), f"{op.name} destructive={op.destructive}"
         reg.register(op)
 
@@ -147,11 +154,11 @@ def test_a_new_preset_and_its_branches_start_with_no_display_row_of_an_earlier_o
             await _create("p", fixed_kwargs={"units": "v"}, extensions=[["exta"]])
             await meta.merge_meta("p_exta", patch={"display_name": "Old label", "hidden": True})
             # The save drops the branch, so the delete finds no branch bound to clear the row of.
-            await preset_ops.save_version(
+            await save_version(
                 name="p",
                 extensions=[],
             )
-            await preset_ops.delete_preset(name="p")
+            await delete_preset(name="p")
 
             await _create("p", fixed_kwargs={"units": "v"}, extensions=[["exta"]])
 
@@ -221,7 +228,7 @@ def test_create_returns_uses_and_updates_used_by(versioning_pg) -> None:
         async with instance.app.app_context(_manifest()):
             # A live preset the composing create can name as a tool.
             await _create("leaf", base_tool="weather", fixed_kwargs={"units": "v"})
-            created = await preset_ops.create_preset(
+            created = await create_preset(
                 name="composer",
                 base_tool="plan_tool",
                 description="d",
@@ -231,7 +238,7 @@ def test_create_returns_uses_and_updates_used_by(versioning_pg) -> None:
             )
             assert created["uses"] == ["leaf"]
             assert created["used_by"] == []
-            rows = {r["name"]: r for r in await preset_ops.list_presets()}
+            rows = {r["name"]: r for r in await list_presets()}
             assert rows["leaf"]["used_by"] == ["composer"]
 
     asyncio.run(run())
@@ -240,7 +247,7 @@ def test_create_returns_uses_and_updates_used_by(versioning_pg) -> None:
 def test_plain_create_returns_empty_references(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            created = await preset_ops.create_preset(
+            created = await create_preset(
                 name="plain",
                 base_tool="weather",
                 description="d",
@@ -270,7 +277,7 @@ def test_create_rejected_by_write_validator_400(versioning_pg) -> None:
                 return ["weather rejects this", "second reason"]
 
             instance.app.presets.register_write_validator("weather", validator)
-            with pytest.raises(preset_ops.BadRequestError) as exc_info:
+            with pytest.raises(BadRequestError) as exc_info:
                 await _create("w", fixed_kwargs={"units": "v"})
             # Issues verbatim, one per line, and no row persisted.
             assert exc_info.value.message == "weather rejects this\nsecond reason"
@@ -336,7 +343,7 @@ def test_create_refuses_an_empty_combo_before_any_write(versioning_pg, monkeypat
                 deleted.append(name)
 
             monkeypatch.setattr(type(instance.app.tool_meta.store), "delete_meta", delete_meta)
-            with pytest.raises(preset_ops.BadRequestError) as caught:
+            with pytest.raises(BadRequestError) as caught:
                 await _create("p", extensions=[[]])
             assert caught.value.message == _EMPTY_COMBO
             assert deleted == []
@@ -348,7 +355,7 @@ def test_create_refuses_an_empty_combo_before_any_write(versioning_pg, monkeypat
 def test_create_refuses_a_malformed_combo_element_by_the_body_rule(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            with pytest.raises(preset_ops.BadRequestError) as caught:
+            with pytest.raises(BadRequestError) as caught:
                 await _create("p", extensions=[[5]])
             assert caught.value.message == (
                 "invalid preset body: extensions.0: Value error, an extension element is a non-empty "
@@ -368,7 +375,7 @@ def test_create_refuses_a_blank_description_by_the_body_rule_before_any_write(ve
                 deleted.append(name)
 
             monkeypatch.setattr(type(instance.app.tool_meta.store), "delete_meta", delete_meta)
-            with pytest.raises(preset_ops.BadRequestError) as caught:
+            with pytest.raises(BadRequestError) as caught:
                 await _create("p", description="  ")
             assert caught.value.message == "a preset description must not be empty"
             assert deleted == []
@@ -498,7 +505,7 @@ def test_a_mask_a_read_answered_is_refused_at_a_create_and_nothing_is_stored(ver
 
             with monkeypatch.context() as patched:
                 patched.setattr(instance.app.tools, "get_tool", unregistered)
-                shown = (await preset_ops.get_preset(name="p"))["fixed_kwargs"]
+                shown = (await get_preset(name="p"))["fixed_kwargs"]
             assert shown == {"token": SECRET_PLACEHOLDER, "label": SECRET_PLACEHOLDER}
 
             with pytest.raises(BadRequestError) as caught:
@@ -525,7 +532,7 @@ def test_create_stores_the_conversions_and_refuses_two_lines_of_one_from_format(
             await _create("plain")
             assert (await instance.app.presets.store.get_active_body("plain")).conversions == []
 
-            with pytest.raises(preset_ops.BadRequestError) as caught:
+            with pytest.raises(BadRequestError) as caught:
                 await _create("q", conversions=twice)
             assert caught.value.message == (
                 "application/pdf is converted by two lines: a place has one line per from-format"

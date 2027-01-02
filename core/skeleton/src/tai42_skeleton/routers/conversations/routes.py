@@ -9,7 +9,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
 from tai42_skeleton.operations.conversations import create_conversation_route as _create_conversation_route_op
 from tai42_skeleton.operations.conversations import delete_conversation_config as _delete_conversation_config_op
 from tai42_skeleton.operations.conversations import delete_conversation_person as _delete_conversation_person_op
@@ -37,6 +37,7 @@ from tai42_skeleton.operations.conversations import set_conversation_thread_mode
 from tai42_skeleton.operations.conversations import share_conversation_route as _share_conversation_route_op
 from tai42_skeleton.operations.conversations import unshare_conversation_route as _unshare_conversation_route_op
 from tai42_skeleton.operations.conversations.persons import PersonLocaleRequest
+from tai42_skeleton.operations.decorator import operation_metadata_of
 
 from .extractors import (
     _extract_message_reaction,

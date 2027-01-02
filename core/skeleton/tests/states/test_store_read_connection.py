@@ -13,8 +13,8 @@ from typing import Any
 import pytest
 from tai42_contract.states.models import StateSubject
 
-from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.states.store import connection as connection_module
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
 from .owned_rows import TEMPLATE_OWNERSHIP

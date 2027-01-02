@@ -13,8 +13,8 @@ from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import StateTemplateDocument
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 from tai42_skeleton.storage.kind_registration import stored_file_registration
 
 from .._fakes.bus import FakeBus

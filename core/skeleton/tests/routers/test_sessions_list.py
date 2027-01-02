@@ -10,7 +10,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 import tai42_skeleton.routers.sessions as router
-from tai42_skeleton.operations import operation_metadata_of
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.sessions import session_acts
 
 

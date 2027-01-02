@@ -42,11 +42,10 @@ from tai42_kit.settings import TaiBaseSettings, reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.app.applied_env import applied_env_keys
-from tai42_skeleton.app.bus import (
+from tai42_skeleton.app.bus.models import (
     FleetResult,
     LocalApplyResult,
     OpOutcome,
-    WorkerBus,
     WorkerIdentity,
     WorkerKind,
     WorkerResult,
@@ -64,6 +63,7 @@ from tai42_skeleton.app.bus.ops import (
     ReloadConfig,
     ReloadTool,
 )
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS, mark_discarded_build, state_discarded_build
 from tai42_skeleton.app.instance import app

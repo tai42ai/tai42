@@ -16,20 +16,17 @@ from pydantic import ValidationError
 
 from tai42_contract.interactions import (
     ChainedResume,
-    DeliveryAddress,
     chained_lineage,
     get_chained_resume,
-    get_park_completion,
     get_resume_continuation_tool,
     reset_chained_resume,
-    reset_park_completion,
     reset_resume_continuation_tool,
     reset_resumed_lineage,
     set_chained_resume,
-    set_park_completion,
     set_resume_continuation_tool,
     set_resumed_lineage,
 )
+from tai42_contract.tools import DeliveryAddress, get_park_completion, reset_park_completion, set_park_completion
 
 from ._refusals import assert_frozen
 

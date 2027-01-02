@@ -16,17 +16,16 @@ from psycopg import Rollback
 from psycopg.errors import UniqueViolation
 from tai42_contract.connectors.models import ConnectionFacts, ConnectionRecord
 from tai42_contract.connectors.store import StoredConnection
-from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.clients.testing import client_ctx_by_class
 
 import tai42_skeleton.connectors.store.connection_cache as connection_cache
-import tai42_skeleton.connectors.store.redis_pg as redis_pg
 from tai42_skeleton.connectors.store.persistence import sealed_connection
 from tai42_skeleton.connectors.store.redis_pg import _COLUMNS, RedisPgConnectorTokenStore, _connection, _values
 from tai42_skeleton.utils.redis_typing import awaited
 
+from .._fakes.skeleton_pg import serve_skeleton_pg
 from .conftest import CID
 
 _WHEN = datetime(2026, 1, 1, tzinfo=UTC)
@@ -319,12 +318,11 @@ class FlakyRedis:
         return await awaited(self.real.hgetall(f"connectors:rec:{connection_id}"))
 
 
-def wire_store(monkeypatch: pytest.MonkeyPatch, clients: list[type] | None = None) -> tuple[FlakyRedis, FakePg]:
-    """The store's two backends in memory; ``clients`` records the client class each access asked for."""
+def wire_store(monkeypatch: pytest.MonkeyPatch) -> tuple[FlakyRedis, FakePg]:
+    """The store's two backends in memory."""
     redis, pg = FlakyRedis(), FakePg()
-    client_ctx = client_ctx_by_class({RedisClient: redis, PostgresClient: pg}, [] if clients is None else clients)
-    monkeypatch.setattr(redis_pg, "client_ctx", client_ctx)
-    monkeypatch.setattr(connection_cache, "client_ctx", client_ctx)
+    serve_skeleton_pg(monkeypatch, pg, "connector_connections", claims=("SELECT count(pg_advisory_xact_lock(",))
+    monkeypatch.setattr(connection_cache, "client_ctx", client_ctx_by_class({RedisClient: redis}))
     return redis, pg
 
 

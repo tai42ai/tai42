@@ -23,7 +23,7 @@ from tai42_skeleton.backup import schedules_section
 from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.routers.backup import export_backup, import_backup
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.binding_save_seam import patch_binding_save
 from .._fakes.jq_owner_views import serve_owner_views

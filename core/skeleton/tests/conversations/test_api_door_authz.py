@@ -17,11 +17,11 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
-import tai42_skeleton.conversations as conversations_package
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware
 from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.conversations.turn import api_door, event_door
 from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
 
 from .._fakes.access_control_gate import set_access_control
@@ -83,7 +83,7 @@ class _Recorder:
 @pytest.fixture
 def turns(monkeypatch) -> _Recorder:
     recorder = _Recorder()
-    monkeypatch.setattr(conversations_package, "submit_api_message", recorder)
+    monkeypatch.setattr(api_door, "submit_api_message", recorder)
     return recorder
 
 
@@ -200,7 +200,7 @@ class _EventRecorder:
 @pytest.fixture
 def event_turns(monkeypatch) -> _EventRecorder:
     recorder = _EventRecorder()
-    monkeypatch.setattr(conversations_package, "submit_event", recorder)
+    monkeypatch.setattr(event_door, "submit_event", recorder)
     return recorder
 
 

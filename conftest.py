@@ -28,6 +28,7 @@ import tomllib
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cache
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
@@ -96,7 +97,7 @@ def _app_binding_slot() -> _GlobalSlot | None:
     """
     if importlib.util.find_spec("tai42_contract") is None:
         return None
-    from tai42_contract.app.handle import tai42_app
+    from tai42_contract.app_handle import tai42_app
 
     def read() -> Any:
         return object.__getattribute__(tai42_app, "_impl")
@@ -305,9 +306,20 @@ def _scoped_install_reason(item: pytest.Item) -> str | None:
     )
 
 
+@cache
+def _blocks_network(member: Path) -> bool:
+    """Whether the member's own pytest options block the network."""
+    options = _member_pyproject(member).get("tool", {}).get("pytest", {}).get("ini_options", {})
+    return "--disable-socket" in options.get("addopts", [])
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> Iterator[None]:
-    """Leave out of the run (deselect), with the reason, each test that needs its member's package-scoped install.
+    """Give each test its member's network policy, and leave out the tests that need a package-scoped install.
+
+    The root options block the network for the whole session. A member whose own options leave it open (the e2e
+    suite, which reaches the stacks it boots and the services it is pointed at) keeps it open here: its tests are
+    marked ``enable_socket``.
 
     A ``scoped_install`` test judges the environment its member's own
     ``uv sync --package`` builds (an import-graph walk compares every module the
@@ -318,6 +330,14 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     Every collected test's marker is checked first; the tests are left out once every other
     selection of the run (``-m``, ``-k``) has run, so only those it would have run are named.
     """
+    open_files = {
+        path
+        for path in {item.path for item in items}
+        if (member := _partitions.member_of(path)) is not None and not _blocks_network(member)
+    }
+    for item in items:
+        if item.path in open_files:
+            item.add_marker(pytest.mark.enable_socket)
     reasons = {item: reason for item in items if (reason := _scoped_install_reason(item)) is not None}
     result = yield
     left_out = [item for item in items if item in reasons]

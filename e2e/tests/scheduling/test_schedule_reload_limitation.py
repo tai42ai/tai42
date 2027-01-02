@@ -136,7 +136,7 @@ async def test_schedule_branch_plus_reload_churn_wedges_celery_prefork(
     #    and the test passes.
     #  * lands in time → the wedge did not reproduce on this host/run; skip LOUDLY rather than
     #    assert, so a genuine fix surfaces as a persistent, reasoned skip (prompting pin
-    #    removal) instead of a false weekly RED.
+    #    removal) instead of a false RED.
     try:
         await asyncio.wait_for(backend_preset_text(stack, name), timeout=_WEDGE_DEADLINE)
     except TimeoutError:
