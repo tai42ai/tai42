@@ -24,7 +24,7 @@ from tai42_e2e.echo_routes import ECHO_START, ECHO_TOOL
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.recorded_sends import wait_one_send
 
-from ._bridge_support import BridgeHarness, transcript_path
+from ._bridge_support import BridgeHarness, route_thread_id, transcript_path, wait_record_status
 
 # The route targets the echo tool, whose answer is the message.
 pytestmark = [
@@ -77,8 +77,13 @@ async def test_thread_filters_narrow_the_listing_and_the_search(
     route_name, identity = await _channel_route(bridge, uniq)
     exchanges = await _two_exchanges(bridge, uniq, identity)
 
+    # The vendor holds a send before its record leaves ``pending_delivery``: the status is read once every
+    # record is ``delivered``, which is terminal.
+    thread_id = await route_thread_id(bridge, route_name, BRIDGE_TWILIO_CLIENT)
+    records = (await bridge.api().get(transcript_path(route_name, thread_id)))["items"]
+    for record in records:
+        await wait_record_status(bridge, route_name, record["message_id"], {"delivered"})
     (thread,) = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"]
-    thread_id = thread["thread_id"]
     status = thread["last_delivery_status"]
 
     # (a) status filter: the thread's own status matches; a DIFFERENT valid status excludes it.
