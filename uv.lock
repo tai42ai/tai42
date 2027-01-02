@@ -5692,7 +5692,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-web"
-version = "27.0.2"
+version = "27.0.3"
 source = { editable = "plugins/channel-web" }
 dependencies = [
     { name = "pydantic" },
