@@ -24,8 +24,8 @@ from tai42_skeleton.backup.jq_library_section import (
 )
 from tai42_skeleton.backup.registry import BackupRegistry, import_mode
 from tai42_skeleton.backup.storage_section import _export_storage
-from tai42_skeleton.jq_library import library_sources
 from tai42_skeleton.jq_library.holder import library_of
+from tai42_skeleton.jq_library.sources import library_sources
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.operations.state_templates import put_state_template
 from tai42_skeleton.states import backup as states_backup

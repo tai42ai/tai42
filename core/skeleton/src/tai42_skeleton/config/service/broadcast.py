@@ -12,14 +12,9 @@ from typing import TYPE_CHECKING, cast
 
 from tai42_kit.utils.error_text import named_error_text
 
-from tai42_skeleton.app.bus import (
-    FleetResult,
-    LocalApplyResult,
-    WorkerBus,
-    WorkerIdentity,
-    WorkerKind,
-)
+from tai42_skeleton.app.bus.models import FleetResult, LocalApplyResult, WorkerIdentity, WorkerKind
 from tai42_skeleton.app.bus.ops import ReloadConfig
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.discarded_build import discarded_build_statement
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.writer_exit import require_writer_exit_held

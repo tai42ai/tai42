@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 
 from pydantic import BaseModel
 from tai42_contract.app import DeclaredRouteMetadata, RateLimitBudget
+from tai42_contract.app.facets.routing import RouteAction
 from tai42_contract.doors import UndeclaredDoorError
 from tai42_kit.doors import lookup_door_staged
 from tai42_kit.registry import StagedGeneration
@@ -29,7 +30,6 @@ from tai42_skeleton.app.route_registry.metadata import (
 from tai42_skeleton.app.route_registry.route_action import (
     JSON_MEDIA_TYPE,
     Handler,
-    RouteAction,
     _resolve_route_action,
     derive_route_action,
 )

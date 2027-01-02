@@ -1,12 +1,9 @@
 """Postgres-backed store for the runs index (the ``run_index`` table and its ``run_calls``).
 
-Mirrors the versioned-document store's transport idiom: Postgres is reached through
-the app-pooled ``PostgresClient`` bound to the skeleton component, so it shares one
-pool per DSN with the other durable stores and is closed centrally at shutdown. It is
-a flat, append-then-terminally-update log — no versioning, no cache — since a run row
-is written once at dispatch start (a session turn's in its session's write) and updated once at completion; a
-session turn's row also takes its open work's calls and usage before and after that. A
-run's nested calls are rows of their own, one per entry.
+A flat, append-then-terminally-update log — no versioning, no cache — since a run row is
+written once at dispatch start (a session turn's in its session's write) and updated once at
+completion; a session turn's row also takes its open work's calls and usage before and after
+that. A run's nested calls are rows of their own, one per entry.
 
 The list query carries the reader's scope and uses the STATIC optional-filter idiom
 ``(%s IS NULL OR col = %s)`` for every filter, so the SQL text is invariant regardless of
@@ -15,18 +12,16 @@ which filters are set and a caller never assembles SQL per request.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 from psycopg import sql
 from tai42_contract.monitoring import TokenUsage
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import Json, PostgresClient
-from tai42_kit.db import component_store_settings
+from tai42_kit.clients.impl.postgres import Json
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.reads import skeleton_reading
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.runs.models import (
     RunIndexCursor,
     RunIndexFilter,
@@ -124,15 +119,6 @@ def _scope_params(scope: RunScope) -> dict[str, Any]:
 class PostgresRunIndexStore:
     """Postgres implementation of the runs index."""
 
-    @asynccontextmanager
-    async def _cursor(self) -> AsyncIterator[Any]:
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
-            yield cur
-
     async def insert_start(
         self,
         run_id: str,
@@ -151,7 +137,7 @@ class PostgresRunIndexStore:
         turn: int | None = None,
     ) -> None:
         """Persist a run's START row (``insert_start_in``) on a pooled connection of its own."""
-        async with self._cursor() as cur:
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await self.insert_start_in(
                 cur,
                 run_id,
@@ -227,13 +213,13 @@ class PostgresRunIndexStore:
 
         Each figure is ``None`` where no row holds a value of it, never ``0``.
         """
-        async with self._cursor() as cur:
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT count(*), sum(input_tokens), sum(output_tokens), sum(cost_usd) FROM run_index "
                 "WHERE session_id = %s AND kind = 'turn' AND (%s::text IS NULL OR key = %s)",
                 (session_id, key, key),
             )
-            turns, input_tokens, output_tokens, cost = await cur.fetchone()
+            [(turns, input_tokens, output_tokens, cost)] = await cur.fetchall()
         return (
             int(turns),
             None if input_tokens is None else int(input_tokens),
@@ -243,7 +229,7 @@ class PostgresRunIndexStore:
 
     async def session_turns_of_key(self, session_id: str, key: str) -> set[int]:
         """The numbers of a session's turns whose row the key ``key`` acted as."""
-        async with self._cursor() as cur:
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT turn FROM run_index WHERE session_id = %s AND kind = 'turn' AND key = %s",
                 (session_id, key),
@@ -267,7 +253,7 @@ class PostgresRunIndexStore:
         usage: TokenUsage | None = None,
     ) -> None:
         """Terminally update a run (``update_outcome_in``) on a pooled connection of its own."""
-        async with self._cursor() as cur:
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await self.update_outcome_in(
                 cur,
                 run_id,
@@ -378,7 +364,7 @@ class PostgresRunIndexStore:
             "after_key": after.order_key if after is not None else None,
             "limit": limit + 1,
         }
-        async with self._cursor() as cur:
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(_LIST_SQL, params)
             rows = await cur.fetchall()
             calls = await _calls_of(cur, [r[0] for r in rows[:limit]])
@@ -392,7 +378,7 @@ class PostgresRunIndexStore:
 
     async def get(self, run_id: str) -> RunRow | None:
         """The row of run ``run_id``; ``None`` when the index holds none."""
-        async with self._cursor() as cur:
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(_GET_SQL, (run_id,))
             row = await cur.fetchone()
             if row is None:
@@ -401,7 +387,7 @@ class PostgresRunIndexStore:
 
     async def reads_trace(self, scope: RunScope, trace_id: str) -> bool:
         """Whether a row naming ``trace_id`` is one ``scope`` reads whole."""
-        async with self._cursor() as cur:
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(_TRACE_READ_SQL, {**_scope_params(scope), "trace_id": trace_id})
             return await cur.fetchone() is not None
 
@@ -410,7 +396,7 @@ class PostgresRunIndexStore:
 
         A row of a session that exists lives with the session. Returns the number deleted.
         """
-        async with self._cursor() as cur:
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute(
                 "DELETE FROM run_index WHERE started_at < %s AND (session_id IS NULL"
                 " OR NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.id = run_index.session_id))",

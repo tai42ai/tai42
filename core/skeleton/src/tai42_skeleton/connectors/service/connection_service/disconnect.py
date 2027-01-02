@@ -5,8 +5,8 @@ from __future__ import annotations
 from tai42_contract.connectors.service import DisconnectResult
 
 from tai42_skeleton.connectors.runtime.locks import connection_lock
-from tai42_skeleton.connectors.store import token_store
 from tai42_skeleton.connectors.store.persistence import load_connection
+from tai42_skeleton.connectors.store.redis_pg import token_store
 
 from .letting_go import let_go, vendor_revocation_of
 

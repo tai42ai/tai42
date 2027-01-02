@@ -22,11 +22,11 @@ from starlette.testclient import TestClient
 from tai42_contract.conversations import ConversationEvent, ConversationEventSubmission
 from tai42_contract.errors import ErrorKind, ServerReloadingError, error_kind
 
-import tai42_skeleton.conversations as conversations
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
 from tai42_skeleton.conversations.caps import AddressRateLimitedError, TurnCaps
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import admission, api_door, event_door, intake
+from tai42_skeleton.conversations.turn.intake import accept
 from tai42_skeleton.states.outbox.apply import outbox_apply_scope
 
 from .conftest import _tool_api_route, fixed_settings
@@ -91,7 +91,7 @@ def test_a_plugin_channel_door_answers_the_reload_503(reloading) -> None:
 
     async def synthetic_inbound(request: Request) -> Response:
         try:
-            await conversations.accept(
+            await accept(
                 "synthetic",
                 "line-1",
                 "addr-1",

@@ -305,7 +305,7 @@ async def test_seed_roles_skips_when_no_versioned_store(monkeypatch: pytest.Monk
 @pytest.fixture
 def access_control_store(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     """The access-control stores over a fake Postgres and Redis, and an empty in-memory versioned store; no seed."""
-    import tai42_skeleton.versioning as versioning_module
+    from tai42_skeleton.versioning import store as versioning_module
 
     pg = FakeAccessControlPg()
     install_access_control_stores(monkeypatch, pg, FakeRedis(strings={}))

@@ -17,9 +17,10 @@ from tai42_contract.interactions import AnswerMismatchPolicy, AskAnswer, Interac
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.access_control.write_audience import AudienceOutsidePersonError, UnknownAudienceError
-from tai42_skeleton.interactions import InteractionStore, InteractionTimeoutError
 from tai42_skeleton.interactions import helper as helper_module
+from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
 from tai42_skeleton.interactions.settings import interactions_settings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.tools.builtin import interactions as builtin_interactions
 
 from ..._fakes.caller_identity import bound_caller_identity

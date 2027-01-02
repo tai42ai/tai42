@@ -47,8 +47,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from tai42_contract.conversations import ConversationRoute, door_channel
-from tai42_contract.interactions import get_park_completion
-from tai42_contract.tools import get_run_delivery_id
+from tai42_contract.tools import get_park_completion, get_run_delivery_id
 
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.conversations import cache

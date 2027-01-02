@@ -32,7 +32,6 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_WITHDRAWN,
     AnswerMismatchPolicy,
     AskAnswer,
-    DeliveryAddress,
     FormData,
     FormPage,
     FormReactions,
@@ -42,6 +41,7 @@ from tai42_contract.interactions import (
     check_ask_timing,
 )
 from tai42_contract.states import THREAD_KIND
+from tai42_contract.tools import DeliveryAddress
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 

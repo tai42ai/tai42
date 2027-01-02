@@ -33,7 +33,7 @@ from tai42_kit.utils.data.jq_library_provider import pinned
 from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.data.jq_util import library_refusals
 
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.jq_library.evictions import LIBRARY_EVICTION
 from tai42_skeleton.jq_library.holder import build_held_library, library_texts, view_for
 from tai42_skeleton.jq_library.places import (

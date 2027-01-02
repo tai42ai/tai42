@@ -27,9 +27,9 @@ from tai42_kit.utils.data.jq_util import run_jq_first
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
-from tai42_skeleton.jq_library import StoredJqLibrary
+from tai42_skeleton.jq_library.holder import StoredJqLibrary
 from tai42_skeleton.jq_library.places import LIBRARY_DIR_ID
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.storage.ownership import stored_ids_starting_with
 from tai42_skeleton.template import ResourceManager
 

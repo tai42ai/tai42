@@ -26,8 +26,8 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.states.schema_change_rules import SchemaChange
 
 from tai42_skeleton.states.outbox.models import HeldRecord
-from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.schema_change import change_decision
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.states.store.held_saves import HeldUnderLock
 
 from .._fakes.states_gate import set_states_service_gate

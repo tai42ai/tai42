@@ -25,9 +25,8 @@ from tai42_contract.channels import (
     ChannelNotification,
     SendOutcome,
 )
-from tai42_contract.interactions import DeliveryAddress
 from tai42_contract.states.models import StateContext
-from tai42_contract.tools import RunDelivery, run_delivery
+from tai42_contract.tools import DeliveryAddress, RunDelivery, run_delivery
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels import notifications_sink

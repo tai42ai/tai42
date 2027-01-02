@@ -33,8 +33,9 @@ from tai42_kit.utils.schedule_subject import (
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
 from tai42_skeleton.interactions import media_claims, record_input
 from tai42_skeleton.interactions.record_media_claims import RecordClaims, claim_record_media
-from tai42_skeleton.operations import BadRequestError, record_target, schedule_inputs
+from tai42_skeleton.operations import record_target, schedule_inputs
 from tai42_skeleton.operations import schedules as schedules_ops
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding, InputBindingError
 from tai42_skeleton.sessions.input_content import InputContentRefusedError
 from tai42_skeleton.sessions.input_shaping import ShapedInput

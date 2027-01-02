@@ -19,10 +19,10 @@ from tai42_contract.interactions import (
 )
 from tests._fakes.addressing_channels import AddressingChannel
 
-from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions.ask import delivery as delivery_module
 from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 

@@ -34,7 +34,7 @@ from tai42_skeleton.connectors.runtime.resolver import (
     signin_refusal,
 )
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_connection
-from tai42_skeleton.ownership import check_principal_acts
+from tai42_skeleton.ownership.check import check_principal_acts
 from tai42_skeleton.runs.connections_used import connection_used_record
 from tai42_skeleton.sessions.actor.failure import (
     Ending,

@@ -8,13 +8,9 @@ from tai42_kit.doors import register_door
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
 from tai42_skeleton.interactions.settings import interactions_settings
-from tai42_skeleton.operations import (
-    BadRequestError,
-    PayloadTooLargeError,
-    operation_metadata_of,
-    register_operation_route,
-)
-from tai42_skeleton.operations.adapter import parse_json_object
+from tai42_skeleton.operations.adapter import parse_json_object, register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError, PayloadTooLargeError
 from tai42_skeleton.operations.interactions import PersonReply
 from tai42_skeleton.operations.interactions import answer_interaction as _answer_interaction_op
 from tai42_skeleton.operations.interactions import cancel_interaction as _cancel_interaction_op

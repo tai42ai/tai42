@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.states import OUTCOME_STATUS_KEY, outcome_input_params, outcome_program_refusal
 from tai42_contract.states.errors import OutcomeWriteRefusedError
-from tai42_kit.utils.data import current_user
+from tai42_kit.utils.data.jq_util import current_user
 
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.apply import current_applying_save
@@ -29,8 +29,8 @@ from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from tai42_contract.retry import RetryLevel
     from tai42_contract.states.models import StateBatchWrite, StateContext
-    from tai42_contract.tools import RetryLevel
 
     from tai42_skeleton.states.service.base import _StatesServiceBase
     from tai42_skeleton.states.store.base import ApplyEntry

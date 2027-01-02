@@ -13,12 +13,13 @@ from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskOutcome, AskW
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.ownership import RecordFrame
+from tai42_contract.retry import RetryLevel
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND
-from tai42_contract.tools import RetryLevel, report_dispatch_usage
+from tai42_contract.tools import report_dispatch_usage
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
-from tai42_skeleton.interactions import ask
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.runs.connections_used import note_connection_used
 from tai42_skeleton.runs.nested_calls import open_nested_calls
 from tai42_skeleton.sessions.act_refusals import ActRefusedError

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.bus.models import WorkerKind
 from tai42_skeleton.app.bus_settings import fleet_env_names
 from tai42_skeleton.config.recycle_policy import (
     CENSUS_TARGET_KINDS,

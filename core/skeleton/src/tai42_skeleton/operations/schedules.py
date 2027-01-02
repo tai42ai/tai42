@@ -9,7 +9,7 @@ create is a :class:`BadRequestError` (400) instead, from the write doors' refere
 
 List/create/delete each dispatch a NAMED inner tool and wrap that dispatch identically:
 
-* an :class:`~tai42_skeleton.tools.binding.UnknownToolError` naming the tool the door
+* an :class:`~tai42_skeleton.tools.binding.errors.UnknownToolError` naming the tool the door
   itself asked for is that tool's absence — the door's own verdict (501 for
   list/delete, 400 for create);
 * an ``UnknownToolError`` naming a DIFFERENT tool escaped the running tool's own body —
@@ -57,7 +57,6 @@ from typing import Annotated, Any
 
 from pydantic import Field, TypeAdapter, ValidationError
 from tai42_contract.app import tai42_app
-from tai42_contract.app.responses import OpaqueJson
 from tai42_contract.backend import (
     SCHEDULE_BRANCH_SUFFIX,
     SCHEDULE_CADENCE_KEY,
@@ -78,10 +77,12 @@ from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.errors import OperationError, UnavailableError
 from tai42_contract.interactions.door_contract import PARKED_VARIABLE_ANNOTATION, RESUME_EXPR_RETURNS, ParkableDoorMixin
 from tai42_contract.ownership import OwnerEndedError, OwnerUnboundError, RecordOutOfReachError
+from tai42_contract.responses import OpaqueJson
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateBinding, StateSubject
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
-from tai42_contract.tools import RetryLevel, ToolRetry, tool_call_frame
+from tai42_contract.tools import tool_call_frame
 from tai42_kit.backend import fire_schedule_door, schedule_store_registered, stored_schedule_records
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.schedule_subject import (
@@ -93,18 +94,18 @@ from tai42_kit.utils.schedule_subject import (
 )
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations._authority import resolve_caller
+from tai42_skeleton.operations._submitted_tool_authz import authorize_submitted_tool
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.definition_door import definition_door
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
     OperationFailedError,
     PermissionDeniedError,
-    operation,
 )
-from tai42_skeleton.operations._authority import resolve_caller
-from tai42_skeleton.operations._submitted_tool_authz import authorize_submitted_tool
-from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.ownership_acts import (
     SharedRecordView,
     ShareRequest,
@@ -122,7 +123,7 @@ from tai42_skeleton.operations.schedule_creation import (
 )
 from tai42_skeleton.operations.schedule_inputs import create_input_schedule, schedule_held_media, stored_schedule_input
 from tai42_skeleton.schedules import check_schedule_definition
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding_save import binding_save
 from tai42_skeleton.tools.time import server_time
 

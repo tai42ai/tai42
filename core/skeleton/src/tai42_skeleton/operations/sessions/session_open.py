@@ -27,7 +27,8 @@ from tai42_contract.versioning.errors import DocumentVersionNotFoundError
 from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.access_control.user import acting_key
-from tai42_skeleton.operations import BadRequestError, ConflictError, LimitReachedError, NotFoundError, operation
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, LimitReachedError, NotFoundError
 from tai42_skeleton.operations.limits.count_lock import person_count_lock
 from tai42_skeleton.operations.limits.defaults import EnvironmentReach
 from tai42_skeleton.operations.limits.effective import EffectiveLimits, effective_limits
@@ -36,7 +37,7 @@ from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.sessions import SessionView
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim, claim_entry, serving_session
 from tai42_skeleton.operations.sessions.session_views import caller, not_yours, session_view
-from tai42_skeleton.ownership import owned_create
+from tai42_skeleton.ownership.standing import owned_create
 from tai42_skeleton.sandbox_profiles.resolve import resolve_sandbox_profile
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock

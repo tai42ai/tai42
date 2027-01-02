@@ -21,13 +21,13 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     CallerAskLanding,
     DeferredBinding,
-    DeliveryAddress,
     InteractionResponse,
     RunFollowUp,
 )
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_contract.tools import DeliveryAddress
 
 from tai42_skeleton.utils.finite_json import finite_json
 

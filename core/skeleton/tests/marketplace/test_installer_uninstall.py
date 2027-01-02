@@ -17,8 +17,8 @@ from tai42_skeleton.marketplace.manifest_apply import converge_at_next_start
 from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED, NEW_BUILD_KEPT
-from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.operations.errors import ConflictError
 
 from .._fakes.caller_reach import bound_caller
 from ._installer_fakes import Harness, layer_builds, layer_inputs

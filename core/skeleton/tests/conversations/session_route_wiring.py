@@ -30,7 +30,7 @@ from tai42_skeleton.sessions.input_binding import BoundInput
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
 from tai42_skeleton.states.context import current_state_context
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from ..tools._fake_states_facet import FakeStates, fake_app
 from .conftest import (

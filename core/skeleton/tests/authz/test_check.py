@@ -32,12 +32,12 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_always_public_prefix
 from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.route_registry.scan import load_all_routes
-from tai42_skeleton.authz import check, synthesize_path
+from tai42_skeleton.authz.check import check, synthesize_path
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity, resolve_caller_identity
-from tai42_skeleton.operations import OperationRegistry, operation
-from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.template import NoStorageProviderError
 
 from .._fakes.access_control_gate import set_access_control
@@ -1206,8 +1206,8 @@ def test_any_authenticated_operation_admits_a_scoped_key_at_both_edges(ac_env, b
     whatever its scopes: the HTTP resource guard admits it before table resolution, and
     the tool edge drops the scope test for it the same way. The jq fences and the per-tag
     LEVEL pass still run at both edges."""
-    from tai42_skeleton.operations import operation_metadata_of
     from tai42_skeleton.operations.api_keys.me import get_me
+    from tai42_skeleton.operations.decorator import operation_metadata_of
 
     settings = AccessControlSettings()
     meta = operation_metadata_of(get_me)
@@ -1247,7 +1247,7 @@ def test_any_authenticated_operation_admits_a_scoped_key_at_both_edges(ac_env, b
 
 
 def _advertised_tools_meta():
-    from tai42_skeleton.operations import operation_metadata_of
+    from tai42_skeleton.operations.decorator import operation_metadata_of
     from tai42_skeleton.operations.manifest.runtime import list_mcp_advertised_tools
 
     meta = operation_metadata_of(list_mcp_advertised_tools)
@@ -1312,9 +1312,9 @@ def test_a_self_service_operation_needs_no_level_at_the_tool_edge(ac_env, bound_
     # The tool edge runs the same per-tag decision as the HTTP gate: a role whose grant map
     # holds no tag still dispatches a self-service operation (minting its own key), while a
     # non-self-service write under the same prefix stays denied for want of a level.
-    from tai42_skeleton.operations import operation_metadata_of
     from tai42_skeleton.operations.api_keys.keys import create_api_key
     from tai42_skeleton.operations.api_keys.scopes import add_scope_url
+    from tai42_skeleton.operations.decorator import operation_metadata_of
 
     settings = AccessControlSettings()
 

@@ -64,7 +64,7 @@ async def e2e_reacting_form_ask(
     from datetime import UTC, datetime, timedelta
 
     from tai42_contract.interactions import AnswerMismatchPolicy
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     with driving_as(continuation="e2e_async_resume"):
         suspended = parked(

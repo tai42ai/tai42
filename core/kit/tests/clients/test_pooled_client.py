@@ -10,15 +10,9 @@ from typing import ClassVar
 import pytest
 from tai42_contract.errors import ClientDisconnectedError
 
-from tai42_kit.clients import (
-    ClientSettings,
-    advance_client_epoch,
-    base,
-    client_ctx,
-    connection_scope,
-    current_client_epoch,
-    drain_epoch,
-)
+from tai42_kit import client_epoch
+from tai42_kit.client_epoch import advance_client_epoch, current_client_epoch
+from tai42_kit.clients import ClientSettings, client_ctx, connection_scope, drain_epoch
 from tai42_kit.clients.base import _shutdown_all_clients
 from tai42_kit.time_testing import park_until, wait_reached
 
@@ -432,7 +426,7 @@ class _LockFailingASecondTake:
 
     def __enter__(self) -> None:
         if self._holder == threading.get_ident():
-            raise AssertionError("the thread that holds the pool's lock takes it again")
+            raise AssertionError("the thread that holds the client epoch takes it again")
         self._lock.acquire()
         self._holder = threading.get_ident()
 
@@ -443,7 +437,7 @@ class _LockFailingASecondTake:
 
 @pytest.fixture
 def _second_take_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(base, "_registry_lock", _LockFailingASecondTake())
+    monkeypatch.setattr(client_epoch, "_epoch_lock", _LockFailingASecondTake())
 
 
 async def _drain_current_epoch() -> None:

@@ -6,8 +6,8 @@ from tai42_kit.db import component_store_configured
 from tai42_kit.presets import PresetGoneError, preset_owner
 
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.ownership import acting_owner
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.ownership.standing import acting_owner
 from tai42_skeleton.template.stored_uses import TextHolder
 
 __all__ = ["texts_owner"]

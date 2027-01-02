@@ -20,9 +20,9 @@ from pydantic import BaseModel
 from pydantic_core import to_jsonable_python
 from tai42_contract.secrets import mask_secrets
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, expression_annotation
-from tai42_kit.utils.data import run_jq_first
 from tai42_kit.utils.data.jq_library import NO_LIBRARY
 from tai42_kit.utils.data.jq_library_provider import pinned
+from tai42_kit.utils.data.jq_util import run_jq_first
 from tai42_kit.utils.error_text import error_text
 
 try:

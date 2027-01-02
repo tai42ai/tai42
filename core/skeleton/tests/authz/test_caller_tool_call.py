@@ -12,9 +12,9 @@ from fastmcp.tools.base import Tool
 import tai42_skeleton.authz.caller as caller_mod
 from tai42_skeleton.authz.caller import authorize_caller_tool_call
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
-from tai42_skeleton.operations import OperationRegistry, operation
-from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
 
 from .._fakes.access_control_gate import set_access_control

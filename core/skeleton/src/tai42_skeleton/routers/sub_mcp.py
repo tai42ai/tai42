@@ -33,8 +33,9 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object
+from tai42_skeleton.operations.adapter import read_json_object, register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sub_mcp import list_sub_mcp as _list_sub_mcp_op
 from tai42_skeleton.operations.sub_mcp import register_sub_mcp as _register_sub_mcp_op
 from tai42_skeleton.operations.sub_mcp import unregister_sub_mcp as _unregister_sub_mcp_op

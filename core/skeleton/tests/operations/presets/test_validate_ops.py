@@ -10,7 +10,8 @@ import pytest
 from tai42_contract.ownership import RecordOutOfReachError
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.presets.read import preset_referees
+from tai42_skeleton.operations.presets.validate import validate_preset, validate_version
 
 from .conftest import _create, _manifest
 
@@ -20,7 +21,7 @@ from .conftest import _create, _manifest
 def test_validate_create_invalid_name_verdict(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            data = await preset_ops.validate_preset(name="bad/name", base_tool="weather")
+            data = await validate_preset(name="bad/name", base_tool="weather")
             assert data["valid"] is False
             assert "invalid preset name" in data["error"]
 
@@ -31,7 +32,7 @@ def test_validate_create_base_is_preset_verdict(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("basep", fixed_kwargs={"units": "v"})
-            data = await preset_ops.validate_preset(name="onbasep", base_tool="basep")
+            data = await validate_preset(name="onbasep", base_tool="basep")
             assert data["valid"] is False
             assert "is itself a preset" in data["error"]
 
@@ -49,7 +50,7 @@ def test_validate_verdict_carries_write_validator_issues(versioning_pg) -> None:
                 return ["draft would be rejected"]
 
             instance.app.presets.register_write_validator("weather", validator)
-            data = await preset_ops.validate_preset(name="w", base_tool="weather", fixed_kwargs={"units": "v"})
+            data = await validate_preset(name="w", base_tool="weather", fixed_kwargs={"units": "v"})
             assert data["valid"] is False
             assert data["error"] == "draft would be rejected"
 
@@ -73,7 +74,7 @@ def test_validate_create_write_validator_sees_the_state_binding(versioning_pg) -
 
             instance.app.presets.register_write_validator("weather", validator)
             binding = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".x"))])
-            await preset_ops.validate_preset(
+            await validate_preset(
                 name="w",
                 base_tool="weather",
                 fixed_kwargs={"units": "v"},
@@ -93,7 +94,7 @@ def test_referees_store_less_404(monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with pytest.raises(RecordOutOfReachError, match=r"^preset nope is not yours or does not exist$"):
-                await preset_ops.preset_referees(name="nope", action="rename")
+                await preset_referees(name="nope", action="rename")
 
     asyncio.run(run())
 
@@ -102,7 +103,7 @@ def test_validate_create_reports_an_empty_combo_as_the_body_rule_verdict(version
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             for extensions in ([[]], [["exta"], []]):
-                data = await preset_ops.validate_preset(name="drafted", base_tool="weather", extensions=extensions)
+                data = await validate_preset(name="drafted", base_tool="weather", extensions=extensions)
                 assert data["valid"] is False
                 assert data["error"].startswith("invalid preset body: extensions.")
                 assert data["error"].endswith(
@@ -116,7 +117,7 @@ def test_validate_create_reports_a_malformed_element_as_the_body_rule_verdict(ve
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             malformed: Any = [[5]]
-            data = await preset_ops.validate_preset(name="drafted", base_tool="weather", extensions=malformed)
+            data = await validate_preset(name="drafted", base_tool="weather", extensions=malformed)
             assert data == {
                 "valid": False,
                 "error": "invalid preset body: extensions.0: Value error, an extension element is a non-empty "
@@ -129,7 +130,7 @@ def test_validate_create_reports_a_malformed_element_as_the_body_rule_verdict(ve
 def test_validate_create_passes_a_draft_that_omits_its_description(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            data = await preset_ops.validate_preset(name="drafted", base_tool="weather", fixed_kwargs={"units": "v"})
+            data = await validate_preset(name="drafted", base_tool="weather", fixed_kwargs={"units": "v"})
             assert data == {"valid": True, "error": None}
 
     asyncio.run(run())
@@ -138,7 +139,7 @@ def test_validate_create_passes_a_draft_that_omits_its_description(versioning_pg
 def test_validate_create_reports_an_explicit_blank_description_as_the_body_rule_verdict(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            data = await preset_ops.validate_preset(
+            data = await validate_preset(
                 name="drafted", base_tool="weather", description="", fixed_kwargs={"units": "v"}
             )
             assert data == {"valid": False, "error": "a preset description must not be empty"}
@@ -150,7 +151,7 @@ def test_validate_version_reports_a_blank_description_as_the_body_rule_verdict(v
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("ver", fixed_kwargs={"units": "v"})
-            data = await preset_ops.validate_version(name="ver", description="  ")
+            data = await validate_version(name="ver", description="  ")
             assert data == {"valid": False, "error": "a preset description must not be empty"}
 
     asyncio.run(run())

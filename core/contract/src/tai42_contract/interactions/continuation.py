@@ -1,17 +1,10 @@
 """The driver-continuation context for an async ``ask``.
 
-Two generic context variables naming registered tools a resuming driver binds:
-
-* the RESUME continuation — the tool that resumes the CURRENT driver when a tool
-  async-suspends. The resuming driver SETS it around a tool dispatch; the platform
-  READS it when an ``ask`` is raised with ``mode="async"``, stamping the value
-  onto the parked interaction as its ``continuation_tool``.
-* the COMPLETION continuation — the :class:`DeliveryAddress` a driver fires with the FINAL
-  answer when a resumed run drives to a clean terminal (not a re-park), so a deferred response
-  is delivered out of band: the delivery tool, an opaque routing context the tool reads to route
-  that answer back, and the conversation thread the run belongs to. A driver binds it around a
-  run and keeps it with its own resume state; an address naming no tool (the default) means no
-  completion delivery is wired.
+The RESUME continuation is the registered tool that resumes the CURRENT driver when a tool
+async-suspends. The resuming driver SETS it around a tool dispatch; the platform READS it when
+an ``ask`` is raised with ``mode="async"``, stamping the value onto the parked interaction as
+its ``continuation_tool``. The address a run's FINAL answer is delivered to is no part of it:
+it is the run-delivery context's (:mod:`tai42_contract.tools.call_frame`).
 
 The resume continuation is a bare tool name. The platform runs it with
 ``{"interaction_id", "ask_result", "answered_by"}``: ``ask_result`` is the value the parked call
@@ -24,11 +17,9 @@ output stage of every preset the park sits under between the driver's call and t
 parked asker reads what a synchronous asker reads. On expiry its ``answer`` is
 :data:`EXPIRY_ANSWER` and its ``reply_to`` and ``params`` are null; no output stage maps it.
 
-Both context variables are a generic platform mechanism that never names a consumer, a session, or
-any engine state — the address's ``context`` is fully opaque to this contract (it carries no
-route/consumer/thread meaning here) and MUST be JSON-serializable, since a durable resume path
-round-trips it. A resume name of ``None`` (the default) means no resuming
-driver is bound, and an async ask raised there fails loudly.
+It is a generic platform mechanism that never names a consumer, a session, or any engine state.
+A resume name of ``None`` (the default) means no resuming driver is bound, and an async ask
+raised there fails loudly.
 
 The platform declares to the driver it resumes whether it delivers the outcome itself
 (:func:`drive_is_redelivered`), and delivers an answer again whose resume ended in a plain raise.
@@ -46,11 +37,9 @@ text — lives in ``tai42_kit.interactions``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from contextvars import ContextVar, Token
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
-
-from pydantic import BaseModel, model_validator
 
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions.reply_text import validate_reply_text
@@ -66,7 +55,6 @@ __all__ = [
     "PARK_COMPLETION_FAILED",
     "PARK_COMPLETION_SUCCEEDED",
     "ChainedResume",
-    "DeliveryAddress",
     "Dispatcher",
     "NestedParkOwnershipError",
     "ParkDeliveryUnauthorizedError",
@@ -79,49 +67,17 @@ __all__ = [
     "current_run_face",
     "drive_is_redelivered",
     "get_chained_resume",
-    "get_park_completion",
     "get_resume_continuation_tool",
     "open_nested_run_face",
     "outer_run_face",
     "reset_drive_redelivery",
-    "reset_park_completion",
     "reset_resume_continuation_tool",
     "reset_resumed_lineage",
     "resume_frame",
     "set_drive_redelivery",
-    "set_park_completion",
     "set_resume_continuation_tool",
     "set_resumed_lineage",
 ]
-
-# The keys the completion fire itself writes into its payload beside the bound context; a
-# context carrying one of them would be silently overwritten by the fire (or, for ``reply``,
-# reach the address tool as if it were the target's participant-facing text), so it is refused.
-_FIRE_PAYLOAD_KEYS: Final[frozenset[str]] = frozenset({"thread_id", "result", "completion_id", "status", "reply"})
-
-
-class DeliveryAddress(BaseModel, frozen=True, extra="forbid"):
-    """Where a run's deferred final answer is delivered.
-
-    The delivery tool and its opaque routing context; the conversation thread the run belongs to
-    is its door context's. Every field is required, so a stored address that lacks one fails to
-    decode loudly.
-    """
-
-    tool: str | None
-    context: dict[str, Any] | None
-
-    @model_validator(mode="after")
-    def _reserved_keys(self) -> DeliveryAddress:
-        clash = sorted(set(self.context or {}) & _FIRE_PAYLOAD_KEYS)
-        if clash:
-            raise ValueError(f"completion context may not carry the fire payload's own key(s) {clash}")
-        return self
-
-
-_NO_DELIVERY: Final[DeliveryAddress] = DeliveryAddress(tool=None, context=None)
-
-_park_completion: ContextVar[DeliveryAddress] = ContextVar("tai42_park_completion", default=_NO_DELIVERY)
 
 
 class ChainedResume(NamedTuple):
@@ -378,14 +334,14 @@ EXPIRY_ANSWER: Final[dict[str, bool]] = {"tai42:interaction_expired": True}
 #     {**address.context, "thread_id": <str|None>, "result": <terminal outcome>,
 #      "completion_id": <str>, "status": <status>[, "reply": <str>]}
 #
-# where ``address`` is the bound :class:`DeliveryAddress`, ``result`` is the run's terminal
+# where ``address`` is the bound :class:`~tai42_contract.tools.DeliveryAddress`, ``result`` is the run's terminal
 # outcome value, ``completion_id`` is the stable idempotency id of the resolved terminal, and
 # ``status`` is one of the three terminal constants below. ``reply`` is present ONLY on a
 # ``PARK_COMPLETION_FAILED`` fire whose failure carries a target reply
 # (:class:`RunTerminalFailed` / :class:`~tai42_contract.interactions.RunFailed` ``reply``) and
 # absent otherwise; an address tool bound for a door that shows participant-facing text accepts
 # an optional ``reply`` and shows it in place of its fixed failure line. Every fire key is
-# reserved: a bound context may not carry one (:class:`DeliveryAddress` refuses it).
+# reserved: a bound context may not carry one (:class:`~tai42_contract.tools.DeliveryAddress` refuses it).
 # ``PARK_COMPLETION_SUCCEEDED`` names a clean-success terminal whose ``result`` the delivery
 # tool maps back to the caller. ``PARK_COMPLETION_FAILED`` names ANY non-success terminal
 # (failed/stopped/aborted/errored/lapsed) the delivery tool surfaces as its uniform notice; a
@@ -499,48 +455,3 @@ def reset_resume_continuation_tool(token: Token[ResumeFrame]) -> None:
     ``token`` comes from the matching :func:`set_resume_continuation_tool` call.
     """
     resume_frame.reset(token)
-
-
-def get_park_completion() -> DeliveryAddress:
-    """The :class:`DeliveryAddress` a driver fires with a resumed run's FINAL answer.
-
-    An address naming no tool and no context when no completion delivery is bound
-    (the default, and any code outside a bound run).
-    """
-    return _park_completion.get()
-
-
-def set_park_completion(tool: str | None = None, context: Mapping[str, Any] | None = None) -> Token[DeliveryAddress]:
-    """Bind the current run's completion address and return the reset token.
-
-    ``context`` is an opaque value the delivery tool reads to route the answer. A driver calls
-    this around a run whose deferred final answer must be delivered out of band; ``context`` is
-    treated as fully opaque here and MUST be JSON-serializable. Pass the returned token to
-    :func:`reset_park_completion` to restore the previous value.
-
-    ``tool`` defaults to ``None``: a driver on a run-face that carries no out-of-band
-    delivery still binds a completion (typically to reset a prior binding for the nested
-    run), naming no delivery tool.
-
-    ADDRESS-TOOL CONTRACT: a ``tool`` bound here is an out-of-band delivery ADDRESS that
-    only the platform's delivery ladder may fire. Every such address tool asserts the
-    platform's delivery-fire context at entry — its first statement is
-    ``tai42_app.interactions.assert_delivery_authorized(completion_id)`` on the payload's
-    ``completion_id`` — so a caller naming it directly at the run-tool door or the MCP edge
-    is refused (:class:`ParkDeliveryUnauthorizedError`) before it delivers anything.
-
-    The fire payload carries the fire's own keys beside ``context`` (``thread_id``, ``result``,
-    ``completion_id``, ``status`` and, on a failed fire whose failure carries one, ``reply``);
-    a ``context`` carrying any of them is refused. An address tool bound for a door that shows
-    participant-facing text accepts an optional ``reply``.
-    """
-    address = DeliveryAddress(tool=tool, context=dict(context) if context is not None else None)
-    return _park_completion.set(address)
-
-
-def reset_park_completion(token: Token[DeliveryAddress]) -> None:
-    """Restore the completion continuation to the value captured in ``token``.
-
-    ``token`` comes from the matching :func:`set_park_completion` call.
-    """
-    _park_completion.reset(token)

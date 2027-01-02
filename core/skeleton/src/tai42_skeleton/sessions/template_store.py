@@ -17,13 +17,13 @@ from tai42_contract.versioning.models import ActiveVersion, DocumentRecord, Docu
 from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.media_formats.lines import check_lines
-from tai42_skeleton.versioning import PostgresVersionedStore, versioned_store
 from tai42_skeleton.versioning.restore_checks import (
     BodyReader,
     RestoreChecker,
     register_body_reader,
     register_restore_check,
 )
+from tai42_skeleton.versioning.store import PostgresVersionedStore, versioned_store
 
 
 def stored_template_body(raw: dict[str, Any]) -> AgentTemplateBody:

@@ -21,7 +21,7 @@ from typing import ClassVar
 import pytest
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from tai42_contract.app import tai42_app
-from tai42_kit.clients.base import advance_client_epoch, current_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch, current_client_epoch
 from tai42_kit.fork_gate import fork_gate
 from tai42_kit.process_lock import ProcessLock
 from tai42_kit.settings import (

@@ -16,7 +16,8 @@ from tai42_kit.settings import bind_respawn_class_env
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import applied_env, epoch_build
-from tai42_skeleton.app.bus import SlotLostError, WorkerBus, WorkerKind
+from tai42_skeleton.app.bus.models import SlotLostError, WorkerKind
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS, discarded_build_statement, mark_discarded_build
 from tai42_skeleton.app.reload_gate import reload_gate

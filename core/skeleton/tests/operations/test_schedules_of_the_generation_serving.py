@@ -12,8 +12,8 @@ from tai42_skeleton.app.epoch_build import build_and_swap_epoch
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.operations import schedules as schedules_ops
+from tai42_skeleton.operations.errors import NotSupportedError
 
 from .._fakes.mcp_surface import clean_server
 from ..app._fixtures.reload import reload_with

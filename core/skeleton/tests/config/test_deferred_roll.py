@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
+from tai42_skeleton.app.bus.models import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
 from tai42_skeleton.app.writer_exit import WriterExitScope
 from tai42_skeleton.config.service.deferred_roll import DeferredReload, DeferredRolls, deferring_rolls
 from tai42_skeleton.operations._broadcast import FleetBroadcastError

@@ -14,7 +14,8 @@ from __future__ import annotations
 
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.storage import API_STORAGE_DOOR
 from tai42_skeleton.operations.storage import storage_info as _storage_info_op
 

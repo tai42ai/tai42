@@ -24,8 +24,9 @@ from tai42_skeleton.app import http as app_http
 from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.route_registry.registry import RouteRegistry
 from tai42_skeleton.app.route_registry.scan import _SpecApp as SpecApp
-from tai42_skeleton.operations import OperationRegistry, operation, register_operation_route
-from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
+from tai42_skeleton.operations.registry import OperationRegistry
 
 
 class _Model(BaseModel):

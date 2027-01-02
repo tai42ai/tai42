@@ -11,7 +11,7 @@ from tai42_contract.states.errors import StateNotFoundError, ValueValidationErro
 from tai42_contract.states.models import MAX_RETENTION_DAYS, CompletedOrigin, StateSubject
 
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
 

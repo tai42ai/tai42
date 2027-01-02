@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.states import StateSubject
-from tai42_contract.tools import RetryLevel, ToolRetry
 
 from tai42_skeleton.operations.tool_call_fields import ToolCallFields
 

@@ -55,7 +55,7 @@ from tai42_skeleton.marketplace.errors import (
     VersionRefusedError,
 )
 from tai42_skeleton.marketplace.store import InstallRecord
-from tai42_skeleton.operations import NotSupportedError, OperationFailedError
+from tai42_skeleton.operations.errors import NotSupportedError, OperationFailedError
 from tai42_skeleton.ownership.holders import holders_refusal
 
 from .._fakes.projected_tools import projected_operation_tools
@@ -510,9 +510,9 @@ async def test_install_happy_wraps_data(monkeypatch: pytest.MonkeyPatch) -> None
 
 def _install_result(*, stopped: bool) -> Any:
     """An install-time env change's structured outcome: a converged roll (the writer armed) or a stopped one."""
-    from tai42_contract.app.responses import AwaitingWorker
+    from tai42_contract.responses import AwaitingWorker
 
-    from tai42_skeleton.app.bus import FleetResult, WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import FleetResult, WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleReport, RecycleRow, RecycleStop
     from tai42_skeleton.config.service.results import ApplyResult
 
@@ -620,7 +620,8 @@ async def test_a_projected_install_whose_env_recycle_converged_runs_the_writer_s
 
     from tai42_contract.manifest import ApiToolsConfig
 
-    from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
+    from tai42_skeleton.operations.decorator import operation_metadata_of
+    from tai42_skeleton.operations.registry import OperationRegistry
 
     exits = _with_bus(monkeypatch)
 
@@ -949,7 +950,7 @@ async def test_upgrade_all_wraps_the_per_ref_report(monkeypatch: pytest.MonkeyPa
 async def test_an_upgrade_all_whose_roll_converged_carries_it_with_the_writers_own_deferred_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tai42_skeleton.app.bus import WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
     from tai42_skeleton.config.recycle_roll import RollOutcome
     from tai42_skeleton.marketplace.installer_update import UpgradeAllReport

@@ -26,7 +26,7 @@ from tai42_contract.conversations import ConversationEvent, ConversationEventSub
 from tai42_contract.interactions import LocationElement, MediaItem
 
 from tai42_skeleton.app.route_registry.registry import route_registry
-from tai42_skeleton.authz import check
+from tai42_skeleton.authz.check import check
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.conversations.turn.errors import UnauthenticatedApiCallerError
 from tai42_skeleton.operations.registry import OperationMetadata
@@ -147,7 +147,7 @@ async def send_conversation_message(
         AddressRateLimitedError: The route's per-principal rate cap is exceeded, or, in a deferred call,
             the conversation's deferred-call cap.
     """
-    from tai42_skeleton.conversations import submit_api_message
+    from tai42_skeleton.conversations.turn.api_door import submit_api_message
     from tai42_skeleton.routers.conversations import send_conversation_message as _door
 
     principal = await _authorize_door(route_name, _door)
@@ -209,7 +209,7 @@ async def send_conversation_event(
         AddressRateLimitedError: The route's per-principal rate cap is exceeded, or, in a deferred call,
             the conversation's deferred-call cap.
     """
-    from tai42_skeleton.conversations import submit_event
+    from tai42_skeleton.conversations.turn.event_door import submit_event
     from tai42_skeleton.routers.conversations import send_conversation_event as _door
 
     principal = await _authorize_door(route_name, _door)

@@ -15,10 +15,10 @@ from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.interactions import ParkedEntry
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
+from tai42_contract.retry import RetryLevel
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateSubject
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import RetryLevel
 
 from tai42_kit.backend import fire_schedule_door, fire_schedule_input
 from tai42_kit.backend.schedule_fire import ScheduleExpressionError

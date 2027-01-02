@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_skeleton.marketplace.installed_skills import installed_skills
-from tai42_skeleton.operations import operation
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.response_models.installed_skills import InstalledSkillListing
 
 

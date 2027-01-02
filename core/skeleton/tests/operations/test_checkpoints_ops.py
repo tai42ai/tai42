@@ -44,11 +44,12 @@ from tai42_kit.llm.checkpoint.stores.memory import MemoryCheckpointValueStore, M
 from tai42_kit.settings import reset_all_settings
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
-from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
 from tai42_skeleton.operations import checkpoints as checkpoints_ops
 from tai42_skeleton.operations import schedules as schedules_ops
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.projection import project_operations
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.operations.registry import OperationRegistry
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.projected_tools import ProjectedToolsRecorder

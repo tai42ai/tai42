@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.store_keys import checked_store_key, writable_store_key
 
 _NAMES = "a key is '/'-separated names with no empty, '.' or '..' segment"

@@ -15,8 +15,8 @@ from collections.abc import Iterator
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.retry import FailureState, failure_state, failure_state_scope
 from tai42_contract.sandbox import SandboxError, SandboxPolicy, SandboxSpecRejectedError, SandboxUnavailableError
-from tai42_contract.tools import FailureState, failure_state, failure_state_scope
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 
 from tai42_skeleton.app.build import build_app

@@ -22,7 +22,8 @@ from tai42_kit.settings import bind_respawn_class_env
 from tai42_kit.utils.run_bound import bounded_run
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import WorkerBus, WorkerRow
+from tai42_skeleton.app.bus.models import WorkerRow
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS
 from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
 from tai42_skeleton.app.writer_exit import WriterExitScope

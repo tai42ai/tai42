@@ -12,7 +12,7 @@ from tai42_contract.backend import FleetOpApplied
 from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.app.boot_rules import BusNotDeploymentGivenError, check_bus_stays_deployment_given
-from tai42_skeleton.app.bus import FleetResult, WorkerBus, WorkerKind
+from tai42_skeleton.app.bus.models import FleetResult, WorkerKind
 from tai42_skeleton.app.bus.ops import (
     FLEET_OP_ADAPTER,
     BindListedMcps,
@@ -33,6 +33,7 @@ from tai42_skeleton.app.bus.ops import (
     RemoveTool,
     recycle_reply,
 )
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.bus_settings import bus_settings
 from tai42_skeleton.app.discarded_build import discarded_build_statement
 from tai42_skeleton.app.graceful_exit import leave_when_settled
@@ -98,7 +99,7 @@ class BusSubscriptionMixin(LifecycleState):
 
         The process's host calls it at the first stop signal it observes, so the census reads the
         stop as ``recycling`` from its start and a roll that reaches the worker meanwhile finds it
-        already leaving (:meth:`~tai42_skeleton.app.bus.WorkerBus.stop_began`). It sends no signal:
+        already leaving (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.stop_began`). It sends no signal:
         the stop is already under way. A signal that arrives before the boot read builds the bus
         begins nothing on it, said at INFO; the lifespan stop then has no bus row to announce
         either. Returns whether this call began the leaving.
@@ -367,7 +368,7 @@ class BusSubscriptionMixin(LifecycleState):
         shows once it is ready, pinned or not
         (:class:`~tai42_skeleton.config.recycle_policy.RecycleDecision` ``report_unreachable``).
         """
-        from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+        from tai42_skeleton.app.bus.models import LocalApplyResult, OpOutcome
 
         bus = self._bus
         if bus is None:
@@ -414,7 +415,7 @@ class BusSubscriptionMixin(LifecycleState):
         (:mod:`~tai42_skeleton.app.writer_exit`: marked recycling, one graceful exit) for
         its supervisor to start it again. ``change`` names the join in the logs.
         """
-        from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+        from tai42_skeleton.app.bus.models import LocalApplyResult, OpOutcome
         from tai42_skeleton.config.recycle_policy import with_own_statement
         from tai42_skeleton.config.recycle_roll import decide_and_roll
 
@@ -592,11 +593,11 @@ class BusSubscriptionMixin(LifecycleState):
         """Apply a targeted recycle op.
 
         The worker decides to leave in one step with the check that nothing holds its exit
-        (:meth:`~tai42_skeleton.app.bus.WorkerBus.decide_departure`), so a carried roll or any
+        (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.decide_departure`), so a carried roll or any
         other change reaching it after the decision refuses to start. A worker already leaving
         writes nothing and arms nothing, and answers ``{"recycling": kind, "already_leaving": reason}``.
         A worker whose exit is deferred to its own in-flight change
-        (:attr:`~tai42_skeleton.app.bus.WorkerBus.exit_deferred`) writes nothing and arms nothing
+        (:attr:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.exit_deferred`) writes nothing and arms nothing
         either, and answers ``{"recycling": kind, "exit_deferred": change}``: that change's reply
         is answered first, and once no change holds the exit any more the worker leaves for this
         op unless it is already leaving (:meth:`_leave_for_deferred_recycle`), so the recycle is
@@ -608,7 +609,7 @@ class BusSubscriptionMixin(LifecycleState):
         for it BEFORE arming the signal — the slot's action is sync and a ``create_task`` there
         would race the SIGTERM — so the census shows WHY this worker is departing; an announce
         that fails sends the signal and raises, since the decision is final
-        (:meth:`~tai42_skeleton.app.bus.WorkerBus.announce_departure`). The
+        (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.announce_departure`). The
         signal is sent only once the terminal reply was sent, so the orchestrator records the
         recycle's outcome before this process departs; a reply that fails to ship still sends it,
         and so does a post-apply handler that fails the op after the decision, its failure

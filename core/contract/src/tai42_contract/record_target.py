@@ -12,7 +12,7 @@ from typing import Any, Final
 
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
-from tai42_contract.tools.retry import RetryLevel
+from tai42_contract.retry import RetryLevel
 
 #: How a refusal names a target that runs no tool, by its kind.
 NON_TOOL_TARGET_NOUNS: Final = {"agent": "an agent", "session": "a session"}

@@ -453,7 +453,7 @@ def _sent_bounds(cname: str, keys: set[str], data: dict[str, Any]) -> dict[str, 
         name = carrier.name(cname)
         value = data[name]
         if not is_iso_date(value):
-            raise ChannelInputError(f"date bound carrier {name!r} must be a 'YYYY-MM-DD' string, got {value!r}")
+            raise ChannelInputError(f"date bound carrier {name!r} must be a 'YYYY-MM-DD' string")
         bounds[carrier.key] = value
     if _UNAVAILABLE.key in keys:
         dates = _sent_strings(_UNAVAILABLE.name(cname), data)
@@ -466,5 +466,5 @@ def _sent_bounds(cname: str, keys: set[str], data: dict[str, Any]) -> dict[str, 
 def _sent_strings(carrier: str, data: dict[str, Any]) -> list[str]:
     value = data[carrier]
     if not (isinstance(value, list) and all(isinstance(entry, str) for entry in value)):
-        raise ChannelInputError(f"date bound carrier {carrier!r} must be a list of strings, got {value!r}")
+        raise ChannelInputError(f"date bound carrier {carrier!r} must be a list of strings")
     return value

@@ -20,10 +20,11 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import bind_internal_identity
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation_metadata_of
 from tai42_skeleton.operations import storage as storage_ops
 from tai42_skeleton.operations import templates as templates_ops
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.routers import storage as storage_router
 from tai42_skeleton.storage.kind_registration import stored_file_registration
 from tai42_skeleton.storage.ownership import (

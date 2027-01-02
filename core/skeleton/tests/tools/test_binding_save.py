@@ -43,7 +43,7 @@ from tai42_skeleton.backup import schedules_section
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore, write_target_config
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.binding_save import (
     BindingSaveUndoError,

@@ -19,6 +19,7 @@ import logging
 from typing import Any
 
 import pytest
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import StateAttach, StateBinding, StateUpdate
 from tai42_contract.states.errors import (
     OutcomeWriteRefusedError,
@@ -38,14 +39,13 @@ from tai42_contract.states.models import (
 )
 from tai42_contract.states.unit import StateUnitClosedError
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import RetryLevel
 from tai42_kit.time_testing import park_until, wait_reached
 
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox.apply import outbox_apply_scope
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.states.service.unit import current_state_unit
 from tai42_skeleton.tools.state_binding import apply_binding_updates
 

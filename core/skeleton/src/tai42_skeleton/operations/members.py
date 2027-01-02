@@ -35,10 +35,11 @@ from tai42_contract.accounts import (
 from tai42_contract.errors import UnavailableError
 
 from tai42_skeleton.access_control import management, roles
-from tai42_skeleton.operations import ForbiddenError, operation
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.accounts_members import member_claiming
 from tai42_skeleton.operations.accounts_providers import active_accounts_providers
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import ForbiddenError
 from tai42_skeleton.operations.member_actions import (
     _encode_action_key,
     _encode_handle,

@@ -20,8 +20,9 @@ import pytest
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome, WorkerBus, WorkerResult
+from tai42_skeleton.app.bus.models import FleetResult, LocalApplyResult, OpOutcome, WorkerResult
 from tai42_skeleton.app.bus.ops import FleetOp, ListFailedMcps, ReloadTool
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.config.recycle_roll import RollOutcome
 from tai42_skeleton.operations import _broadcast
 from tai42_skeleton.operations._broadcast import broadcast, broadcast_after_change, fleet_fanout, publish_and_log
@@ -320,7 +321,7 @@ def test_a_reload_that_rolls_nothing_leaves_every_listed_worker_awaiting() -> No
 
 
 def test_a_converged_roll_with_the_writer_armed_leaves_nobody_awaiting() -> None:
-    from tai42_skeleton.app.bus import WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
     from tai42_skeleton.operations._broadcast import awaiting_respawn_after
 
@@ -335,7 +336,7 @@ def test_a_converged_roll_with_the_writer_armed_leaves_nobody_awaiting() -> None
 
 
 def test_a_stopped_roll_leaves_its_unreached_and_stopped_targets_and_the_writer_awaiting() -> None:
-    from tai42_skeleton.app.bus import WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleReport, RecycleRow, RecycleStop
     from tai42_skeleton.operations._broadcast import awaiting_respawn_after
 
@@ -359,7 +360,7 @@ def test_a_stopped_roll_leaves_its_unreached_and_stopped_targets_and_the_writer_
 
 
 def test_a_target_whose_exit_is_deferred_to_its_own_change_is_not_awaiting_a_respawn() -> None:
-    from tai42_skeleton.app.bus import WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import RECYCLED, SELF_DEFERRED, RecycleReport, RecycleRow
     from tai42_skeleton.operations._broadcast import awaiting_respawn_after
 
@@ -392,7 +393,7 @@ def test_a_target_whose_exit_is_deferred_to_its_own_change_is_not_awaiting_a_res
 
 def _writer_moved_roll(*, armed: bool) -> RollOutcome:
     """A roll that converged on ``backend-1`` after a reload whose writer ``serve-1`` reports the key moved."""
-    from tai42_skeleton.app.bus import WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
     from tai42_skeleton.config.recycle_policy import RecycleDecision, RecycleReason, ReportedKeys
 
@@ -456,7 +457,7 @@ def test_a_profile_apply_outcome_and_its_reply_state_the_writers_exit_as_its_rol
 def test_the_awaiting_verdict_is_logged_once_naming_every_worker(caplog: pytest.LogCaptureFixture) -> None:
     import logging
 
-    from tai42_contract.app.responses import AwaitingWorker
+    from tai42_contract.responses import AwaitingWorker
 
     from tai42_skeleton.operations._broadcast import log_awaiting_respawn
 
@@ -480,7 +481,7 @@ def test_a_withheld_worker_is_told_to_fix_the_stored_config_before_any_restart(
 ) -> None:
     import logging
 
-    from tai42_contract.app.responses import AwaitingWorker
+    from tai42_contract.responses import AwaitingWorker
 
     from tai42_skeleton.operations._broadcast import log_awaiting_respawn
 

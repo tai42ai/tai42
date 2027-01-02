@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.errors import ErrorKind, error_kind
-from tai42_contract.tools.retry import FailureState, raised_state
+from tai42_contract.retry import FailureState, raised_state
 
 from tai42_kit.llm import models
 

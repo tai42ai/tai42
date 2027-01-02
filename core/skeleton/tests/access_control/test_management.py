@@ -26,7 +26,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
 from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.operations import ConflictError
+from tai42_skeleton.operations.errors import ConflictError
 
 from .._fakes.app_storage import install_app_storage
 from .._fakes.caller_identity import bound_caller_identity

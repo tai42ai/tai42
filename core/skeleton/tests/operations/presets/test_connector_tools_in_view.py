@@ -19,7 +19,8 @@ from tai42_skeleton.connectors.managed_listing import mounted_server
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.providers.registry import ConnectorEntry, get_connector, register_connector
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.ownership import share_preset
 from tai42_skeleton.tools.binding.errors import UnreachedToolError
 from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate, own_view, refuse_unreached, tools_in_reach
 from tai42_skeleton.tools.stage_frames import record_frame
@@ -150,10 +151,10 @@ def test_a_tool_a_shared_preset_holds_is_used_with_its_owners_right_to_the_conne
 def test_a_preset_over_a_private_connectors_tool_is_asked_as_the_preset() -> None:
     async def body() -> None:
         with bound_caller_identity("alice"):
-            await preset_ops.create_preset(
+            await create_preset(
                 name="over", base_tool=SEARCH, description="d", fixed_kwargs={}, extensions=[], output_schema=None
             )
-            await preset_ops.share_preset("over", ["bob"])
+            await share_preset("over", ["bob"])
         with bound_caller_identity("bob"):
             assert await _reached("over", SEARCH) == {"over"}
 

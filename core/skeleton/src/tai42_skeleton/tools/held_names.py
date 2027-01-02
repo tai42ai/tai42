@@ -25,7 +25,7 @@ from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplate
 from tai42_kit.ownership import held_name_gone
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.ownership import check_act, check_principal_act
+from tai42_skeleton.ownership.check import check_act, check_principal_act
 from tai42_skeleton.tools.binding.errors import UnreachedToolError
 from tai42_skeleton.tools.stage_frames import current_record_frames
 

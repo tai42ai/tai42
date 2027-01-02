@@ -16,8 +16,9 @@ from typing import Any
 import pytest
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from tai42_contract.app.responses import OpaqueJson
+from tai42_contract.app.facets.routing import RouteAction
 from tai42_contract.doors import DoorDeclaration
+from tai42_contract.responses import OpaqueJson
 from tai42_kit.doors import register_door
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import verifier as verifier_module
@@ -26,7 +27,6 @@ from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.core_doors import declare_core_doors
 from tai42_skeleton.app.route_registry.metadata import CORE_OWNER
 from tai42_skeleton.app.route_registry.registry import RouteRegistry
-from tai42_skeleton.app.route_registry.route_action import RouteAction
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 
 pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]

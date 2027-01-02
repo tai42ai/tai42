@@ -81,7 +81,6 @@ class Manifest(ManifestContract):
     tools_map: dict[str, ToolsConfig] = Field(default_factory=dict, exclude=True)
     agents_map: dict[str, AgentsConfig] = Field(default_factory=dict, exclude=True)
     mcp_map: dict[str, TaiMCPConfig] = Field(default_factory=dict, exclude=True)
-    tools_module_title_map: dict[str, str] = Field(default_factory=dict, exclude=True)
 
     # Derived include/exclude sets per config key, frozen to match the contract's
     # ``dict[str, frozenset[str]]`` shape. Always built in ``model_post_init``,
@@ -126,7 +125,6 @@ class Manifest(ManifestContract):
             self.mcp_map,
         ) = self._build_map(self.mcp, key="title")
         self._rebuild_tools_and_extensions()
-        self.tools_module_title_map = {cfg.module: cfg.title for cfg in self.tools}  # pyright: ignore[reportIncompatibleVariableOverride] - built from the ``tools`` rows, never None
 
     def _rebuild_tools_and_extensions(self) -> None:
         # Rebuild ``tools_list`` (union of the include lists across tools + mcp)

@@ -15,14 +15,12 @@ import pytest
 from tai42_contract.accounts import OwnedChoice
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.tools import ReferenceHolder
-from tai42_kit.clients import client_ctx
 from tests._store_sql import execute_store_sql
 
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.access_control import principal_lifecycle
 from tai42_skeleton.app import instance
 from tai42_skeleton.db.transactions import skeleton_transaction
-from tai42_skeleton.operations import OperationFailedError
+from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.holders import JudgedConfig
 from tai42_skeleton.operations.presets import rename as rename_door
 from tai42_skeleton.operations.presets.displace import displace_record
@@ -172,7 +170,6 @@ async def stored_preset(acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch) 
     async def no_setting_names_one(_op_name: str) -> JudgedConfig:
         return await JudgedConfig.build(await StoredPresets.read(), {}, {})
 
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     monkeypatch.setattr(principal_end, "live_judged_config", no_setting_names_one)
     instance.app.ownership.register(preset_registration())
     name = f"relay_{uuid.uuid4().hex[:8]}"

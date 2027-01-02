@@ -19,8 +19,9 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from tai42_contract.interactions.models import MediaItem, MediaKind
+from tai42_kit.model_refusals import refusals_text
 
 # Caps on a template's component parameters, per Meta's template-message API.
 # ``TEMPLATE_BUTTONS_MAX`` bounds the buttons component; ``TEMPLATE_PARAM_MAX_CHARS`` bounds one
@@ -134,8 +135,12 @@ def parse_template_parameters(parameters: dict[str, Any] | None) -> WhatsAppTemp
     """Parse the opaque ``ChannelTemplate.parameters`` into this channel's typed model.
 
     ``None`` means the template takes no runtime arguments. A parameter shape this channel could not
-    map raises ``pydantic.ValidationError`` / ``ValueError``.
+    map raises ``ValueError`` naming each refused field and the rule it breaks, never its value.
     """
     if parameters is None:
         return WhatsAppTemplateParameters()
-    return WhatsAppTemplateParameters.model_validate(parameters)
+    try:
+        return WhatsAppTemplateParameters.model_validate(parameters)
+    except ValidationError as exc:
+        # The model's own error quotes the value.
+        raise ValueError(refusals_text(WhatsAppTemplateParameters, exc, given=parameters)) from None

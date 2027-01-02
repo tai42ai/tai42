@@ -20,8 +20,8 @@ from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnersh
 
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.states.context import state_context
-from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import gate as gate_module
+from tai42_skeleton.states.service.service import StatesService
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.live_principals import every_owner_live

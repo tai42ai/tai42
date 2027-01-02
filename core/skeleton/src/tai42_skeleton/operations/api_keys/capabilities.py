@@ -8,8 +8,9 @@ from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.role_surface import served_role_body
 from tai42_skeleton.access_control.roles import role_store
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.operations import ForbiddenError, operation
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import ForbiddenError
 from tai42_skeleton.operations.response_models.api_keys import MintCapabilities, RoleDefinitionList
 
 
@@ -46,7 +47,7 @@ async def list_roles() -> list[dict[str, Any]]:
     require_admin(caller)
     from tai42_kit.db import component_store_configured
 
-    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
     if not component_store_configured(SKELETON_COMPONENT):
         return []

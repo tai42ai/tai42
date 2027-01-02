@@ -16,8 +16,7 @@ from tai42_contract.manifest import ApiToolsConfig
 
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest.curated_operation import CuratedOperation, KeptOut
-from tai42_skeleton.operations import OperationRegistry, operation
-from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.projection import (
     curated_operation,
@@ -25,6 +24,7 @@ from tai42_skeleton.operations.projection import (
     project_operations,
     refuse_curation_naming_no_face,
 )
+from tai42_skeleton.operations.registry import OperationRegistry
 
 from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._fakes.served_routes import routes_serving, routes_serving_every_operation_of

@@ -28,9 +28,9 @@ from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel, PrincipalId
 from tai42_contract.record_target import NON_TOOL_TARGET_NOUNS, refuse_another_targets_members
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.sessions.inputs import SessionInput
 from tai42_contract.states import StateBinding, StateSubject
-from tai42_contract.tools.retry import RetryLevel, ToolRetry
 
 SCHEDULE_LIST_TOOL: Final = "backend_list_schedules"
 SCHEDULE_GET_TOOL: Final = "backend_get_schedule"

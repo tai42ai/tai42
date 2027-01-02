@@ -21,7 +21,7 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.app.server import TaiMCP
-from tai42_skeleton.states.service import state_context
+from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.builtin import states as builtin_states
 from tai42_skeleton.tools.state_binding import RunAttach, _Owners, run_attaches
 from tai42_skeleton.tools.state_binding import _resolve_subject as binding_subject

@@ -14,7 +14,6 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_SUCCEEDED,
     ChainedResume,
     DeferredBinding,
-    DeliveryAddress,
     RunDoor,
     RunEnd,
     RunFailed,
@@ -25,7 +24,7 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateAttach, StateBinding, StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import RunDelivery, get_run_delivery_id, run_delivery
+from tai42_contract.tools import DeliveryAddress, RunDelivery, get_run_delivery_id, run_delivery
 
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder, waiter_doors

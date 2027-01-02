@@ -20,7 +20,7 @@ import pytest
 from tai42_kit.process_lock import ProcessLock
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.config.errors import OrphanEnvWriteError
 from tai42_skeleton.config.service.exclusion import write_exclusion
 from tai42_skeleton.config.service.results import ApplyResult, ProfileApplyOutcome

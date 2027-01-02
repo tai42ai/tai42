@@ -30,8 +30,8 @@ from tai42_contract.accounts import (
 )
 from tai42_contract.accounts.models import SessionRevocation
 
-from tai42_skeleton.operations import ForbiddenError
 from tai42_skeleton.operations import members as members_ops
+from tai42_skeleton.operations.errors import ForbiddenError
 
 from .._fakes.resolved_caller import resolve_caller_as_admin, resolve_caller_as_editor
 from .._process_app import record_active_auth_provider

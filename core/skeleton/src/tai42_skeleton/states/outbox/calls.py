@@ -10,7 +10,7 @@ import threading
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
-    from tai42_contract.tools import RetryLevel
+    from tai42_contract.retry import RetryLevel
 
 
 class DeferredCallNotStartedError(Exception):

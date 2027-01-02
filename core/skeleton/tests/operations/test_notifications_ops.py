@@ -46,16 +46,11 @@ from tests._fakes.addressing_channels import NotifyRecordingChannel
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.channels import notifications_sink
-from tai42_skeleton.operations import (
-    BadRequestError,
-    ForbiddenError,
-    NotSupportedError,
-    OperationRegistry,
-    UpstreamError,
-    operation_metadata_of,
-)
 from tai42_skeleton.operations import notifications as notifications_ops
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError, ForbiddenError, NotSupportedError, UpstreamError
 from tai42_skeleton.operations.projection import _make_tool, project_operations
+from tai42_skeleton.operations.registry import OperationRegistry
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.caller_identity import bound_caller_identity

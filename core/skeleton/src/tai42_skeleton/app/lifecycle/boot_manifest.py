@@ -5,7 +5,7 @@ import os
 
 from tai42_kit.utils.data.env_markers import scan_env_marker_refs
 
-from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.bus.models import WorkerKind
 from tai42_skeleton.app.lifecycle.config_reload import stored_env
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.manifest import Manifest

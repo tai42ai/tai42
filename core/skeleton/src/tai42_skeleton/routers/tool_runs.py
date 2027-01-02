@@ -26,7 +26,9 @@ from __future__ import annotations
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.tool_runs.doors import get_run as _get_run_op
 from tai42_skeleton.operations.tool_runs.doors import list_tool_runs as _list_tool_runs_op
 from tai42_skeleton.operations.tool_runs.doors import submit_run as _submit_run_op

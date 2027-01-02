@@ -17,7 +17,8 @@ from typing import Any
 import pytest
 from tai42_contract.errors import ClientDisconnectedError
 
-from tai42_kit.clients import advance_client_epoch, drain_epoch
+from tai42_kit.client_epoch import advance_client_epoch
+from tai42_kit.clients import drain_epoch
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 

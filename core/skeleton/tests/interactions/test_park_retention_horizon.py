@@ -14,9 +14,9 @@ from typing import Literal
 
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
-from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow, mint_callback_ticket
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.interactions.store.ttl import _key_ttl
 
 from .._deployment_settings import set_public_base_url

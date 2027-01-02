@@ -19,11 +19,11 @@ from tai42_kit.utils.data import dump_manifest
 from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.marketplace.installer import Installer
 from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED
-from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations import config as config_ops
 from tai42_skeleton.operations import marketplace as marketplace_ops
 from tai42_skeleton.operations import tool_extensions as tool_extension_ops
 from tai42_skeleton.operations.backup import import_backup
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.manifest import api_tools as api_tools_ops
 from tai42_skeleton.operations.manifest import runtime as runtime_ops
 from tai42_skeleton.operations.manifest import secret_env as secret_env_ops

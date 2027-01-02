@@ -17,9 +17,8 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 
-from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import store as store_module
-from tai42_skeleton.interactions.store import KillDue
+from tai42_skeleton.interactions.store import InteractionStore, KillDue
 
 from .conftest import text_request
 

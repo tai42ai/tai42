@@ -16,7 +16,7 @@ from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _tool_error, _ToolOutcome
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.ownership import check_act
+from tai42_skeleton.ownership.check import check_act
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 

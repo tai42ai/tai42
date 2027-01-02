@@ -11,7 +11,7 @@ import httpx
 import pytest
 from click.testing import Result
 from pydantic import TypeAdapter
-from tai42_contract.tools import ToolRetry
+from tai42_contract.retry import ToolRetry
 from typer.main import get_command
 
 from tai42_cli.commands import model

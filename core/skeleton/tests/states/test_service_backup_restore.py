@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from tai42_contract.states.errors import SubjectRefusedError
 
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .fake_service_store import _ORIGIN, _STATE, fake_store_of
 

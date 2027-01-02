@@ -103,6 +103,6 @@ class SettingsProfileStoreView(SettingsProfileStore):
 
 def settings_profile_store() -> SettingsProfileStoreView:
     """Build the active settings-profile view over the generic versioned-document store."""
-    from tai42_skeleton.versioning import versioned_store
+    from tai42_skeleton.versioning.store import versioned_store
 
     return SettingsProfileStoreView(versioned_store())

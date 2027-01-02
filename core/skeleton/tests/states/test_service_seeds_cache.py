@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from tai42_contract.ownership import RecordOutOfReachError
 
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .._fakes.states_gate import set_states_service_gate
 from .fake_service_store import _STATE, _template_doc, fake_store_of

@@ -249,7 +249,7 @@ def test_the_channel_settings_read_their_own_prefix(monkeypatch: pytest.MonkeyPa
 def test_boot_refuses_an_unknown_name_in_the_stored_env_of_a_non_file_manager(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tai42_skeleton.app.bus import WorkerKind
+    from tai42_skeleton.app.bus.models import WorkerKind
     from tai42_skeleton.app.instance import app
     from tai42_skeleton.manifest import Manifest
 

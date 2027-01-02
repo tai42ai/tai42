@@ -25,12 +25,13 @@ from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app.interval_lock import take_interval_lock
 from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.ended import deadline_passed_unwritten
 from tai42_skeleton.sessions.idle import idle_by_record
 from tai42_skeleton.sessions.settings import sessions_settings
-from tai42_skeleton.sessions.store import RECORD_COLUMNS, record_of, sessions_read
+from tai42_skeleton.sessions.store import RECORD_COLUMNS, record_of
 from tai42_skeleton.sessions.writes import session_write
 
 logger = logging.getLogger(__name__)
@@ -45,13 +46,13 @@ async def _walk_lock(interval: int) -> bool:
 
 
 async def _sessions() -> list[SessionRecord]:
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_WALK_SQL)
         return [record_of(row) for row in await cursor.fetchall()]
 
 
 async def _pending_kinds(session_id: str) -> set[str]:
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_PENDING_SQL, (session_id,))
         return {row[0] for row in await cursor.fetchall()}
 

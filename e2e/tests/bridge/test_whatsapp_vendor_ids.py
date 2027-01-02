@@ -163,7 +163,10 @@ async def test_a_send_meta_refuses_for_the_id_stops_with_metas_error(
     fake.calls.answers["messages", token] = VendorAnswer(refusal, 400)
 
     text, template = uniq("id-text"), uniq("id-template")
-    for marker, content in ((text, {}), (template, {"template": {"name": template, "language": "en_US"}})):
+    for kind, marker, content in (
+        ("text", text, {}),
+        ("template", template, {"template": {"name": template, "language": "en_US"}}),
+    ):
         refused = await call_as(
             bridge.stack,
             bridge.root_token,
@@ -171,8 +174,8 @@ async def test_a_send_meta_refuses_for_the_id_stops_with_metas_error(
             {"message": marker, "channel": "whatsapp", "recipient": user_id, **content},
             port=bridge.stack.port_a,
         )
-        assert f"WhatsApp rejected the send: HTTP 400: code=131062 type='OAuthException' message='{_REFUSED}'" in (
-            refusal_text(refused)
-        )
+        said = f"WhatsApp rejected the {kind} message: HTTP 400: code=131062 type='OAuthException'"
+        assert said in refusal_text(refused)
+        assert _REFUSED not in refusal_text(refused)
         (tried,) = [call for call in fake.calls.named("messages", token) if marker in json.dumps(call.payload)]
         assert tried.payload["recipient"] == user_id

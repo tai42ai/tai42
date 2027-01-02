@@ -19,11 +19,10 @@ from unittest.mock import Mock
 import pytest
 from redis.asyncio import Redis
 
-from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.settings import interactions_settings
-from tai42_skeleton.interactions.store import KillTarget
+from tai42_skeleton.interactions.store import InteractionStore, KillTarget
 
 from .._fakes.configuration_race import Pause
 from .._interactions_store import configure_interactions_store

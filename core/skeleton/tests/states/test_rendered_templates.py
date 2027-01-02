@@ -38,9 +38,9 @@ from tai42_kit.states.template_jq import input_order
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.rendered import rendered_digest
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 from tai42_skeleton.template.resource_manager import ResourceManager
 from tai42_skeleton.template.settings import TemplateCacheSettings
 from tai42_skeleton.template.stored_uses import TextHolder

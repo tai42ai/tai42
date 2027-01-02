@@ -146,7 +146,7 @@ async def test_boot_gate_checks_the_chain(
 
 
 def test_migrate_without_a_manifest_names_the_distribution(hook_plugin: _hook_editable.HookInstall) -> None:
-    from tai42_skeleton.db import discover_plugin_chains
+    from tai42_skeleton.db.discovery import discover_plugin_chains
 
     discovery = discover_plugin_chains()
 
@@ -210,7 +210,7 @@ def test_doctor_schema_probe_passes_and_names_the_distribution(
 def test_migrate_with_a_manifest_loading_the_plugin_applies_its_chain(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hook_plugin: _hook_editable.HookInstall
 ) -> None:
-    from tai42_skeleton.db import discover_plugin_chains
+    from tai42_skeleton.db.discovery import discover_plugin_chains
 
     _persist_manifest_loading_the_plugin(monkeypatch, tmp_path)
 
@@ -226,7 +226,7 @@ def test_migrate_with_a_manifest_loading_the_plugin_applies_its_chain(
 def test_hook_served_library_is_named_and_contributes_no_chain(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shape: str
 ) -> None:
-    from tai42_skeleton.db import discover_plugin_chains
+    from tai42_skeleton.db.discovery import discover_plugin_chains
 
     install = _hook_editable.lay_out(tmp_path, shape, spec_text=None, requires_contract=None)
     _hook_editable.activate(monkeypatch, install)
@@ -240,7 +240,7 @@ def test_hook_served_library_is_named_and_contributes_no_chain(
 def test_hook_served_library_the_manifest_loads_is_not_named(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shape: str
 ) -> None:
-    from tai42_skeleton.db import discover_plugin_chains
+    from tai42_skeleton.db.discovery import discover_plugin_chains
 
     install = _hook_editable.lay_out(tmp_path, shape, spec_text=None, requires_contract=None)
     _hook_editable.activate(monkeypatch, install)

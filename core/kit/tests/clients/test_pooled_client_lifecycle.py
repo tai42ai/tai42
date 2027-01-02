@@ -12,7 +12,8 @@ import contextvars
 import pytest
 from tai42_contract.errors import ClientDisconnectedError
 
-from tai42_kit.clients import ClientSettings, PooledClient, advance_client_epoch, client_ctx
+from tai42_kit.client_epoch import advance_client_epoch
+from tai42_kit.clients import ClientSettings, PooledClient, client_ctx
 from tai42_kit.clients.base import _shutdown_all_clients
 from tai42_kit.time_testing import park_until, wait_reached
 

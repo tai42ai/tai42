@@ -8,9 +8,8 @@ from tests._route_generations import ProbeRoute, record_route
 
 from tai42_skeleton.app.route_registry.registry import RouteRegistry
 from tai42_skeleton.app.route_registry.route_action import derive_route_action
-from tai42_skeleton.operations import OperationRegistry
 from tai42_skeleton.operations.adapter import attach_operation_route
-from tai42_skeleton.operations.registry import OperationMetadata
+from tai42_skeleton.operations.registry import OperationMetadata, OperationRegistry
 
 
 def routes_serving(*operations: OperationMetadata) -> RouteRegistry:

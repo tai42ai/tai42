@@ -16,8 +16,8 @@ from tai42_skeleton.app.build import build_app
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.states import backup as backup_mod
 from tai42_skeleton.states.backup import import_states
-from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files

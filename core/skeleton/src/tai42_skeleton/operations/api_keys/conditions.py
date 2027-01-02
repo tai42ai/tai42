@@ -7,15 +7,16 @@ from typing import Any
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM, acting_principal
 from tai42_contract.access_control.models import AccessCondition, JqAuthContext
 from tai42_contract.template import TemplateRenderError
-from tai42_kit.utils.data import JqProgramError, current_user_of_record
+from tai42_kit.utils.data import JqProgramError
 from tai42_kit.utils.data.jq_library_provider import bound_view
-from tai42_kit.utils.data.jq_util import compile_check
+from tai42_kit.utils.data.jq_util import compile_check, current_user_of_record
 
 from tai42_skeleton.access_control.api_key_lifecycle import refuse_empty_render
 from tai42_skeleton.access_control.policy import ConditionVerdict, PolicyEnforcer, render_condition
 from tai42_skeleton.authz.identity import acting_account
-from tai42_skeleton.operations import BadRequestError, operation
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.response_models.api_keys import ConditionCheckResult
 
 from .models import ConditionValidation

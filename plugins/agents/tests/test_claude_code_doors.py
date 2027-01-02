@@ -13,7 +13,8 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.agent_kinds import AgentKind
 from tai42_skeleton.app.error_envelope import install_error_handlers
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.sessions import template_validation, validate_agent
 from tai42_skeleton.sessions.connection_entries import connection_entries_of
 from tai42_skeleton.sessions.kind_reads import KindDeclarationError, read_engine_hosts

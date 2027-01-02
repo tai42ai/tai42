@@ -11,8 +11,8 @@ from pydantic import TypeAdapter
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.errors import BadRequestError
 
 
 def read_edit_extensions(present: bool, value: Any) -> Any:

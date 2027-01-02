@@ -41,9 +41,9 @@ from tai42_contract.states.errors import (
 from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import ConflictError, NotFoundError, NotSupportedError, ValidationRejectedError
 from tai42_skeleton.operations._paging import cursor_refusal
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.errors import ConflictError, NotFoundError, NotSupportedError, ValidationRejectedError
 
 # The machine-readable code the states OFF refusal carries; the message is the store's own.
 NOT_CONFIGURED_CODE = "states-not-configured"

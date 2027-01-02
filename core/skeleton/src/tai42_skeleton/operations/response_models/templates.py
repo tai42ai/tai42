@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, model_validator
-from tai42_contract.app.responses import FanoutSummary
+from tai42_contract.responses import FanoutSummary
 
 from tai42_skeleton.operations.response_models.storage import StoredBinaryEntry, StoredDocumentEntry, StoredTextEntry
 

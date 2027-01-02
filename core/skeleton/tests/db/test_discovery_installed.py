@@ -60,7 +60,7 @@ def _lay_out_on_path(monkeypatch: pytest.MonkeyPatch, site: Path, **lay_out: Any
 
 
 def test_installed_plugin_not_named_by_the_manifest_is_discovered(installed_site: Path) -> None:
-    from tai42_skeleton.db import discover_plugin_chains
+    from tai42_skeleton.db.discovery import discover_plugin_chains
 
     discovery = discover_plugin_chains()
 
@@ -73,7 +73,7 @@ def test_one_metadata_read_serves_the_installed_scan_and_the_manifest_route(
     monkeypatch: pytest.MonkeyPatch, installed_site: Path
 ) -> None:
     from tai42_skeleton.config import ConfigManagerFactory
-    from tai42_skeleton.db import discover_plugin_chains
+    from tai42_skeleton.db.discovery import discover_plugin_chains
 
     monkeypatch.setattr(ConfigManagerFactory, "create", lambda: _ManifestLoadingThePlugin())
     real_distributions = importlib.metadata.distributions
@@ -98,7 +98,7 @@ _UNKNOWN_KEY_SPEC = _chain_plugin.spec_yaml(migrations_component=None) + "future
 def test_unreadable_spec_of_a_plugin_for_another_contract_names_the_declared_range(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from tai42_skeleton.db import discover_plugin_chains
+    from tai42_skeleton.db.discovery import discover_plugin_chains
 
     _lay_out_on_path(monkeypatch, tmp_path / "site", spec_text=_UNKNOWN_KEY_SPEC, requires_contract=">=999")
 
@@ -113,7 +113,7 @@ def test_unreadable_spec_of_a_plugin_for_another_contract_names_the_declared_ran
 def test_unreadable_spec_of_a_plugin_in_the_layer_names_the_declared_range(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from tai42_skeleton.db import discover_plugin_chains
+    from tai42_skeleton.db.discovery import discover_plugin_chains
     from tai42_skeleton.marketplace.environments.layout import layer_site_dirs
 
     plugins_dir = tmp_path / "plugins"
@@ -161,7 +161,7 @@ def test_layer_only_plugin_gets_the_snapshot_verdict_on_the_manifest_route(
 def test_unreadable_spec_of_a_compatible_plugin_names_the_parse_fault(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from tai42_skeleton.db import discover_plugin_chains
+    from tai42_skeleton.db.discovery import discover_plugin_chains
 
     _lay_out_on_path(monkeypatch, tmp_path / "site", spec_text=_UNKNOWN_KEY_SPEC, requires_contract=">=0.1,<1000")
 
@@ -191,7 +191,7 @@ def test_boot_snapshot_names_a_distribution_recording_no_name(monkeypatch: pytes
 def test_migrate_discovery_names_a_distribution_recording_no_name(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from tai42_skeleton.db import discover_plugin_chains
+    from tai42_skeleton.db.discovery import discover_plugin_chains
 
     dist_info = _put_nameless_dist_info_on_path(monkeypatch, tmp_path / "site")
 
@@ -239,7 +239,7 @@ def _lay_out_server_package(plugins_dir: Path, python: str | None = None) -> Pat
 
 
 def test_a_server_package_s_chain_is_discovered_from_its_own_environment(plugins_dir: Path) -> None:
-    from tai42_skeleton.db import discover_all_migration_chains
+    from tai42_skeleton.db.discovery import discover_all_migration_chains
 
     package = _lay_out_server_package(plugins_dir)
 
@@ -249,7 +249,7 @@ def test_a_server_package_s_chain_is_discovered_from_its_own_environment(plugins
 
 
 def test_a_server_package_built_by_an_older_python_is_discovered_from_its_own_site_dir(plugins_dir: Path) -> None:
-    from tai42_skeleton.db import discover_all_migration_chains
+    from tai42_skeleton.db.discovery import discover_all_migration_chains
 
     older = "3.11" if sys.version_info[:2] == (3, 12) else "3.12"
     package = _lay_out_server_package(plugins_dir, older)
@@ -264,7 +264,7 @@ def test_a_server_package_also_on_the_search_path_is_read_from_its_environment(
 ) -> None:
     # The image holds the package at one version (one chain file); its server environment, which
     # runs it, holds another (two files): the chain discovered is the one that runs.
-    from tai42_skeleton.db import discover_all_migration_chains
+    from tai42_skeleton.db.discovery import discover_all_migration_chains
 
     _lay_out_on_path(monkeypatch, tmp_path / "site", spec_text=_chain_plugin.server_spec_yaml())
     package = _lay_out_server_package(plugins_dir)
@@ -275,7 +275,7 @@ def test_a_server_package_also_on_the_search_path_is_read_from_its_environment(
 
 
 def test_a_server_environment_without_its_package_fails_migrate_discovery(plugins_dir: Path) -> None:
-    from tai42_skeleton.db import discover_all_migration_chains
+    from tai42_skeleton.db.discovery import discover_all_migration_chains
     from tai42_skeleton.marketplace.environments.layout import server_dir
 
     _server_build(plugins_dir)

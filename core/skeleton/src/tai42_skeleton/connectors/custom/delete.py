@@ -7,7 +7,7 @@ from tai42_contract.ownership import OwnershipAct
 
 from tai42_skeleton.connectors.custom.ownership import stored_connector
 from tai42_skeleton.connectors.custom.removal import _remove, _settle
-from tai42_skeleton.ownership import owners_write
+from tai42_skeleton.ownership.owner_write import owners_write
 
 
 async def delete_connector(connector_id: str) -> int:

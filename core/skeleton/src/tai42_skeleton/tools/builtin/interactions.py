@@ -17,7 +17,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerMismatchPolicy, AskAnswer, SuspendedInteraction
 from tai42_contract.tools import TOOL_META_PAUSES
 
-from tai42_skeleton.interactions import ask as _ask
+from tai42_skeleton.interactions.helper import ask as _ask
 from tai42_skeleton.operations.interactions import answer_interaction
 from tai42_skeleton.tools.tool_errors import refusals_as_tool_errors
 

@@ -14,7 +14,7 @@ from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, Ownership
 from tai42_kit.ownership import whole_store_registration
 
 from tai42_skeleton.app.ownership_facet import OwnershipFacet
-from tai42_skeleton.ownership import OwnershipRegistry
+from tai42_skeleton.ownership.registry import OwnershipRegistry
 
 
 class FixtureRecord(OwnedRecord):

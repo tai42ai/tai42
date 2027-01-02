@@ -31,6 +31,8 @@ from tai42_contract.errors import CallerFacingError
 from tai42_contract.ownership import OwnedRecord, OwnershipAct, RecordDisabledError
 from tai42_kit.registry import StagedGeneration
 
+from tai42_skeleton.connectors.custom.reach import disabled_connectors, permitted_connectors
+
 logger = logging.getLogger(__name__)
 
 # Code-side mirror of the connector_category seed rows in the init SQL.
@@ -239,9 +241,6 @@ async def _custom_permitting(
     custom = _custom_connectors()
     if not custom:
         return {}
-    # Imported here: it loads the tools package, whose load reads this package's root, which loads this module.
-    from tai42_skeleton.connectors.custom.reach import permitted_connectors
-
     permitted = await permitted_connectors(principal, act, records=records)
     return {connector_id: entry for connector_id, entry in custom.items() if connector_id in permitted}
 
@@ -322,9 +321,6 @@ async def connector_refusals(
     custom = refusals.keys() & _custom_connectors().keys()
     if not custom:
         return refusals
-    # Imported here: it loads the tools package, whose load reads this package's root, which loads this module.
-    from tai42_skeleton.connectors.custom.reach import disabled_connectors
-
     return refusals | await disabled_connectors(custom, principal, act)
 
 

@@ -18,9 +18,10 @@ from tai42_contract.connectors.call import call_connection
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.connectors.providers import ConnectorCardinality
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import StateAttach, StateBinding, StateUpdate
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import ClientToolError, RetryLevel
+from tai42_contract.tools import ClientToolError
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.connectors.providers import registry

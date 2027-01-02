@@ -66,7 +66,7 @@ class StatesFacet(_Facet):
 
     The door-agnostic record substrate every door and tool reads and writes a subject's document
     through, plus the template/attach lifecycle and the consumer/seed/attach-validator seams.
-    Forwards to the app's shared :class:`~tai42_skeleton.states.service.StatesService` and its
+    Forwards to the app's shared :class:`~tai42_skeleton.states.service.service.StatesService` and its
     registries; the write chokepoint completes provenance and the gate refuses 501 while the
     store is unbound.
     """

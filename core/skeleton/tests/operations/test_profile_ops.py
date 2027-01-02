@@ -28,8 +28,9 @@ from tai42_skeleton.config.deployment_env import fleet_deployment_ownership
 from tai42_skeleton.config.service.results import ProfileApplyOutcome
 from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, versioning_gate
 from tai42_skeleton.operations import settings_profiles as profile_ops
+from tai42_skeleton.operations import versioning_gate
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.settings_profiles.store import SettingsProfileStoreView
 
 from .._deployment_env import recapture_deployment_env
@@ -422,7 +423,7 @@ def _apply_outcome(
     *, writer_needs: bool, recycle: RecycleReport | None = None, span_release_error: str | None = None
 ) -> ProfileApplyOutcome:
     """An apply whose ``backend-1`` (and, when ``writer_needs``, the applier) reported TAI_X moved."""
-    from tai42_skeleton.app.bus import FleetResult, WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import FleetResult, WorkerIdentity, WorkerKind
     from tai42_skeleton.config.recycle_policy import RecycleDecision, RecycleReason, ReportedKeys
 
     decision = RecycleDecision(

@@ -30,7 +30,7 @@ from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.access_control.setup_recovery import SetupRecoveryError, recover_owner_key
 from tai42_skeleton.cli.native.host_boot import deployment, run_host_command
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.operations.errors import operator_message
 from tai42_skeleton.settings.cache import manifest_path as default_manifest_path
 

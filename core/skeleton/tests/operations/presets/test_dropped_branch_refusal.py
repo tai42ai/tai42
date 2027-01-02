@@ -12,8 +12,10 @@ from typing import Any
 import pytest
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import ConflictError
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.presets.read import preset_referees
+from tai42_skeleton.operations.presets.validate import validate_version
+from tai42_skeleton.operations.presets.versions import rollback_preset, save_version
 
 from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.served_holders import serve_hook, serve_schedule, serve_states
@@ -24,7 +26,7 @@ _NAMES_THE_BRANCH = {"plan": {"steps": [{"id": "s1", "tool": "p_exta"}]}}
 
 async def _p_with_a_branch_from_version_2() -> None:
     await _create("p", fixed_kwargs={"units": "good"})
-    await preset_ops.save_version(name="p", extensions=[["exta"]])
+    await save_version(name="p", extensions=[["exta"]])
 
 
 async def _preset_uses_it(monkeypatch: pytest.MonkeyPatch) -> str:
@@ -78,15 +80,15 @@ def test_a_version_without_a_branch_still_used_is_refused_at_every_door(
             not_saved = f"preset 'p' cannot be saved — the new version drops 'p_exta' — {told}"
 
             with pytest.raises(ConflictError) as saved:
-                await preset_ops.save_version(name="p", extensions=[])
+                await save_version(name="p", extensions=[])
             assert saved.value.message == not_saved
             with pytest.raises(ConflictError) as saved_in_process:
                 await _facet_save()
             assert saved_in_process.value.message == not_saved
-            verdict = await preset_ops.validate_version(name="p", extensions=[])
+            verdict = await validate_version(name="p", extensions=[])
             assert (verdict["valid"], verdict["error"]) == (False, not_saved)
             with pytest.raises(ConflictError) as rolled_back:
-                await preset_ops.rollback_preset(name="p", version=1)
+                await rollback_preset(name="p", version=1)
             assert rolled_back.value.message == (
                 f"preset 'p' cannot be rolled back to version 1 — that version drops 'p_exta' — {told}"
             )
@@ -107,7 +109,7 @@ def test_a_branch_nothing_uses_is_dropped_while_the_preset_and_its_other_branch_
             await _create("q", base_tool="plan_tool", fixed_kwargs={"plan": {"refs": ["p", "p_exta"]}})
             serve_hook(monkeypatch, "p", {})
 
-            await preset_ops.save_version(name="p", extensions=[["exta"]])
+            await save_version(name="p", extensions=[["exta"]])
 
             assert await instance.app.tools.has_tool("p_exta")
             assert not await instance.app.tools.has_tool("p_extb")
@@ -121,10 +123,10 @@ def test_a_stored_state_record_of_the_branch_does_not_refuse_the_save(monkeypatc
         async with instance.app.app_context(_manifest()):
             await _p_with_a_branch_from_version_2()
             serve_states(monkeypatch, "p_exta", records=2, waiting=[])
-            held = await preset_ops.preset_referees(name="p", action="delete")
+            held = await preset_referees(name="p", action="delete")
             assert [holder["summary"] for holder in held["holders"]] == ["2 state records under target tool/p_exta"]
 
-            await preset_ops.save_version(name="p", extensions=[])
+            await save_version(name="p", extensions=[])
 
             assert not await instance.app.tools.has_tool("p_exta")
 
@@ -139,7 +141,7 @@ def test_a_user_of_the_branch_the_caller_may_not_read_is_told_as_a_count() -> No
             await _preset("bob", "bobs-own", "p_exta")
 
             with bound_caller_identity("alice"), pytest.raises(ConflictError) as refused:
-                await preset_ops.save_version(name="p", extensions=[])
+                await save_version(name="p", extensions=[])
             assert refused.value.message == (
                 "preset 'p' cannot be saved — the new version drops 'p_exta' — held by:\n"
                 "- preset: 1 you may not read\n"

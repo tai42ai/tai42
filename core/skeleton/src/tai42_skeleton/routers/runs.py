@@ -29,12 +29,9 @@ from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
-from tai42_skeleton.operations import (
-    PayloadTooLargeError,
-    operation_metadata_of,
-    register_operation_route,
-)
-from tai42_skeleton.operations.adapter import ParseRefusalError, parse_query
+from tai42_skeleton.operations.adapter import ParseRefusalError, parse_query, register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import PayloadTooLargeError
 from tai42_skeleton.operations.response_models.runs import RunView
 from tai42_skeleton.operations.runs import RunsFilterQuery, export_run_views
 from tai42_skeleton.operations.runs import list_runs as _list_runs_op

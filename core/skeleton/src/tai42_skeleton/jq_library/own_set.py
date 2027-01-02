@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from tai42_contract.ownership import OwnershipAct, created_ownership
 from tai42_contract.states.ownership import JQ_LIBRARY_FILE_KIND
 
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.jq_library.places import uploaded_file_id
 from tai42_skeleton.jq_library.store import JqLibraryFile, list_library_files, write_library_files
 from tai42_skeleton.jq_library.writes import (
@@ -17,9 +17,9 @@ from tai42_skeleton.jq_library.writes import (
     checked_library_write,
     rendered_library_files,
 )
-from tai42_skeleton.ownership import acting_owns, check_acts, creating_owner
+from tai42_skeleton.ownership.check import acting_owns, check_acts
 from tai42_skeleton.ownership.owner_write import records_held
-from tai42_skeleton.ownership.standing import read_owners_standing
+from tai42_skeleton.ownership.standing import creating_owner, read_owners_standing
 from tai42_skeleton.ownership.transfer_settle import settle_transfers_on
 
 __all__ = ["OwnSetWrite", "write_own_set"]

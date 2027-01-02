@@ -28,7 +28,7 @@ from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.core.settled_name import settle_name
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.presets.baked import baked_closest_to_base
 
 

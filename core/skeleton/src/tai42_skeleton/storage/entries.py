@@ -18,7 +18,7 @@ from typing import Any
 from tai42_contract.ownership import OwnershipAct
 from tai42_contract.storage import ObjectStat, Storage
 
-from tai42_skeleton.operations import BadRequestError, NotFoundError
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.operations.store_keys import checked_store_key
 from tai42_skeleton.operations.template_door import template_door

@@ -16,9 +16,12 @@ from tai42_skeleton.app.conversion_place_kinds import register_platform_conversi
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.media_formats import places
 from tai42_skeleton.media_formats.places import ConversionPlaceKind, conversion_place_kind
-from tai42_skeleton.operations import ConflictError, NotSupportedError
 from tai42_skeleton.operations import caller_view as caller_view_module
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.ownership import share_preset
+from tai42_skeleton.operations.presets.read import list_presets
+from tai42_skeleton.operations.presets.versions import save_version
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.live_principals import every_owner_live
@@ -74,7 +77,7 @@ def gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _create(name: str, base_tool: str = "read_document", **fields: Any) -> None:
     given = {"description": "d", "fixed_kwargs": {}, "extensions": [], "output_schema": None, **fields}
-    await preset_ops.create_preset(name=name, base_tool=base_tool, **given)
+    await create_preset(name=name, base_tool=base_tool, **given)
 
 
 async def _names(kind: ConversionPlaceKind) -> list[str]:
@@ -83,8 +86,8 @@ async def _names(kind: ConversionPlaceKind) -> list[str]:
 
 def test_the_kind_names_the_presets_own_list_and_save(presets: ConversionPlaceKind) -> None:
     assert presets.kind is PRESET_KIND
-    assert presets.list_operation is preset_ops.list_presets
-    assert presets.save_operation is preset_ops.save_version
+    assert presets.list_operation is list_presets
+    assert presets.save_operation is save_version
     assert presets.save_name_argument == "name"
 
 
@@ -117,11 +120,11 @@ async def test_the_list_holds_the_presets_the_caller_reads_with_their_active_lin
     async with instance.app.app_context(_MANIFEST):
         with bound_caller_identity("bob"):
             await _create("published", conversions=[_PDF_TO_TEXT])
-            await preset_ops.share_preset("published", ["alice"])
+            await share_preset("published", ["alice"])
             await _create("theirs")
         with bound_caller_identity("alice"):
             await _create("mine", conversions=[_PDF_TO_TEXT])
-            await preset_ops.save_version("mine", conversions=[_CSV_TO_TEXT])
+            await save_version("mine", conversions=[_CSV_TO_TEXT])
             await _create("plain")
 
             rows = await presets.list_in_reach()
@@ -197,7 +200,7 @@ async def test_a_preset_that_is_not_the_caller_s_and_a_name_none_holds_are_refus
     async with instance.app.app_context(_MANIFEST):
         with bound_caller_identity("bob"):
             await _create("published")
-            await preset_ops.share_preset("published", "*")
+            await share_preset("published", "*")
         stored = len(versioning_pg.versions)
 
         with bound_caller_identity("alice"):

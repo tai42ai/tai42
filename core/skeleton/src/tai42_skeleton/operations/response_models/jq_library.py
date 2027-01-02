@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pydantic import BaseModel, RootModel
-from tai42_contract.app.responses import FanoutSummary
+from tai42_contract.responses import FanoutSummary
 from tai42_contract.states.ownership import JqLibraryFileView
 
 

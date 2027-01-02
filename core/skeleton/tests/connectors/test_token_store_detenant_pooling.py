@@ -18,13 +18,17 @@ from __future__ import annotations
 
 import inspect
 import pathlib
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 from tai42_contract.connectors.store import ConnectorTokenStore
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
 
+import tai42_skeleton.connectors.store.connection_cache as connection_cache
 import tai42_skeleton.connectors.store.redis_pg as redis_pg
+import tai42_skeleton.db.pool as pool_module
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 
 from ._connections_pg import FakePg, FlakyRedis, stored, wire_store
@@ -41,7 +45,20 @@ def client_classes() -> list[type]:
 
 @pytest.fixture
 def fakes(monkeypatch, client_classes: list[type]) -> tuple[FlakyRedis, FakePg]:
-    return wire_store(monkeypatch, client_classes)
+    wired = wire_store(monkeypatch)
+    for module in (pool_module, connection_cache):
+        monkeypatch.setattr(module, "client_ctx", _recorded(module.client_ctx, client_classes))
+    return wired
+
+
+def _recorded(client_ctx: Callable[..., Any], classes: list[type]) -> Callable[..., Any]:
+    """``client_ctx``, the client class of each opening appended to ``classes``."""
+
+    def opening(client_cls: type, *args: Any, **kwargs: Any) -> Any:
+        classes.append(client_cls)
+        return client_ctx(client_cls, *args, **kwargs)
+
+    return opening
 
 
 # -- De-tenant ---------------------------------------------------------------

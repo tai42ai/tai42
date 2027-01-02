@@ -416,7 +416,7 @@ async def test_register_and_unregister_with_the_gate_off_need_no_gate_redis(inst
 async def test_the_operation_refuses_a_bad_slug_or_transport_for_every_door(install, slug, transport, named):
     # The projected MCP tool runs the operation directly, with no HTTP extractor in front:
     # the core's rule refuses it with the same typed 400.
-    from tai42_skeleton.operations import BadRequestError
+    from tai42_skeleton.operations.errors import BadRequestError
     from tai42_skeleton.operations.sub_mcp import register_sub_mcp
 
     with pytest.raises(BadRequestError, match=named) as excinfo:

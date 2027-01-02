@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING
 
 from tai42_kit.settings import fold_env_name
 
-from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
+from tai42_skeleton.app.bus.models import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
 from tai42_skeleton.app.bus_settings import fleet_env_names
 from tai42_skeleton.app.discarded_build import states_discarded_build
 from tai42_skeleton.app.instance import running_app

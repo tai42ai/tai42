@@ -13,14 +13,12 @@ from typing import Any
 import pytest
 from tai42_contract.presets.models import PresetBody
 from tai42_contract.states.models import CompletedOrigin, StateSubject
-from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.conversations.reply_texts import resolved_reply_texts
 from tai42_skeleton.routers.interactions.form_render import _render_form_page
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.store.store import PostgresStatesStore
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
 from ..._env_gated_tiers import require_real_pg
@@ -32,10 +30,9 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def name(monkeypatch: pytest.MonkeyPatch) -> str:
+async def name() -> str:
     """A name of this test's own, over the real skeleton and states tables."""
     require_real_pg("a json column's member order")
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     reset_all_settings()
     await apply_platform_chains()
     return f"form_{uuid.uuid4().hex[:12]}"

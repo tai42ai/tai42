@@ -227,7 +227,7 @@ class _ProbeFlows:
         self._states[flow_id] = "PUBLISHED"
 
     async def deprecate(self, flow_id: str) -> None:
-        await graph_call(self._number, f"{self._api_base_url}/{flow_id}/deprecate", {})
+        await graph_call(self._number, f"{self._api_base_url}/{flow_id}/deprecate", {}, asked="the flow deprecate")
         self._states[flow_id] = "DEPRECATED"
 
     async def delete(self, flow_id: str) -> None:
@@ -266,13 +266,13 @@ async def test_flow_list_page_shape_and_after_cursor_paging():
     number = await sending_number(None)
     url = f"{whatsapp_settings().api_base_url}/{number.waba_id}/flows"
 
-    first = (await graph_call(number, url, method="get")).json()
+    first = (await graph_call(number, url, asked="the flow list", method="get")).json()
     assert isinstance(first["data"], list)
     for item in first["data"]:
         assert {"id", "name", "status"} <= set(item)
     if "next" in first.get("paging", {}):
         after = first["paging"]["cursors"]["after"]
-        second = (await graph_call(number, url, method="get", params={"after": after})).json()
+        second = (await graph_call(number, url, asked="the flow list", method="get", params={"after": after})).json()
         assert isinstance(second["data"], list)
         assert {item["id"] for item in second["data"]}.isdisjoint({item["id"] for item in first["data"]})
 

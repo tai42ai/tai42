@@ -24,7 +24,6 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 from tests._route_generations import ProbeRoute, commit_generation
 
-import tai42_skeleton.conversations as conversations_package
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
@@ -34,6 +33,7 @@ from tai42_skeleton.authz.check import reset_tool_edge_verifier
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery_api as delivery_api_module
+from tai42_skeleton.conversations.turn import api_door, event_door
 from tai42_skeleton.conversations.turn import api_door as api_door_module
 from tai42_skeleton.conversations.turn import event_door as event_door_module
 from tai42_skeleton.conversations.turn.errors import UnauthenticatedApiCallerError
@@ -404,7 +404,7 @@ async def test_the_message_tool_hands_the_engine_the_quoted_message_id_as_it_is(
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     _seed_key(ac, "runner", ["conv-x"])
     recorder = _Recorder()
-    monkeypatch.setattr(conversations_package, "submit_api_message", recorder)
+    monkeypatch.setattr(api_door, "submit_api_message", recorder)
     quoted = "session-s-1-4"
 
     async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
@@ -434,7 +434,7 @@ async def test_the_http_door_and_the_tool_reach_the_same_verdict(ac, bound_app, 
     ac.add_policy("owner1", scopes=["*"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-owner1"})
 
     recorder = _Recorder()
-    monkeypatch.setattr(conversations_package, "submit_api_message", recorder)
+    monkeypatch.setattr(api_door, "submit_api_message", recorder)
 
     door_handler = _message_door_handler()
     routes = [Route("/api/conversations/{route_name}/messages", door_handler, methods=["POST"])]
@@ -484,7 +484,7 @@ async def test_a_minted_key_s_event_tool_reaches_the_thread_its_http_message_ope
     ac.add_policy("owner1", scopes=["*"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-owner1"})
 
     messages = _Recorder()
-    monkeypatch.setattr(conversations_package, "submit_api_message", messages)
+    monkeypatch.setattr(api_door, "submit_api_message", messages)
     event_principals: list[str | None] = []
 
     async def _record_event(route_name, submission, caller_principal, *, client_connected):
@@ -493,7 +493,7 @@ async def test_a_minted_key_s_event_tool_reaches_the_thread_its_http_message_ope
         event_principals.append(caller_principal)
         return ApiSubmitResult(message_id="e-1", thread_id="t-1", answer=None)
 
-    monkeypatch.setattr(conversations_package, "submit_event", _record_event)
+    monkeypatch.setattr(event_door, "submit_event", _record_event)
 
     door_handler = _message_door_handler()
     routes = [Route("/api/conversations/{route_name}/messages", door_handler, methods=["POST"])]

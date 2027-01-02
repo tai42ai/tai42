@@ -35,7 +35,6 @@ from tai42_contract.errors import CompletionOwedError
 from tai42_kit.access_control import registry
 from tai42_kit.clients.testing import client_ctx_yielding
 
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import management, policy_version, principal_lifecycle, role_surface
 from tai42_skeleton.access_control import roles as roles_module
 from tai42_skeleton.access_control import setup_gate as setup_gate_mod
@@ -43,9 +42,10 @@ from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.policy_store import AcPolicyStore, ac_policy_store
 from tai42_skeleton.access_control.settings import access_control_settings, setup_settings
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotSupportedError
 from tai42_skeleton.operations import setup as setup_ops
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotSupportedError
 from tai42_skeleton.operations.setup import setup_deployment
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.no_identity_provider import NoIdentityProvider

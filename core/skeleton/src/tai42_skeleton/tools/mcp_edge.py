@@ -31,6 +31,7 @@ from tai42_contract.interactions import (
 from tai42_contract.secrets import unwrap_secrets
 from tai42_kit.interactions.park_marker import carries_park_marker
 
+from tai42_skeleton.interactions.declined_submit import declined_submit_text
 from tai42_skeleton.tools.binding.door_call import ToolFailureNote
 from tai42_skeleton.tools.binding.errors import UnreachedToolError
 from tai42_skeleton.tools.binding.in_process_run import output_mapped
@@ -46,7 +47,7 @@ if TYPE_CHECKING:
     from tai42_contract.states import StateSubject
 
     from tai42_skeleton.app.server import TaiMCP
-    from tai42_skeleton.tools.binding import ToolBinding
+    from tai42_skeleton.tools.binding.facet import ToolBinding
     from tai42_skeleton.tools.dispatch_scope import DispatchScope
 
 
@@ -181,7 +182,11 @@ async def _with_its_questions(result: ToolResult, returned: Any) -> ToolResult:
 def _failure_error(name: str, exc: Exception) -> ToolError:
     """The tool error a client reads of the failure ``exc`` of a call of ``name``; one that is no refusal is logged."""
     if refusal_words(name, exc) is None:
-        logger.exception("Error calling tool %r", name)
+        declined = declined_submit_text(exc)
+        if declined is None:
+            logger.exception("Error calling tool %r", name)
+        else:
+            logger.error("Error calling tool %r: %s", name, declined)
     return ToolError(tool_failure_words(name, exc))
 
 

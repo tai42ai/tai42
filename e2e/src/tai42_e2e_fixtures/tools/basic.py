@@ -16,7 +16,7 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS
-from tai42_kit.clients import current_client_epoch
+from tai42_kit.client_epoch import current_client_epoch, held_client_epoch
 from tai42_kit.settings import KeyMaterial, TaiBaseSettings
 
 from tai42_e2e_fixtures.probe_record import ProbeRedisSettings, push_probe_record
@@ -158,12 +158,12 @@ async def e2e_settings_snapshot() -> dict:
             for holder in sweep_stale_settings(retired)
         )
 
-    # Client-pool leases per epoch across every pooled loop. ``current_client_epoch`` and
-    # the pool maps share the same non-reentrant lock, so ``current`` is read ABOVE, never
+    # Client-pool leases per epoch across every pooled loop. The pool maps are read while the
+    # epoch is held, and the hold is not reentrant, so ``current`` is read ABOVE, never
     # inside this block. Reaching the module globals is the only pool observable there is.
     leases_by_epoch: dict[int, int] = {}
     entries_by_epoch: dict[int, int] = {}
-    with clients_base._registry_lock:
+    with held_client_epoch():
         for per_loop in clients_base._loop_clients.values():
             for epoch, per_epoch in per_loop.items():
                 for clients in per_epoch.values():

@@ -144,7 +144,7 @@ def _marker_leaf(document: Any, loc: tuple[int | str, ...]) -> tuple[dict[Any, A
 
     A part of ``loc`` that ``document`` does not hold names the form of a union pydantic tried.
     """
-    # Imported here: the data package's own load reads the settings, which read this module's helpers.
+    # Imported here: every import of the settings reads this module, and would load the whole data package.
     from tai42_kit.utils.data.env_markers import is_env_marker
 
     holder: Any = None

@@ -16,7 +16,7 @@ from tai42_contract.publications import (
     UploadSource,
 )
 
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.limits.defaults import PersonSettingsDefaults
 from tai42_skeleton.operations.limits.effective import EffectiveLimits, values_in_effect
 from tai42_skeleton.operations.limits.person import Person

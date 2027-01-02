@@ -34,7 +34,7 @@ from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.apply import apply_row
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.tools.state_binding import apply_binding_updates, close_update_set
 
 from ..._fakes.caller_identity import deployment_caller

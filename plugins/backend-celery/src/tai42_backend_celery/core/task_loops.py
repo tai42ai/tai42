@@ -43,7 +43,7 @@ from collections.abc import Coroutine
 from typing import Any
 
 from tai42_kit.backend import PrivateLoop
-from tai42_kit.clients.epoch_watch import watch_client_epoch
+from tai42_kit.client_epoch import watch_client_epoch
 
 logger = logging.getLogger(__name__)
 

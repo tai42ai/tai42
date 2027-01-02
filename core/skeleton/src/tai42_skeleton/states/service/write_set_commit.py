@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.states.models import ApplyResult, StateSubject
 from tai42_kit.states.record_validation import validate_document
-from tai42_kit.utils.data import current_user_of_record
+from tai42_kit.utils.data.jq_util import current_user_of_record
 
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.outbox.keys import record_key

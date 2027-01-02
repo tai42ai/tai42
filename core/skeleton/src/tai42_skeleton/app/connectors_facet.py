@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from tai42_skeleton.connectors import connect_ask_steps, connection_steps
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.runtime import resolver
-from tai42_skeleton.connectors.store import token_store
+from tai42_skeleton.connectors.store.redis_pg import token_store
 
 if TYPE_CHECKING:
     from tai42_contract.connectors.connect_ask import ConnectAskStep

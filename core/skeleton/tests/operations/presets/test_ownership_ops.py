@@ -12,10 +12,16 @@ from tai42_contract.tools import ReferenceHolder
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, OperationFailedError
 from tai42_skeleton.operations import caller_view as caller_view_module
-from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations import tools as tool_ops
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, OperationFailedError
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.delete import delete_preset
+from tai42_skeleton.operations.presets.ownership import preset_registration, share_preset, unshare_preset
+from tai42_skeleton.operations.presets.read import get_preset, get_version, list_presets, list_versions, preset_referees
+from tai42_skeleton.operations.presets.rename import rename_preset
+from tai42_skeleton.operations.presets.validate import validate_version
+from tai42_skeleton.operations.presets.versions import rollback_preset, save_version, set_preset_version_tags
 from tai42_skeleton.operations.tool_runs.doors import list_tool_runs, submit_run
 from tai42_skeleton.operations.tool_runs.in_flight import _SUPERVISORS
 from tai42_skeleton.ownership import check as check_module
@@ -52,7 +58,7 @@ async def _as(principal: str, act: Callable[[], Awaitable[Any]]) -> Any:
 
 
 async def _listed(principal: str) -> list[str]:
-    return [row["name"] for row in await _as(principal, preset_ops.list_presets)]
+    return [row["name"] for row in await _as(principal, list_presets)]
 
 
 async def _ownership(name: str) -> PresetOwnership:
@@ -70,9 +76,9 @@ def test_a_create_is_owned_by_the_acting_principal_private_and_enabled() -> None
             None,
             True,
         )
-        (row,) = await _as("alice", preset_ops.list_presets)
+        (row,) = await _as("alice", list_presets)
         assert (row["owner"], row["visibility"], row["enabled"]) == ("alice", "private", True)
-        assert (await _as("alice", lambda: preset_ops.get_preset("p")))["owner"] == "alice"
+        assert (await _as("alice", lambda: get_preset("p")))["owner"] == "alice"
 
     run_within(instance.app.app_context(_manifest()), body)
 
@@ -93,18 +99,18 @@ def test_a_private_preset_is_out_of_another_principal_s_reach_for_every_act() ->
         await _as("alice", lambda: _create("p"))
         assert await _listed("bob") == []
         refused = [
-            lambda: preset_ops.get_preset("p"),
-            lambda: preset_ops.list_versions("p"),
-            lambda: preset_ops.get_version("p", "1"),
-            lambda: preset_ops.preset_referees("p", "delete"),
-            lambda: preset_ops.save_version("p", description="new"),
-            lambda: preset_ops.validate_version("p", description="new"),
-            lambda: preset_ops.rollback_preset("p", 1),
-            lambda: preset_ops.set_preset_version_tags("p", "1", ["x"]),
-            lambda: preset_ops.rename_preset("p", "q"),
-            lambda: preset_ops.delete_preset("p"),
-            lambda: preset_ops.share_preset("p", "*"),
-            lambda: preset_ops.unshare_preset("p"),
+            lambda: get_preset("p"),
+            lambda: list_versions("p"),
+            lambda: get_version("p", "1"),
+            lambda: preset_referees("p", "delete"),
+            lambda: save_version("p", description="new"),
+            lambda: validate_version("p", description="new"),
+            lambda: rollback_preset("p", 1),
+            lambda: set_preset_version_tags("p", "1", ["x"]),
+            lambda: rename_preset("p", "q"),
+            lambda: delete_preset("p"),
+            lambda: share_preset("p", "*"),
+            lambda: unshare_preset("p"),
         ]
         for act in refused:
             with pytest.raises(RecordOutOfReachError, match=r"^preset p is not yours or does not exist$"):
@@ -115,11 +121,11 @@ def test_a_private_preset_is_out_of_another_principal_s_reach_for_every_act() ->
 
 
 _CONFLICTED_DOORS: dict[str, Callable[[], Awaitable[Any]]] = {
-    "rename": lambda: preset_ops.rename_preset("relay", "relay2"),
-    "save version": lambda: preset_ops.save_version("relay", description="new"),
-    "rollback": lambda: preset_ops.rollback_preset("relay", 1),
-    "rename preview": lambda: preset_ops.preset_referees("relay", "rename"),
-    "validate": lambda: preset_ops.validate_version(name="relay"),
+    "rename": lambda: rename_preset("relay", "relay2"),
+    "save version": lambda: save_version("relay", description="new"),
+    "rollback": lambda: rollback_preset("relay", 1),
+    "rename preview": lambda: preset_referees("relay", "rename"),
+    "validate": lambda: validate_version(name="relay"),
 }
 
 
@@ -152,17 +158,17 @@ def test_a_conflicted_record_is_out_of_another_principal_s_reach_and_delete_only
 def test_a_share_lets_the_named_sharee_read_and_never_write_and_the_unshare_takes_it_back() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
-        shared = await _as("alice", lambda: preset_ops.share_preset("p", ["bob"]))
+        shared = await _as("alice", lambda: share_preset("p", ["bob"]))
         assert (shared.visibility, shared.shared_with) == ("shared", ["bob"])
         assert await _listed("bob") == ["p"]
         assert await _listed("carol") == []
-        assert (await _as("bob", lambda: preset_ops.get_preset("p")))["shared_with"] == ["bob"]
+        assert (await _as("bob", lambda: get_preset("p")))["shared_with"] == ["bob"]
         with pytest.raises(RecordOutOfReachError):
-            await _as("bob", lambda: preset_ops.save_version("p", description="new"))
+            await _as("bob", lambda: save_version("p", description="new"))
         with pytest.raises(RecordOutOfReachError):
-            await _as("bob", lambda: preset_ops.share_preset("p", "*"))
+            await _as("bob", lambda: share_preset("p", "*"))
 
-        unshared = await _as("alice", lambda: preset_ops.unshare_preset("p"))
+        unshared = await _as("alice", lambda: unshare_preset("p"))
         assert (unshared.visibility, unshared.shared_with) == ("private", None)
         assert await _listed("bob") == []
 
@@ -173,7 +179,7 @@ def test_a_share_lets_the_named_sharee_read_and_never_write_and_the_unshare_take
 def test_a_share_with_everyone_reaches_every_principal() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
-        await _as("alice", lambda: preset_ops.share_preset("p", "*"))
+        await _as("alice", lambda: share_preset("p", "*"))
         assert await _listed("carol") == ["p"]
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -183,12 +189,12 @@ def test_a_share_with_everyone_reaches_every_principal() -> None:
 def test_the_owner_s_writes_keep_the_ownership_record() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
-        await _as("alice", lambda: preset_ops.share_preset("p", ["bob"]))
-        await _as("alice", lambda: preset_ops.save_version("p", description="second"))
-        await _as("alice", lambda: preset_ops.rename_preset("p", "q"))
+        await _as("alice", lambda: share_preset("p", ["bob"]))
+        await _as("alice", lambda: save_version("p", description="second"))
+        await _as("alice", lambda: rename_preset("p", "q"))
         ownership = await _ownership("q")
         assert (ownership.owner, ownership.shared_with) == ("alice", ["bob"])
-        await _as("alice", lambda: preset_ops.delete_preset("q"))
+        await _as("alice", lambda: delete_preset("q"))
         assert await _listed("alice") == []
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -198,15 +204,15 @@ def test_the_owner_s_writes_keep_the_ownership_record() -> None:
 def test_a_disabled_preset_is_read_by_its_owner_alone_and_used_by_nobody() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
-        await _as("alice", lambda: preset_ops.share_preset("p", ["bob"]))
+        await _as("alice", lambda: share_preset("p", ["bob"]))
         disabled = (await _ownership("p")).model_copy(update={"enabled": False})
         await instance.app.presets.store.set_preset_ownership("p", disabled)
 
-        assert (await _as("alice", lambda: preset_ops.get_preset("p")))["enabled"] is False
+        assert (await _as("alice", lambda: get_preset("p")))["enabled"] is False
         assert await _listed("alice") == ["p"]
         assert await _listed("bob") == []
         with pytest.raises(RecordDisabledError, match=r"^preset p is disabled$"):
-            await _as("bob", lambda: preset_ops.get_preset("p"))
+            await _as("bob", lambda: get_preset("p"))
         for principal in ("alice", "bob"):
             with pytest.raises(UnreachedToolError, match=r"^unknown tool: p$"):
                 await _as(principal, lambda: tool_ops.run_tool("p", {"city": "Oslo"}))
@@ -262,7 +268,7 @@ def test_the_registration_lists_by_owner_and_writes_enabled() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
         await _as("bob", lambda: _create("q"))
-        registration = preset_ops.preset_registration()
+        registration = preset_registration()
         assert [row.name for row in await registration.list_by_owner("alice")] == ["p"]
         await registration.write_enabled("p", await _ownership("p"), False)
         assert (await _ownership("p")).enabled is False
@@ -285,7 +291,7 @@ def test_the_registration_removes_an_owner_s_presets_as_a_delete_does_and_leaves
             let_go.append(tool)
 
         instance.app.tools.register_delete_cascade(cascade)
-        registration = preset_ops.preset_registration()
+        registration = preset_registration()
         assert (registration.share_route, registration.told, registration.label) == (
             "/api/presets/{name}/share",
             None,
@@ -309,7 +315,7 @@ def test_the_registration_removes_a_conflicted_preset_with_its_owner() -> None:
             "relay", "absent_base", ownership=PresetOwnership(owner="alice").model_dump(mode="json")
         )
         await instance.app.preset_manager.rehydrate()
-        remove = preset_ops.preset_registration().remove_with_owner
+        remove = preset_registration().remove_with_owner
         assert remove is not None
         assert await remove("alice", ["relay"]) == ["relay"]
         assert not instance.app.preset_manager.is_quarantined("relay")
@@ -326,13 +332,13 @@ _HIDDEN_COUNT = ReferenceHolder(
 
 
 async def _row(principal: str, name: str) -> dict[str, Any]:
-    return next(row for row in await _as(principal, preset_ops.list_presets) if row["name"] == name)
+    return next(row for row in await _as(principal, list_presets) if row["name"] == name)
 
 
 async def _bob_shares_q_and_carol_composes_it_privately() -> None:
     """Bob's ``q`` shared with Alice and Carol; Carol's private ``carol-secret`` composes ``q``."""
     await _as("bob", lambda: _create("q"))
-    await _as("bob", lambda: preset_ops.share_preset("q", ["alice", "carol"]))
+    await _as("bob", lambda: share_preset("q", ["alice", "carol"]))
     await store_preset_body(
         "carol-secret",
         "plan_tool",
@@ -348,15 +354,15 @@ def test_a_row_s_cross_references_name_only_presets_in_the_caller_s_reach() -> N
         assert (await _row("carol", "carol-secret"))["uses"] == ["q"]
         assert (await _row("carol", "q"))["used_by"] == ["carol-secret"]
 
-        await _as("bob", lambda: preset_ops.share_preset("q", ["alice"]))
+        await _as("bob", lambda: share_preset("q", ["alice"]))
         for principal in ("alice", "bob"):
             listed = await _row(principal, "q")
-            got = await _as(principal, lambda: preset_ops.get_preset("q"))
+            got = await _as(principal, lambda: get_preset("q"))
             assert (listed["uses"], listed["used_by"]) == (got["uses"], got["used_by"]) == ([], [])
-            assert "carol-secret" not in repr(await _as(principal, preset_ops.list_presets)) + repr(got)
+            assert "carol-secret" not in repr(await _as(principal, list_presets)) + repr(got)
         mine = await _row("carol", "carol-secret")
         assert (mine["uses"], mine["used_by"]) == ([], [])
-        assert (await _as("carol", lambda: preset_ops.get_preset("carol-secret")))["uses"] == []
+        assert (await _as("carol", lambda: get_preset("carol-secret")))["uses"] == []
 
     run_within(instance.app.app_context(_manifest()), body)
 
@@ -365,9 +371,9 @@ def test_a_row_s_cross_references_name_only_presets_in_the_caller_s_reach() -> N
 def test_a_create_names_the_preset_it_composes_and_is_refused_one_out_of_the_creator_s_reach() -> None:
     async def body() -> None:
         await _as("bob", lambda: _create("q"))
-        await _as("bob", lambda: preset_ops.share_preset("q", ["carol"]))
+        await _as("bob", lambda: share_preset("q", ["carol"]))
         shared = await _as("carol", lambda: _create_composing("seen", "q"))
-        await _as("bob", lambda: preset_ops.unshare_preset("q"))
+        await _as("bob", lambda: unshare_preset("q"))
         assert (shared["uses"], shared["used_by"]) == (["q"], [])
         with pytest.raises(BadRequestError, match=r"^composed tool 'q' is not a registered tool$"):
             await _as("carol", lambda: _create_composing("unseen", "q"))
@@ -376,7 +382,7 @@ def test_a_create_names_the_preset_it_composes_and_is_refused_one_out_of_the_cre
 
 
 async def _create_composing(name: str, composed: str) -> dict[str, Any]:
-    return await preset_ops.create_preset(
+    return await create_preset(
         name=name,
         base_tool="plan_tool",
         description="d",
@@ -390,22 +396,22 @@ async def _create_composing(name: str, composed: str) -> dict[str, Any]:
 def test_a_holder_outside_the_caller_s_reach_refuses_the_rename_as_a_count_that_names_nothing() -> None:
     async def body() -> None:
         await _bob_shares_q_and_carol_composes_it_privately()
-        await _as("bob", lambda: preset_ops.unshare_preset("q"))
+        await _as("bob", lambda: unshare_preset("q"))
 
         with pytest.raises(ConflictError) as caught:
-            await _as("bob", lambda: preset_ops.rename_preset("q", "q2"))
+            await _as("bob", lambda: rename_preset("q", "q2"))
         assert caught.value.message == (
             "preset 'q' cannot be renamed — held by:\n"
             "- preset: 1 you may not read\n"
             "ask their owners to update those references first"
         )
         assert caught.value.extra == {"holders": [_HIDDEN_COUNT.model_dump()]}
-        preview = await _as("bob", lambda: preset_ops.preset_referees("q", "rename"))
+        preview = await _as("bob", lambda: preset_referees("q", "rename"))
         assert preview == {"action": "rename", "holders": [_HIDDEN_COUNT.model_dump()]}
         assert "carol" not in repr(preview) + str(caught.value) + repr(caught.value.extra)
 
-        await _as("carol", lambda: preset_ops.delete_preset("carol-secret"))
-        await _as("bob", lambda: preset_ops.rename_preset("q", "q2"))
+        await _as("carol", lambda: delete_preset("carol-secret"))
+        await _as("bob", lambda: rename_preset("q", "q2"))
         assert await _listed("bob") == ["q2"]
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -415,22 +421,22 @@ def test_a_holder_outside_the_caller_s_reach_refuses_the_rename_as_a_count_that_
 def test_a_holder_outside_the_caller_s_reach_refuses_the_delete_as_a_count_that_names_nothing() -> None:
     async def body() -> None:
         await _bob_shares_q_and_carol_composes_it_privately()
-        await _as("bob", lambda: preset_ops.unshare_preset("q"))
+        await _as("bob", lambda: unshare_preset("q"))
 
         with pytest.raises(ConflictError) as caught:
-            await _as("bob", lambda: preset_ops.delete_preset("q"))
+            await _as("bob", lambda: delete_preset("q"))
         assert caught.value.message == (
             "preset 'q' cannot be deleted — held by:\n"
             "- preset: 1 you may not read\n"
             "ask their owners to remove those references first"
         )
         assert caught.value.extra == {"holders": [_HIDDEN_COUNT.model_dump()]}
-        preview = await _as("bob", lambda: preset_ops.preset_referees("q", "delete"))
+        preview = await _as("bob", lambda: preset_referees("q", "delete"))
         assert preview == {"action": "delete", "holders": [_HIDDEN_COUNT.model_dump()]}
         assert "carol" not in repr(preview) + str(caught.value) + repr(caught.value.extra)
 
-        await _as("carol", lambda: preset_ops.delete_preset("carol-secret"))
-        await _as("bob", lambda: preset_ops.delete_preset("q"))
+        await _as("carol", lambda: delete_preset("carol-secret"))
+        await _as("bob", lambda: delete_preset("q"))
         assert await _listed("bob") == []
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -449,7 +455,7 @@ def test_a_body_the_walk_cannot_read_fails_its_owner_s_list_alone() -> None:
 
         assert await _listed("alice") == ["p"]
         with pytest.raises(OperationFailedError) as caught:
-            await _as("carol", preset_ops.list_presets)
+            await _as("carol", list_presets)
         assert caught.value.message == "stored preset 'broken': plan must be an object; got str"
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -464,10 +470,10 @@ def test_a_body_the_walk_cannot_read_outside_the_caller_s_reach_fails_the_caller
         )
 
         for act in (
-            lambda: preset_ops.delete_preset("q"),
-            lambda: preset_ops.preset_referees("q", "delete"),
-            lambda: preset_ops.rename_preset("q", "q2"),
-            lambda: preset_ops.preset_referees("q", "rename"),
+            lambda: delete_preset("q"),
+            lambda: preset_referees("q", "delete"),
+            lambda: rename_preset("q", "q2"),
+            lambda: preset_referees("q", "rename"),
         ):
             with pytest.raises(OperationFailedError) as caught:
                 await _as("bob", act)
@@ -477,8 +483,8 @@ def test_a_body_the_walk_cannot_read_outside_the_caller_s_reach_fails_the_caller
             assert caught.value.extra == {}
         assert await _listed("bob") == ["q"]
 
-        await _as("carol", lambda: preset_ops.delete_preset("secret"))
-        await _as("bob", lambda: preset_ops.delete_preset("q"))
+        await _as("carol", lambda: delete_preset("secret"))
+        await _as("bob", lambda: delete_preset("q"))
         assert await _listed("bob") == []
 
     run_within(instance.app.app_context(_manifest()), body)

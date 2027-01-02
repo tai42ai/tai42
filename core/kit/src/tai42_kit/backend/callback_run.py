@@ -15,8 +15,9 @@ from tai42_contract.template import TemplatedText
 
 from tai42_kit.backend.worker_fire import fire_in_job_frame, job_frame, pop_job_signals
 from tai42_kit.presets import given_text_owner
-from tai42_kit.utils.data import failed_result, run_jq_first
+from tai42_kit.utils.data import failed_result
 from tai42_kit.utils.data.jq_library_provider import bound_view
+from tai42_kit.utils.data.jq_util import run_jq_first
 from tai42_kit.utils.render import render_templated_text
 
 #: The task option naming the follow-up tool chained onto a job's result.

@@ -12,6 +12,7 @@ import pytest
 from tai42_contract.channels import ChannelInputError
 
 from tai42_channel_whatsapp.flows import build_form_flow
+from tai42_channel_whatsapp.flows_dates import schema_with_sent_date_bounds
 from tai42_channel_whatsapp.flows_send_data import build_flow_data
 
 _WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -378,6 +379,17 @@ def test_an_ask_less_endpoint_form_carries_a_choice_date_fields_bounds_for_its_d
     assert flow_json["data_api_version"] == "3.0"
     assert flow_json["screens"][0]["data"]["when__min"] == {"type": "string", "__example__": ""}
     assert build_flow_data(_schema(_DATE_CHOICES), {}, {}, askless=True)["when__min"] == "2026-01-01"
+
+
+@pytest.mark.parametrize(
+    ("bound", "carrier"), [("minDate", "on__min"), ("maxDate", "on__max"), ("unavailableDates", "on__unavailable")]
+)
+def test_a_bound_echoed_in_another_shape_is_refused_without_quoting_it(bound: str, carrier: str):
+    schema = {"type": "object", "properties": {"on": {"type": "string", "format": "date"}}}
+    sent = {"on__unavailable": [], "on__days": [], carrier: "typed-by-a-person"}
+    with pytest.raises(ChannelInputError, match=f"'{carrier}' must be") as refused:
+        schema_with_sent_date_bounds(schema, {"on": "on"}, {}, {"on": [bound]}, sent)
+    assert "typed-by-a-person" not in str(refused.value)
 
 
 # --- a property named like a bound carrier ----------------------------------------------------------

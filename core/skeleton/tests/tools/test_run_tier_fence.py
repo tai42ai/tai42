@@ -28,7 +28,7 @@ from tai42_skeleton.app import server as server_module
 from tai42_skeleton.app.instance import app as process_app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import ForbiddenError
-from tai42_skeleton.tools.binding import ToolBinding
+from tai42_skeleton.tools.binding.facet import ToolBinding
 from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 from tai42_skeleton.tools.tier import ToolTierRegistry
 

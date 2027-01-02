@@ -9,7 +9,7 @@ import pytest
 from tai42_kit.utils.data.jq_library_testing import provider_bound
 
 from tai42_skeleton.app.server import TaiMCP
-from tai42_skeleton.jq_library import StoredJqLibrary
+from tai42_skeleton.jq_library.holder import StoredJqLibrary
 
 from .._fakes.gated_stored_files import stage_gated_stored_files
 from .._fakes.jq_library_rows import LibraryRows, install_library_rows

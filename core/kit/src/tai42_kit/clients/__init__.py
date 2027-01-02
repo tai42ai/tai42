@@ -12,12 +12,7 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.errors import ClientDisconnectedError
 
-from tai42_kit.clients.base import (
-    PooledClient,
-    advance_client_epoch,
-    current_client_epoch,
-    drain_epoch,
-)
+from tai42_kit.clients.base import PooledClient, drain_epoch
 from tai42_kit.clients.facade import client_ctx
 from tai42_kit.clients.scope import connection_scope
 from tai42_kit.clients.settings import (
@@ -41,10 +36,8 @@ __all__ = [
     "RedisConnectionOptions",
     "RedisConnectionSettings",
     "RedisConnectionSettingsBase",
-    "advance_client_epoch",
     "client_ctx",
     "connection_scope",
-    "current_client_epoch",
     "drain_epoch",
     "request_once",
 ]

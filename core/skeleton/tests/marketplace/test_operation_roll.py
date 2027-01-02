@@ -9,7 +9,7 @@ from typing import Any, cast
 
 import pytest
 
-from tai42_skeleton.app.bus import FleetResult, WorkerIdentity, WorkerKind
+from tai42_skeleton.app.bus.models import FleetResult, WorkerIdentity, WorkerKind
 from tai42_skeleton.app.recycle import RecycleReport
 from tai42_skeleton.config.recycle_policy import RecycleDecision
 from tai42_skeleton.config.recycle_roll import RollFailedError, RollOutcome
@@ -140,7 +140,7 @@ async def test_a_fleet_broadcast_failure_of_the_body_carries_its_landed_roll_wit
     # A plugin that cannot load fails the body's reload as a FleetBroadcastError, whose error
     # reply renders the roll and arms the writer's exit: the roll runs with the writer's exit
     # owed and rides the error, so its reply states the roll handed to the member carrying it.
-    from tai42_skeleton.app.bus import OpOutcome, WorkerResult
+    from tai42_skeleton.app.bus.models import OpOutcome, WorkerResult
     from tai42_skeleton.app.error_envelope import fleet_broadcast_error_handler
     from tai42_skeleton.marketplace.compat import CorePluginBootError
     from tai42_skeleton.operations._broadcast import FleetBroadcastError

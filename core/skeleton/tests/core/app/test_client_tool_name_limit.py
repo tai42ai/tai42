@@ -12,7 +12,8 @@ from tai42_contract.tools import TOOL_NAME_MAX_LEN
 from tai42_kit.llm import ToolNameTooLongError
 
 from tai42_skeleton.app import server as server_module
-from tai42_skeleton.tools.binding import ToolBinding, UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
+from tai42_skeleton.tools.binding.facet import ToolBinding
 
 from ..._fakes.function_tool import function_tool_running
 

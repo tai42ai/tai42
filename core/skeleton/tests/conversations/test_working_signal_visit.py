@@ -5,14 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from tai42_contract.interactions import (
-    AnswerFormat,
-    InteractionRequest,
-    ResumeBuffered,
-    ResumeItem,
-    reset_park_completion,
-    set_park_completion,
-)
+from tai42_contract.interactions import AnswerFormat, InteractionRequest, ResumeBuffered, ResumeItem
+from tai42_contract.tools import reset_park_completion, set_park_completion
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME

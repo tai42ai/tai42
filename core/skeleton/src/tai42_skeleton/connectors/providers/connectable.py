@@ -16,7 +16,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.providers.registry import ConnectorEntry
 from tai42_skeleton.operations.reference_graph import ExtractorFaultError, ReferenceShapeError, body_references
-from tai42_skeleton.ownership import records_permitting_principal
+from tai42_skeleton.ownership.check import records_permitting_principal
 from tai42_skeleton.presets.held_tools import preset_tools
 from tai42_skeleton.presets.usable import PresetUses
 from tai42_skeleton.sessions.template_reach import named_tools

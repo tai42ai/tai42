@@ -3,7 +3,7 @@
 The pydantic-only contract layer is the home for response shapes more than one
 package (skeleton operations, plugins) declares on a
 route, so a model shared across the seam lives here and is imported by full
-submodule path (``from tai42_contract.app.responses import ...``). Each model
+submodule path (``from tai42_contract.responses import ...``). Each model
 DESCRIBES the payload a route returns today, wrapped by the caller in the
 ``{"data": ...}`` success envelope — it never re-declares the envelope and never
 reshapes a wire body.

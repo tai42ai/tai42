@@ -131,7 +131,7 @@ async def test_busless_worker_reports_not_stale(install, monkeypatch):
     # fresh — its captured PTTL clears the freshness bound — so the listing reports
     # stale=False for the lone worker. Regression: reverting _local_row's pttl_ms to None
     # makes presence_fresh(None) False and the busless worker falsely report stale=True.
-    from tai42_skeleton.app.bus import WorkerBus
+    from tai42_skeleton.app.bus.worker_bus import WorkerBus
 
     install()
     monkeypatch.setattr(instance.app, "_bus", WorkerBus.local())

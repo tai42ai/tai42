@@ -24,7 +24,6 @@ from tai42_contract.interactions import (
     CallerAskLanding,
     ChainedResume,
     DeferredBinding,
-    DeliveryAddress,
     RunFollowUp,
     chained_door,
     chained_lineage,
@@ -40,10 +39,11 @@ from tai42_contract.interactions import (
     set_resumed_lineage,
 )
 from tai42_contract.ownership import RecordDisabledError, RecordFrame, RecordOutOfReachError, RemovedRecords
+from tai42_contract.retry import RetryLevel
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, SessionInput, SessionOrigin, SessionOriginRecord
 from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import RetryLevel, RunDelivery, get_run_delivery_id, run_delivery
+from tai42_contract.tools import DeliveryAddress, RunDelivery, get_run_delivery_id, run_delivery
 
 from tai42_kit.backend import CallbackSchema, callback_execution, fired_kwargs, prepare_backend_kwargs
 from tai42_kit.backend.job_run import run_dispatched_tool

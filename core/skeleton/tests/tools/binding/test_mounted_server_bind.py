@@ -25,7 +25,7 @@ from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.connectors.providers import ConfigFieldSpec, McpServerDescriptor
 from tai42_contract.connectors.types import CustomConnectorRecord
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 from tai42_kit.clients import client_ctx
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 

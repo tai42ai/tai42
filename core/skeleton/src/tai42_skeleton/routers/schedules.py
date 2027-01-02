@@ -32,8 +32,8 @@ from tai42_contract.backend import ScheduleCreate
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object, validate_body
+from tai42_skeleton.operations.adapter import read_json_object, register_operation_route, validate_body
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.schedules import create_schedule as _create_schedule_op
 from tai42_skeleton.operations.schedules import delete_schedule as _delete_schedule_op
 from tai42_skeleton.operations.schedules import list_schedules as _list_schedules_op

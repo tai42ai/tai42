@@ -15,7 +15,7 @@ class ClientEntry:
     ``leases`` counts the ``current()`` bodies holding this client right now. A
     client belonging to a retired epoch, or evicted while held or while still being
     created, closes on its last lease release. Whoever takes an entry out of its map
-    to close it marks it ``closing`` under the registry lock, so no path closes it
+    to close it marks it ``closing`` while the client epoch is held, so no path closes it
     twice. ``build_options`` are the non-identity build kwargs the client was created
     with; a later request for the same identity carrying different build options is a
     configuration conflict. ``creator`` is the :class:`PooledClient` instance that created
@@ -54,7 +54,7 @@ class ClientEntry:
         self._stop_idle()
 
     def mark_closing(self) -> None:
-        """Claim the client's close for the caller, who holds the registry lock."""
+        """Claim the client's close for the caller, who holds the client epoch."""
         self.closing = True
         self._stop_idle()
 

@@ -8,20 +8,20 @@ from typing import Any
 
 from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
-from tai42_contract.app.responses import OpaqueJson
 from tai42_contract.manifest import ExtensionElement, ExtensionsConfigMixin
+from tai42_contract.responses import OpaqueJson
 from tai42_kit.utils.data.env_markers import scan_env_marker_refs
 
 from tai42_skeleton.access_control.management import principal_display_names
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult, OpOutcome
+from tai42_skeleton.app.bus.models import FleetResult, OpOutcome
 from tai42_skeleton.app.bus.ops import ListFailedMcps
 from tai42_skeleton.connectors.custom.store import custom_connectors_ownership
 from tai42_skeleton.connectors.managed_listing import MountedServer
 from tai42_skeleton.connectors.providers.registry import CustomSource, connectors_in_reach
 from tai42_skeleton.manifest import TaiMCPConfig
-from tai42_skeleton.operations import operation
 from tai42_skeleton.operations._broadcast import broadcast
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.response_models.manifest import McpEnvRefList, McpStatusSnapshot, PreservedManifestView
 
 from .models import FailedMcpsQuery

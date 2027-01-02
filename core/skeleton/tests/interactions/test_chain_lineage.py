@@ -50,10 +50,11 @@ from tai42_skeleton.authz.execution_identity import (
     set_execution_identity,
 )
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import ask, authorization, giveup_delivery
+from tai42_skeleton.interactions import authorization, giveup_delivery
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.continuation_timing import continuation_due_timing
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.store import ContinuationDue
 from tai42_skeleton.runs.chokepoint import get_resume_lineage, get_resume_origin, resume_lineage, resume_origin
 from tai42_skeleton.tools.stage_frames import stage_frame

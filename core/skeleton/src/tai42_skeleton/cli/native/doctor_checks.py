@@ -31,9 +31,13 @@ from tai42_kit.settings import NotConfiguredError, present_env_value, settings_v
 from tai42_skeleton.app.applied_env import apply_stored_env
 from tai42_skeleton.config import ConfigManagerFactory
 from tai42_skeleton.config.config_mode import config_mode
-from tai42_skeleton.db import SKELETON_COMPONENT, discover_all_migration_chains
 from tai42_skeleton.db.boot_gate import REMEDIATION
-from tai42_skeleton.db.discovery import chain_skip_message, unlocatable_message
+from tai42_skeleton.db.discovery import (
+    SKELETON_COMPONENT,
+    chain_skip_message,
+    discover_all_migration_chains,
+    unlocatable_message,
+)
 
 OK = "ok"
 FAIL = "fail"

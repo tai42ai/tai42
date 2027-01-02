@@ -13,8 +13,8 @@ import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.agent_kinds import RuntimeRefused
 from tai42_contract.ownership import RecordOutOfReachError
+from tai42_contract.retry import RetryLevel
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplate
-from tai42_contract.tools import RetryLevel
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.authz.refusals import IdentityBindError

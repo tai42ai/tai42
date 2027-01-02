@@ -6,7 +6,7 @@ from tai42_contract.ownership import HeldNameGoneError, OwnershipAct
 from tai42_contract.sandbox_profiles import DEFAULT_SANDBOX_PROFILE, SANDBOX_PROFILE_KIND, SandboxProfile
 from tai42_kit.ownership import held_name_gone
 
-from tai42_skeleton.ownership import check_principal_act
+from tai42_skeleton.ownership.check import check_principal_act
 from tai42_skeleton.sandbox_profiles.store import read_profile
 
 

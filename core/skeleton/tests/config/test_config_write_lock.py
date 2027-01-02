@@ -25,7 +25,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocki
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import applied_env
 from tai42_skeleton.app.admission import Admission
-from tai42_skeleton.app.bus import FleetResult, LocalApplyResult
+from tai42_skeleton.app.bus.models import FleetResult, LocalApplyResult
 from tai42_skeleton.app.bus.ops import FleetOp
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.config.deployment_env import DeploymentOwnership

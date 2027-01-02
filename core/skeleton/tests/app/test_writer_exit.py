@@ -19,7 +19,7 @@ from typing import cast
 import pytest
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
-from tai42_skeleton.app.bus import WorkerBus
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.writer_exit import (
     WRITER_EXIT_REASON,
     WorkerLeavingError,

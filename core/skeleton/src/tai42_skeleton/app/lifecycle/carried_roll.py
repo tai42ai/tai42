@@ -13,7 +13,7 @@ import functools
 import logging
 from dataclasses import dataclass, field
 
-from tai42_skeleton.app.bus import ExitRefusal
+from tai42_skeleton.app.bus.exit_latch import ExitRefusal
 from tai42_skeleton.app.bus.ops import CarryRoll, CarryRollReply, ReleaseRollReply
 from tai42_skeleton.app.lifecycle.state import LifecycleState, run_on_serving_loop
 from tai42_skeleton.app.recycle import orchestrate_recycle
@@ -56,10 +56,10 @@ class CarriedRollMixin(LifecycleState):
     async def accept_carried_roll(self, op: CarryRoll, *, answers_within: float | None) -> dict[str, str]:
         """Accept the roll ``op`` hands this worker and hold it until released; answer once its holds are taken.
 
-        A worker that decided to leave (:attr:`~tai42_skeleton.app.bus.WorkerBus.departing`)
+        A worker that decided to leave (:attr:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.departing`)
         carries nothing and answers ``{"already_leaving": reason}``. Otherwise it holds its own exit
         for the op's change from here, in one step with that check
-        (:meth:`~tai42_skeleton.app.bus.WorkerBus.defer_exit_unless_departing`), so a recycle op
+        (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.defer_exit_unless_departing`), so a recycle op
         from another worker's roll leaves it to this roll and no decision to leave is taken
         before this roll ended. It keeps the roll as held (:class:`HeldRoll`, under ``op.roll``)
         and starts a tracked root task (:meth:`_carry_under_holds`). That task first takes the

@@ -26,7 +26,7 @@ from tai42_kit.db import component_store_configured
 from tai42_kit.doors import lookup_door
 
 from tai42_skeleton.access_control.user import acting_key
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.sessions.session_views import caller, reached_session
 from tai42_skeleton.sessions.actor.started_turns import expect_started, forget_started

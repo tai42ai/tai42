@@ -13,10 +13,13 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.connectors.providers import registry
-from tai42_skeleton.operations import ConflictError, NotFoundError
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import ConflictError, NotFoundError
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets import versions as version_doors
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.read import list_versions
+from tai42_skeleton.operations.presets.validate import validate_version
+from tai42_skeleton.operations.presets.versions import rollback_preset, save_version
 
 from ..._fakes.client_sessions import StalledSession
 from ...connectors.conftest import form_descriptor, install
@@ -63,11 +66,11 @@ def _told(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
 
 async def _save() -> Any:
-    return await preset_ops.save_version(name="p", description="new")
+    return await save_version(name="p", description="new")
 
 
 async def _rollback() -> Any:
-    return await preset_ops.rollback_preset(name="p", version=1)
+    return await rollback_preset(name="p", version=1)
 
 
 @pytest.mark.parametrize("write", [_save, _rollback])
@@ -76,13 +79,13 @@ async def test_a_write_over_a_version_replaced_since_its_check_is_a_conflict(
 ) -> None:
     async with instance.app.app_context(_manifest()):
         await _create("p", fixed_kwargs={"units": "v"})
-        await preset_ops.save_version(name="p", fixed_kwargs={"units": "w"})
+        await save_version(name="p", fixed_kwargs={"units": "w"})
         _before_the_write(monkeypatch, _another_save)
         told = _told(monkeypatch)
         with pytest.raises(ConflictError, match="'p'"):
             await write()
         assert await _active() == (3, {"units": "other"})
-        assert len(await preset_ops.list_versions(name="p")) == 3
+        assert len(await list_versions(name="p")) == 3
         assert told == []
 
 
@@ -101,7 +104,7 @@ async def test_the_undo_of_a_version_that_could_not_be_bound_restores_the_one_be
 ) -> None:
     async with instance.app.app_context(_manifest()):
         await _create("p", fixed_kwargs={"units": "v"})
-        await preset_ops.save_version(name="p", fixed_kwargs={"units": "w"})
+        await save_version(name="p", fixed_kwargs={"units": "w"})
         told = _told(monkeypatch)
         with monkeypatch.context() as patched:
             _failing_reload(patched, meanwhile=False)
@@ -117,7 +120,7 @@ async def test_the_undo_never_removes_a_later_version(
 ) -> None:
     async with instance.app.app_context(_manifest()):
         await _create("p", fixed_kwargs={"units": "v"})
-        await preset_ops.save_version(name="p", fixed_kwargs={"units": "w"})
+        await save_version(name="p", fixed_kwargs={"units": "w"})
         with monkeypatch.context() as patched:
             _failing_reload(patched, meanwhile=True)
             with pytest.raises(RuntimeError, match="could not bind"):
@@ -126,11 +129,11 @@ async def test_the_undo_never_removes_a_later_version(
 
 
 async def _save_a_value() -> Any:
-    return await preset_ops.save_version(name="p", fixed_kwargs={"units": "x"})
+    return await save_version(name="p", fixed_kwargs={"units": "x"})
 
 
 async def _save_no_branch() -> Any:
-    return await preset_ops.save_version(name="p", extensions=[])
+    return await save_version(name="p", extensions=[])
 
 
 @pytest.mark.parametrize("write", [_save_no_branch, _rollback])
@@ -152,7 +155,7 @@ async def test_the_clients_are_told_a_tool_is_gone_that_another_change_brought_d
 
 
 async def _save_a_branch() -> Any:
-    return await preset_ops.save_version(name="p", extensions=[["exta"]])
+    return await save_version(name="p", extensions=[["exta"]])
 
 
 @pytest.mark.parametrize("write", [_save_a_branch, _rollback])
@@ -162,7 +165,7 @@ async def test_a_stored_write_answers_and_fans_out_while_another_change_takes_it
     async with instance.app.app_context(_manifest()):
         await _create("p", extensions=[["exta"]] if write is _rollback else [])
         if write is _rollback:
-            await preset_ops.save_version(name="p", extensions=[])
+            await save_version(name="p", extensions=[])
         landed: list[str] = []
 
         # The other change lands once the write is bound, at its notice.
@@ -192,7 +195,7 @@ async def test_a_write_of_a_preset_deleted_before_its_rebind_is_not_found(
 ) -> None:
     async with instance.app.app_context(_manifest()):
         await _create("p", fixed_kwargs={"units": "v"})
-        await preset_ops.save_version(name="p", fixed_kwargs={"units": "w"})
+        await save_version(name="p", fixed_kwargs={"units": "w"})
         manager = type(instance.app.preset_manager)
         bind = manager.reload
 
@@ -210,10 +213,10 @@ async def test_a_write_of_a_preset_deleted_before_its_rebind_is_not_found(
 async def test_a_rollback_whose_branch_name_was_taken_since_is_a_conflict() -> None:
     async with instance.app.app_context(_manifest()):
         await _create("p", extensions=[["exta"]])
-        await preset_ops.save_version(name="p", extensions=[])
+        await save_version(name="p", extensions=[])
         await _create("p_exta")
         with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p_exta$"):
-            await preset_ops.rollback_preset(name="p", version=1)
+            await rollback_preset(name="p", version=1)
         assert (await _active())[0] == 2
 
 
@@ -223,7 +226,7 @@ async def test_a_write_whose_branch_name_was_taken_since_its_check_is_undone_as_
 ) -> None:
     async with instance.app.app_context(_manifest()):
         await _create("p", extensions=[["exta"]])
-        await preset_ops.save_version(name="p", extensions=[])
+        await save_version(name="p", extensions=[])
         take_after_the_check(monkeypatch, version_doors, "p_exta")
         with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p_exta$"):
             await write()
@@ -238,7 +241,7 @@ async def test_a_write_whose_branch_name_another_worker_took_since_its_check_is_
 ) -> None:
     async with instance.app.app_context(_manifest()):
         await _create("p", extensions=[["exta"]])
-        await preset_ops.save_version(name="p", extensions=[])
+        await save_version(name="p", extensions=[])
         take_after_the_check(monkeypatch, version_doors, "p_exta", bound=False)
         with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p_exta$"):
             await write()
@@ -274,7 +277,7 @@ async def test_a_write_keeps_a_branch_of_the_version_it_replaces_that_a_sibling_
 ) -> None:
     async with instance.app.app_context(_manifest()):
         await _create("p", extensions=[["exta"]])
-        await preset_ops.save_version(name="p", description="two")
+        await save_version(name="p", description="two")
         # A sibling's preset under the branch, conflicted by it wherever ``p`` binds: the state a seed
         # made while the extension was out, or a restore, leaves.
         await stored_by_a_sibling("p_exta")
@@ -297,11 +300,11 @@ async def test_a_write_keeps_a_name_of_its_record_a_connector_stands_under(
     with registry.registrations_fresh():
         async with instance.app.app_context(_manifest()):
             await _create("p", extensions=[["exta"]])
-            await preset_ops.save_version(name="p", description="two")
+            await save_version(name="p", description="two")
             # The connector and the preset each under its own name: the state a module's seed or a restore
             # leaves, which no door asks the connectors' names for.
             install(form_descriptor(held, "api"))
-            assert await preset_ops.validate_version(name="p", description="new") == {"valid": True, "error": None}
+            assert await validate_version(name="p", description="new") == {"valid": True, "error": None}
             await write()
             assert (await _active())[0] == version
             assert instance.app.preset_manager.active_version("p") == version
@@ -314,7 +317,7 @@ async def test_a_rollback_while_a_client_reads_nothing_keeps_the_template_its_ve
     states = rows_states(attached=False)
     async with instance.app.app_context(_manifest()):
         monkeypatch.setattr(type(instance.app), "states", property(lambda _self: states))
-        await preset_ops.create_preset(
+        await create_preset(
             name="p",
             base_tool="weather",
             description="one",
@@ -323,7 +326,7 @@ async def test_a_rollback_while_a_client_reads_nothing_keeps_the_template_its_ve
             output_schema=None,
             state_binding=rows_binding(templates=["rows-view"]),
         )
-        await preset_ops.save_version(name="p", description="two", state_binding=None)
+        await save_version(name="p", description="two", state_binding=None)
         states._attached["status"].clear()
         stalled = StalledSession()
         instance.app._session_registry.track(stalled)

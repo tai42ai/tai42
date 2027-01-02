@@ -45,7 +45,7 @@ from tai42_skeleton.connectors.store.mounted_settings_store import (
     read_mounted_settings,
     write_mounted_settings,
 )
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
 from ..._env_gated_tiers import require_real_pg
 from ..._fakes.stored_settings import serve_stored_settings

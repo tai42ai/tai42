@@ -31,7 +31,7 @@ from tai42_skeleton.connectors.managed_listing import mounted_title
 from tai42_skeleton.connectors.store.listing_store import keep_listing
 from tai42_skeleton.operations.connector_store_gate import require_connector_store
 from tai42_skeleton.operations.ownership_acts import ShareWith
-from tai42_skeleton.ownership import check_share_with
+from tai42_skeleton.ownership.check import check_share_with
 from tai42_skeleton.ownership.standing import creating_owner, owned_create
 
 

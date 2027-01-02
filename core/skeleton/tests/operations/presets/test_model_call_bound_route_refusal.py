@@ -7,11 +7,11 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton import conversations as conversations_package
 from tai42_skeleton.app import instance
+from tai42_skeleton.conversations import cache as conversations_package
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import ConflictError
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.presets.versions import rollback_preset, save_version
 
 from ..._fakes.conversation_operations import serve_operations_manager
 from ...conversations.conftest import FakeManager, _api_route
@@ -26,7 +26,7 @@ _LINE = (
 
 
 async def _save(tools: list[str]) -> None:
-    await preset_ops.save_version(
+    await save_version(
         name="p",
         fixed_kwargs={"tools": tools},
     )
@@ -59,7 +59,7 @@ async def test_a_version_that_can_ask_is_refused_at_the_save_and_at_the_rollback
         assert await _active() == (2, {"tools": ["weather"]})
 
         with pytest.raises(ConflictError) as rolled_back:
-            await preset_ops.rollback_preset(name="p", version=1)
+            await rollback_preset(name="p", version=1)
         assert str(rolled_back.value) == (
             "preset 'p' cannot be rolled back to version 1 — that version would leave conversation route(s) "
             f"unable to bind: route 'chat', bound to preset 'p': version 1 cannot bind it ({_LINE})"

@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 from tai42_kit.llm import call_model, models
 from tai42_kit.llm.settings import LLMSettings
 from tai42_kit.net.testing import StubReply, routed_reply_server

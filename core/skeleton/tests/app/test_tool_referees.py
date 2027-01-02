@@ -47,7 +47,7 @@ from tai42_skeleton.connectors.custom import store as custom_store
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 from tai42_skeleton.connectors.types import MCP_COMMAND
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.interactions.store.address import AskAddress
 from tai42_skeleton.interactions.store.reads import _PENDING_LIST_DEFAULT_LIMIT
 from tai42_skeleton.sessions.template_store import AgentTemplateStore
@@ -468,7 +468,7 @@ async def test_conversation_route_referee_blocks_on_tool_target(monkeypatch) -> 
     async def fake_list_routes() -> tuple[dict[str, object], int]:
         return routes, 0
 
-    import tai42_skeleton.conversations as conversations_mod
+    from tai42_skeleton.conversations import cache as conversations_mod
 
     monkeypatch.setattr(
         conversations_mod, "get_conversations_manager", lambda: SimpleNamespace(list_routes=fake_list_routes)
@@ -497,7 +497,7 @@ async def test_conversation_route_referee_groups_each_route_under_its_target_by_
     async def fake_list_routes() -> tuple[dict[str, object], int]:
         return routes, 0
 
-    import tai42_skeleton.conversations as conversations_mod
+    from tai42_skeleton.conversations import cache as conversations_mod
 
     monkeypatch.setattr(
         conversations_mod, "get_conversations_manager", lambda: SimpleNamespace(list_routes=fake_list_routes)
@@ -510,7 +510,7 @@ async def test_conversation_route_referee_groups_each_route_under_its_target_by_
 
 
 def _stored_routes(monkeypatch, *routes: SimpleNamespace, unreadable: int = 0) -> None:
-    import tai42_skeleton.conversations as conversations_mod
+    from tai42_skeleton.conversations import cache as conversations_mod
 
     async def _list() -> tuple[dict[str, object], int]:
         return {route.route_name: route for route in routes}, unreadable
@@ -793,8 +793,8 @@ async def test_parked_referee_feature_off_is_empty(monkeypatch) -> None:
 
 def _outstanding(monkeypatch, rows: list[tuple[int, str]]) -> list[list[str]]:
     """Patch the store's outstanding-save read: ``rows`` sit under ``tool/echo``; records each ask's target keys."""
-    import tai42_skeleton.states.store as states_store
     from tai42_skeleton.states.outbox.keys import target_key
+    from tai42_skeleton.states.store.store import PostgresStatesStore
 
     asked: list[list[str]] = []
     echo = target_key("tool", "echo")
@@ -803,7 +803,7 @@ def _outstanding(monkeypatch, rows: list[tuple[int, str]]) -> list[list[str]]:
         asked.append(list(targets))
         return [(row_id, status, ["k"], [echo]) for row_id, status in rows] if echo in targets else []
 
-    monkeypatch.setattr(states_store.PostgresStatesStore, "outbox_outstanding_on_targets", _read)
+    monkeypatch.setattr(PostgresStatesStore, "outbox_outstanding_on_targets", _read)
     return asked
 
 
@@ -811,7 +811,7 @@ def _outstanding(monkeypatch, rows: list[tuple[int, str]]) -> list[list[str]]:
 def waiting_calls(monkeypatch) -> dict[str, Any]:
     """The store's read of the deferred calls still to run: its ``rows``, none unless a test gives some, and each
     ask's names."""
-    import tai42_skeleton.states.store as states_store
+    from tai42_skeleton.states.store.store import PostgresStatesStore
 
     served: dict[str, Any] = {"rows": [], "asked": []}
 
@@ -819,13 +819,13 @@ def waiting_calls(monkeypatch) -> dict[str, Any]:
         served["asked"].append(list(tools))
         return [row for row in served["rows"] if row[2] in tools]
 
-    monkeypatch.setattr(states_store.PostgresStatesStore, "outbox_calls_waiting_on", _read)
+    monkeypatch.setattr(PostgresStatesStore, "outbox_calls_waiting_on", _read)
     return served
 
 
 def _counts(monkeypatch, counts: dict[str, int]) -> list[list[str]]:
     """Patch the store's record count: ``counts`` per ``tool`` target name; records each ask's names."""
-    import tai42_skeleton.states.store as states_store
+    from tai42_skeleton.states.store.store import PostgresStatesStore
 
     asked: list[list[str]] = []
 
@@ -834,7 +834,7 @@ def _counts(monkeypatch, counts: dict[str, int]) -> list[list[str]]:
         asked.append(list(target_names))
         return {name: counts[name] for name in target_names if name in counts}
 
-    monkeypatch.setattr(states_store.PostgresStatesStore, "count_records_for_targets", _count)
+    monkeypatch.setattr(PostgresStatesStore, "count_records_for_targets", _count)
     return asked
 
 

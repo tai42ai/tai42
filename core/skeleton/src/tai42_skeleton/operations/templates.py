@@ -38,17 +38,17 @@ from tai42_contract.app import tai42_app
 from tai42_contract.storage import StoragePathConflictError
 from tai42_contract.template import TemplatedText, TemplateNotFoundError, TemplateRenderError
 
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.app.bus.ops import ClearTemplateCache, EvictTemplate
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations._broadcast import broadcast, broadcast_after_change, fleet_fanout
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
     OperationFailedError,
-    operation,
 )
-from tai42_skeleton.operations._broadcast import broadcast, broadcast_after_change, fleet_fanout
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS, USE_ERRORS
 from tai42_skeleton.operations.response_models.shared import StringListResponse
 from tai42_skeleton.operations.response_models.templates import (

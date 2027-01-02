@@ -7,7 +7,7 @@ from typing import Any, Literal
 import pytest
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
 
-from tai42_skeleton.operations import NotFoundError
+from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.operations.sessions import template_reads, template_writes
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents

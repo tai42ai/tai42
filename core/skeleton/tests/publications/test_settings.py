@@ -12,7 +12,7 @@ from tai42_contract.publications import PublicationSettings
 
 from tai42_skeleton.authz.execution import RunsAsWriteError
 from tai42_skeleton.interactions.asker_context import session_asker
-from tai42_skeleton.operations import BadRequestError, ConflictError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 from tai42_skeleton.operations.publications.create import create_publication
 from tai42_skeleton.operations.publications.settings_write import save_publication_settings, sent_settings
 from tai42_skeleton.publications import kinds

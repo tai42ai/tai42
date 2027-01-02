@@ -176,10 +176,11 @@ def test_a_none_boot_without_the_conversations_router_runs_the_conversations_lif
     async def _redrive_pending() -> None:
         redriven.append("pending")
 
-    import tai42_skeleton.conversations as conversations_package
+    from tai42_skeleton.conversations import delivery
+    from tai42_skeleton.conversations.turn import redrive
 
-    monkeypatch.setattr(conversations_package, "redrive_accepted", _redrive_accepted)
-    monkeypatch.setattr(conversations_package, "redrive_pending", _redrive_pending)
+    monkeypatch.setattr(redrive, "redrive_accepted", _redrive_accepted)
+    monkeypatch.setattr(delivery, "redrive_pending", _redrive_pending)
 
     async def run() -> None:
         manifest = {"default_routers": "none", "routers_modules": ["tai42_skeleton.routers.tools"]}

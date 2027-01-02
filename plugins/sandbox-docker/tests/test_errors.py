@@ -23,7 +23,7 @@ from tai42_contract.sandbox import (
     SandboxNetwork,
 )
 from tai42_kit.backend import PrivateLoop
-from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch
 from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources
 from tai42_kit.sandbox import (
     MARKER_DURABILITY,

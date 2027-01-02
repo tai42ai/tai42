@@ -70,8 +70,9 @@ from tai42_skeleton.manifest import selection_admits
 from tai42_skeleton.operations.connector_store_gate import require_connector_store
 from tai42_skeleton.operations.live_config import live_judged_config
 from tai42_skeleton.operations.presets.delete import clear_overlay_rows
-from tai42_skeleton.ownership import check_act, owners_write
+from tai42_skeleton.ownership.check import check_act
 from tai42_skeleton.ownership.holders import holders_refusal, used_by_refusal
+from tai42_skeleton.ownership.owner_write import owners_write
 from tai42_skeleton.tools.binding.branch import branch_names, renamed_branches
 from tai42_skeleton.tools.naming import normalized_name
 from tai42_skeleton.versioning.transaction import PgTransaction

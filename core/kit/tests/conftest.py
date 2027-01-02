@@ -125,11 +125,11 @@ def _reset_client_epoch() -> object:
     maps, the registries, and the settings-cache stamp; without a restore, a test
     that advances it would leak a non-zero epoch into every later test.
     """
-    from tai42_kit.clients import base as client_base
+    from tai42_kit import client_epoch
 
-    saved = client_base._client_epoch
+    saved = client_epoch._client_epoch
     yield
-    client_base._client_epoch = saved
+    client_epoch._client_epoch = saved
 
 
 @pytest.fixture(autouse=True)

@@ -15,8 +15,8 @@ from tai42_contract.tools import ReferenceHolder
 import tai42_skeleton.operations.storage as storage_ops
 import tai42_skeleton.operations.templates as templates_ops
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import state_templates as state_templates_ops
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.owned_records import FixtureRecord, registered_records

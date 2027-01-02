@@ -6,8 +6,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from tai42_contract.interactions import reset_park_completion, set_park_completion
-from tai42_contract.tools import tool_call_frame
+from tai42_contract.tools import reset_park_completion, set_park_completion, tool_call_frame
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME

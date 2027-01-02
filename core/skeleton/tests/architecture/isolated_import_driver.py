@@ -59,7 +59,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_PACKAGE = "tai42_skeleton"
-UNBOUND_HANDLE_MODULE = "tai42_contract/app/handle.py"
+UNBOUND_HANDLE_MODULE = "tai42_contract/app_handle.py"
 
 # The per-module import bound. The slowest skeleton module, imported first in its own child
 # with every sibling child running, took 47.0 s with twenty children sharing four cores of a

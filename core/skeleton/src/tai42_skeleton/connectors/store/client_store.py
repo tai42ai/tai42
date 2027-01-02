@@ -31,14 +31,15 @@ from typing import TYPE_CHECKING, Any, Literal, LiteralString, cast, get_args
 from psycopg import AsyncConnection, AsyncCursor, sql
 from tai42_contract.connectors.errors import ConnectorError
 from tai42_contract.errors import ErrorKind
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
-from tai42_kit.db import component_store_configured, component_store_settings
+from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.client import CLIENT_AUTH_METHODS, ClientAuthMethod
 from tai42_skeleton.connectors.oauth.discovery import same_issuer
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.db.not_configured import not_configured_message
+from tai42_skeleton.db.reads import skeleton_reading
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 if TYPE_CHECKING:
     from tai42_skeleton.connectors.oauth.registration import RegisteredClient
@@ -203,10 +204,6 @@ class ConnectorClientStore:
         if not component_store_configured(SKELETON_COMPONENT):
             raise ConnectorStoreNotConfiguredError(not_configured_message("connector client store"))
 
-    @staticmethod
-    def _pool() -> Any:
-        return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
-
     @asynccontextmanager
     async def _write_cursor(self, conn: AsyncConnection[Any] | None = None) -> AsyncIterator[AsyncCursor[Any]]:
         """A cursor on the caller's connection, else on one of the pool whose transaction ends with the block."""
@@ -215,12 +212,12 @@ class ConnectorClientStore:
             async with conn.cursor() as cur:
                 yield cur
             return
-        async with self._pool() as pool, pool.connection() as own, own.transaction(), own.cursor() as cur:
+        async with skeleton_transaction() as own, own.cursor() as cur:
             yield cur
 
     async def _select(self, where: LiteralString, params: Sequence[Any]) -> list[StoredClientRow]:
         self._require_configured()
-        async with self._pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 sql.SQL(
                     "SELECT {columns} FROM connector_oauth_clients WHERE {where} "
@@ -290,7 +287,7 @@ class ConnectorClientStore:
         that is neither dead nor past its secret's expiry; a connector with neither is absent.
         """
         self._require_configured()
-        async with self._pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT connector_id, bool_or(source = 'manual'), "
                 "bool_or(source = 'dynamic' AND NOT dead AND (secret_expires_at IS NULL OR secret_expires_at > now())) "
@@ -413,7 +410,7 @@ class ConnectorClientStore:
     async def enumerate_rows(self) -> list[StoredClientRow]:
         """Every row as stored, dead and expired ones included, ordered by ``client_row_id``."""
         self._require_configured()
-        async with self._pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 sql.SQL("SELECT {columns} FROM connector_oauth_clients ORDER BY client_row_id").format(columns=_COLUMNS)
             )

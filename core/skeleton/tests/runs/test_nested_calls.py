@@ -25,8 +25,9 @@ from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.errors import FailedCallResultError
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.monitoring import TokenUsage
+from tai42_contract.retry import RetryLevel
 from tai42_contract.secrets import SecretText, SecretValue, unwrap_secrets
-from tai42_contract.tools import ClientToolError, RetryLevel, report_dispatch_usage
+from tai42_contract.tools import ClientToolError, report_dispatch_usage
 from tai42_kit.monitoring import RunTraceRoot, open_run_trace
 from tai42_kit.time_testing import park_until_first_done, wait_reached
 

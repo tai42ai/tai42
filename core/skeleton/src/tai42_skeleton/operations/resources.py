@@ -21,7 +21,8 @@ from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.media import MediaBlock
 from tai42_kit.template.path_guard import UnsafeTemplatePathError
 
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, operation
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.response_models.resources import ResourceContent
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.template import ContentNotLoadableError

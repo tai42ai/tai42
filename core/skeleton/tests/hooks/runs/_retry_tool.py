@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
-from tai42_contract.tools import FailureState, note_failure_state
+from tai42_contract.retry import FailureState, note_failure_state
 
 calls: list[int] = []
 

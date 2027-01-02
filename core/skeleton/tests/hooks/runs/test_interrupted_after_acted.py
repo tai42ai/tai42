@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.interactions import VisitAct
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import StateAttach, StateBinding, StateContext
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, RetryLevel
+from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 
 from tai42_skeleton.hooks import firing
 from tai42_skeleton.hooks.runs import attempt as attempt_module

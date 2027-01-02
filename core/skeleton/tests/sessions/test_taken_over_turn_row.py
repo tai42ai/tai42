@@ -10,7 +10,6 @@ from typing import Any, cast
 
 import pytest
 
-from tai42_skeleton.runs import store as store_module
 from tai42_skeleton.runs.models import RunRow
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.actor import engine_turns, turn_end, turns
@@ -20,8 +19,7 @@ from tai42_skeleton.sessions.inputs import InputRecord
 from tai42_skeleton.sessions.turn_rows import turn_run_id
 from tai42_skeleton.sessions.writes import SessionWrite
 
-from .._fakes.client_ctx import serve_fake_postgres
-from ..runs.conftest import FakeRunIndexPg
+from ..runs.conftest import serve_fake_run_index_pg
 from .conftest import held_session
 
 _USED = [{"connection_id": "conn-1", "shared": True}]
@@ -53,8 +51,7 @@ def _answering(value: Any) -> Callable[..., Awaitable[Any]]:
 @pytest.fixture
 def write(monkeypatch: pytest.MonkeyPatch) -> _Write:
     """The write every fenced write of a session is, over an empty runs index."""
-    pg = FakeRunIndexPg()
-    serve_fake_postgres(monkeypatch, store_module, pg)
+    pg = serve_fake_run_index_pg(monkeypatch)
     fenced_write = _Write(pg.connection().cursor())
 
     @asynccontextmanager

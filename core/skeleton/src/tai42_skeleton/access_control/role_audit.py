@@ -76,6 +76,6 @@ class RoleAuditView:
 
 def role_audit() -> RoleAuditView:
     """Build the active audit view over the generic versioned store."""
-    from tai42_skeleton.versioning import versioned_store
+    from tai42_skeleton.versioning.store import versioned_store
 
     return RoleAuditView(versioned_store())

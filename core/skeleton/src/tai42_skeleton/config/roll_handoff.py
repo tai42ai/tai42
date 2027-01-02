@@ -33,7 +33,8 @@ from tai42_skeleton.config.recycle_policy import UNREACHABLE_REPORT
 if TYPE_CHECKING:
     from tai42_kit.utils.run_bound import RunBound
 
-    from tai42_skeleton.app.bus import FleetResult, WorkerBus, WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import FleetResult, WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.worker_bus import WorkerBus
     from tai42_skeleton.app.server import TaiMCP
 
 logger = logging.getLogger(__name__)

@@ -50,12 +50,25 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object, refuse_unknown_fields, require_body_int
-from tai42_skeleton.operations.presets import (
-    PresetCreate,
-    PresetValidate,
-    PresetVersionSave,
+from tai42_skeleton.operations.adapter import (
+    read_json_object,
+    refuse_unknown_fields,
+    register_operation_route,
+    require_body_int,
+)
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.presets.create import create_preset as _create_preset_op
+from tai42_skeleton.operations.presets.delete import delete_preset as _delete_preset_op
+from tai42_skeleton.operations.presets.models import PresetCreate, PresetValidate, PresetVersionSave
+from tai42_skeleton.operations.presets.ownership import share_preset as _share_preset_op
+from tai42_skeleton.operations.presets.ownership import unshare_preset as _unshare_preset_op
+from tai42_skeleton.operations.presets.read import get_preset as _get_preset_op
+from tai42_skeleton.operations.presets.read import get_version as _get_version_op
+from tai42_skeleton.operations.presets.read import list_presets as _list_presets_op
+from tai42_skeleton.operations.presets.read import list_versions as _list_versions_op
+from tai42_skeleton.operations.presets.read import preset_referees as _preset_referees_op
+from tai42_skeleton.operations.presets.readers import (
     read_edit_extensions,
     read_input_map,
     read_input_schema,
@@ -63,51 +76,12 @@ from tai42_skeleton.operations.presets import (
     read_output_schema,
     read_state_binding,
 )
-from tai42_skeleton.operations.presets import (
-    create_preset as _create_preset_op,
-)
-from tai42_skeleton.operations.presets import (
-    delete_preset as _delete_preset_op,
-)
-from tai42_skeleton.operations.presets import (
-    get_preset as _get_preset_op,
-)
-from tai42_skeleton.operations.presets import (
-    get_version as _get_version_op,
-)
-from tai42_skeleton.operations.presets import (
-    list_presets as _list_presets_op,
-)
-from tai42_skeleton.operations.presets import (
-    list_versions as _list_versions_op,
-)
-from tai42_skeleton.operations.presets import (
-    preset_referees as _preset_referees_op,
-)
-from tai42_skeleton.operations.presets import (
-    rename_preset as _rename_preset_op,
-)
-from tai42_skeleton.operations.presets import (
-    rollback_preset as _rollback_preset_op,
-)
-from tai42_skeleton.operations.presets import (
-    save_version as _save_version_op,
-)
-from tai42_skeleton.operations.presets import (
-    set_preset_version_tags as _set_preset_version_tags_op,
-)
-from tai42_skeleton.operations.presets import (
-    share_preset as _share_preset_op,
-)
-from tai42_skeleton.operations.presets import (
-    unshare_preset as _unshare_preset_op,
-)
-from tai42_skeleton.operations.presets import (
-    validate_preset as _validate_preset_op,
-)
-from tai42_skeleton.operations.presets import (
-    validate_version as _validate_version_op,
-)
+from tai42_skeleton.operations.presets.rename import rename_preset as _rename_preset_op
+from tai42_skeleton.operations.presets.validate import validate_preset as _validate_preset_op
+from tai42_skeleton.operations.presets.validate import validate_version as _validate_version_op
+from tai42_skeleton.operations.presets.versions import rollback_preset as _rollback_preset_op
+from tai42_skeleton.operations.presets.versions import save_version as _save_version_op
+from tai42_skeleton.operations.presets.versions import set_preset_version_tags as _set_preset_version_tags_op
 
 #: The presets family's door.
 API_PRESETS_DOOR = DoorDeclaration(

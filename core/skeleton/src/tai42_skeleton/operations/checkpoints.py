@@ -41,8 +41,8 @@ from tai42_kit.llm.checkpoint import checkpoint_provider_facts, delete_checkpoin
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
 from tai42_kit.llm.settings import llm_provider_settings
 
-from tai42_skeleton.operations import operation
 from tai42_skeleton.operations.checkpoint_metrics import sweep_spared_counter
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.response_models.checkpoints import CheckpointSweepResult
 
 if TYPE_CHECKING:

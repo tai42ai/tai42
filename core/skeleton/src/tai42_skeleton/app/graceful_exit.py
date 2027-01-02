@@ -2,8 +2,8 @@
 
 A worker leaves through its one exit latch: a decision to leave, taken once, which begins the
 life's leaving — the latch and the ``recycling`` census row flip together on the bus — then the
-single SIGTERM a process life sends itself (:meth:`~tai42_skeleton.app.bus.WorkerBus.request_graceful_exit`
-decides and signals at once; :meth:`~tai42_skeleton.app.bus.WorkerBus.decide_departure` decides
+single SIGTERM a process life sends itself (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.request_graceful_exit`
+decides and signals at once; :meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.decide_departure` decides
 only when no in-flight change holds the exit, and the signal follows the departure's announce).
 Its already-installed graceful handler runs, so
 in-flight work finishes before the process ends, within that handler's own bound. For a serve
@@ -24,7 +24,7 @@ dies, and the writer of a change departs through :func:`depart` once its reply i
 (:mod:`~tai42_skeleton.app.writer_exit`).
 From outside the worker's process, a roll reaches the latch as the bus ``Recycle`` op, and a stop
 (a deploy, ``docker stop``, a scale-down) as its first stop signal, which the process's host
-observes (:meth:`~tai42_skeleton.app.bus.WorkerBus.stop_began`) and sends nothing more for.
+observes (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.stop_began`) and sends nothing more for.
 """
 
 from __future__ import annotations
@@ -34,7 +34,8 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from tai42_skeleton.app.bus import ExitHold, WorkerBus
+    from tai42_skeleton.app.bus.exit_latch import ExitHold
+    from tai42_skeleton.app.bus.worker_bus import WorkerBus
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +43,7 @@ logger = logging.getLogger(__name__)
 async def depart(bus: WorkerBus, reason: str, holds: Sequence[ExitHold] = ()) -> bool:
     """The writer's own graceful exit, for ``reason``: ``True`` when this call started it.
 
-    ``holds`` are the deferred exits (:meth:`~tai42_skeleton.app.bus.WorkerBus.defer_exit`) the
+    ``holds`` are the deferred exits (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.defer_exit`) the
     writer's change holds on its own member bus; they are released first, on every path, so this
     exit never leaves one held. The exit then waits until no other in-flight change holds it
     (each answers its reply first, and holds the exit no longer), so one exit follows them all
@@ -61,12 +62,12 @@ async def leave_when_settled(bus: WorkerBus, reason: str) -> bool:
     """This member's graceful exit for ``reason`` once no in-flight change holds it; ``True`` when this call started it.
 
     Waits until no change this worker runs holds its exit
-    (:meth:`~tai42_skeleton.app.bus.WorkerBus.deferred_exits_settled`), then decides to leave in
-    one step with that check (:meth:`~tai42_skeleton.app.bus.WorkerBus.decide_departure`): a
+    (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.deferred_exits_settled`), then decides to leave in
+    one step with that check (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.decide_departure`): a
     change that held the exit meanwhile is waited for in turn, and once the decision is taken a
     carried roll or any other change refuses to start. A worker already leaving by then is logged
     at INFO and left alone. Otherwise it waits for the decision's ``recycling`` announce
-    (:meth:`~tai42_skeleton.app.bus.WorkerBus.announce_departure`), so the census reads the
+    (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.announce_departure`), so the census reads the
     departing life as a gap and waits for its successor, then sends the departure's signal. The
     decision is final: an announce that fails still sends the signal, then raises.
     """

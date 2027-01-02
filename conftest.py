@@ -97,7 +97,7 @@ def _app_binding_slot() -> _GlobalSlot | None:
     """
     if importlib.util.find_spec("tai42_contract") is None:
         return None
-    from tai42_contract.app.handle import tai42_app
+    from tai42_contract.app_handle import tai42_app
 
     def read() -> Any:
         return object.__getattribute__(tai42_app, "_impl")

@@ -44,6 +44,7 @@ async def _account(phone_number_id: str, waba_id: str, access_token: SecretStr) 
     """The number as Meta reads it back under ``access_token``; one in use in the WhatsApp Business app is refused."""
     response = await send_request(
         f"{whatsapp_settings().api_base_url}/{phone_number_id}",
+        asked="the number's read",
         access_token=access_token,
         method="get",
         params={"fields": "id,display_phone_number,is_on_biz_app"},
@@ -96,6 +97,7 @@ async def exchange(
     with _refusing():
         response = await send_request(
             f"{settings.api_base_url}/oauth/access_token",
+            asked="the sign-up code's exchange",
             access_token=None,
             method="get",
             params={
@@ -131,11 +133,13 @@ async def after_connect(connection: ConnectionRecord) -> None:
                 "override_callback_uri": door_address("/inbound"),
                 "verify_token": require_delivery_secret(settings.verify_token, "CHANNEL_WHATSAPP_VERIFY_TOKEN"),
             },
+            asked="the webhook subscription",
             access_token=access_token,
         )
         await send_request(
             f"{settings.api_base_url}/{phone_number_id}/register",
             {"messaging_product": "whatsapp", "pin": connection.config_values["pin"].get_secret_value()},
+            asked="the number's registration",
             access_token=access_token,
         )
         await provision_flow_encryption(phone_number_id, access_token)

@@ -14,15 +14,9 @@ from typing import Any
 
 import pytest
 from tai42_contract.conversations import channel_door
-from tai42_contract.interactions import (
-    NO_RUN_RESULT,
-    DeliveryAddress,
-    InteractionResponse,
-    ResumeBuffered,
-    reset_park_completion,
-    set_park_completion,
-)
+from tai42_contract.interactions import NO_RUN_RESULT, InteractionResponse, ResumeBuffered
 from tai42_contract.states import StateContext
+from tai42_contract.tools import DeliveryAddress, reset_park_completion, set_park_completion
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME

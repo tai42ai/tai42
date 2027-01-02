@@ -7,7 +7,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import component_store_settings
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
 
 async def execute_store_sql(sql: QueryNoTemplate, params: tuple = (), *, component: str = SKELETON_COMPONENT) -> None:

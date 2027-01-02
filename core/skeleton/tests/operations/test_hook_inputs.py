@@ -17,8 +17,9 @@ from tai42_contract.sessions import SessionInput
 
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.interactions.record_media_claims import RecordClaims, claim_record_media
-from tai42_skeleton.operations import BadRequestError, record_target
 from tai42_skeleton.operations import hooks as hooks_ops
+from tai42_skeleton.operations import record_target
+from tai42_skeleton.operations.errors import BadRequestError
 
 from ..conversations.fetched_media import media_door, stored_ask_image, uploads_of
 

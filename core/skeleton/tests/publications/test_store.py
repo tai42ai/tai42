@@ -22,12 +22,10 @@ from tai42_contract.publications import (
 )
 from tai42_contract.versioning.errors import DocumentNotFoundError, DocumentVersionNotFoundError
 from tai42_contract.versioning.models import DocumentRecord
-from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-import tai42_skeleton.versioning.store as versioning_store
-from tai42_skeleton.operations import ConflictError
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.publications.bodies import content_body, empty_body, stored_body
 from tai42_skeleton.publications.settings_store import (
     HeldPublicationSettings,
@@ -51,16 +49,13 @@ def name() -> str:
 
 
 @pytest.fixture(params=["in memory", pytest.param("live", marks=pytest.mark.integration)])
-async def store(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, name: str
-) -> AsyncIterator[PublicationStore]:
+async def store(request: pytest.FixtureRequest, name: str) -> AsyncIterator[PublicationStore]:
     """The publications' store on the case's Postgres."""
     if request.param == "in memory":
         request.getfixturevalue("publications_pg")
         yield publication_store()
         return
     require_real_pg("the publications' tables")
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     reset_all_settings()
     await apply_platform_chains()
     yield publication_store()

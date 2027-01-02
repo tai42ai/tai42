@@ -261,7 +261,7 @@ _PRINTS_TOOLS = """
 import asyncio, json
 from typing import Literal
 from tai42_contract.presets import PresetSpec
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from tests._boot_read_bus import bus_built_as_the_boot_read
 from tai42_skeleton.app.build import build_app

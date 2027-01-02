@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from tai42_skeleton.states.outbox import apply as apply_mod
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .._fakes.configuration_race import Pause
 from .._settings_hold import held_while_parked

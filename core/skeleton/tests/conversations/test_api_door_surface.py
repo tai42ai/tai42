@@ -17,17 +17,16 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.conversations import ConversationAnswer, ThreadQueueOverflowError
 
-import tai42_skeleton.conversations as conversations_package
 from tai42_skeleton.conversations.caps import AddressRateLimitedError
 from tai42_skeleton.conversations.models import PersonThreadClosedError
+from tai42_skeleton.conversations.turn import api_door, event_door
 from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
 from tai42_skeleton.conversations.turn.errors import (
     ConversationRouteResolutionError,
     ThreadAddressUnknownError,
     ThreadNotFoundError,
 )
-from tai42_skeleton.operations import BadRequestError
-from tai42_skeleton.operations.errors import NotSupportedError
+from tai42_skeleton.operations.errors import BadRequestError, NotSupportedError
 
 from .._http_requests import http_request
 from .conftest import DOOR_RULE_REFUSALS, conversations_router
@@ -82,7 +81,7 @@ class _Engine:
 
 def _client(monkeypatch, engine: _Engine) -> TestClient:
     router = conversations_router()
-    monkeypatch.setattr(conversations_package, "submit_api_message", engine)
+    monkeypatch.setattr(api_door, "submit_api_message", engine)
     monkeypatch.setattr(router.submissions, "acting_principal", lambda: "caller")
     routes = [Route("/api/conversations/{route_name}/messages", router.send_conversation_message, methods=["POST"])]
     return TestClient(Starlette(routes=routes))
@@ -98,7 +97,7 @@ def _post(client: TestClient, path: str = _PATH, body=None):
 def test_a_door_rejects_during_a_reload_before_the_turn(monkeypatch):
     engine = _Engine()
     router = conversations_router()
-    monkeypatch.setattr(conversations_package, "submit_api_message", engine)
+    monkeypatch.setattr(api_door, "submit_api_message", engine)
 
     class _Reloading:
         reloading = True
@@ -382,7 +381,7 @@ class _EventEngine:
 
 def _event_client(monkeypatch, engine: _EventEngine) -> TestClient:
     router = conversations_router()
-    monkeypatch.setattr(conversations_package, "submit_event", engine)
+    monkeypatch.setattr(event_door, "submit_event", engine)
     monkeypatch.setattr(router.submissions, "acting_principal", lambda: "caller")
     routes = [Route("/api/conversations/{route_name}/events", router.send_conversation_event, methods=["POST"])]
     return TestClient(Starlette(routes=routes))

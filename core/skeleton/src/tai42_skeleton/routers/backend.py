@@ -27,11 +27,12 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object
+from tai42_skeleton.operations.adapter import read_json_object, register_operation_route
 from tai42_skeleton.operations.backend import backend_info as _backend_info_op
 from tai42_skeleton.operations.backend import fleet_reload_config as _fleet_reload_config_op
 from tai42_skeleton.operations.backend import list_workers as _list_workers_op
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError
 
 #: The backend family's door.
 API_BACKEND_DOOR = DoorDeclaration(

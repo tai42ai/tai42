@@ -17,13 +17,15 @@ from tai42_contract.states.binding import StateBinding
 from tai42_contract.states.errors import StateNotFoundError
 from tai42_contract.states.ownership import STATE_KIND
 
-import tai42_skeleton.conversations as conversations
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets.states import StatesFacet
-from tai42_skeleton.operations import BadRequestError, ConflictError
-from tai42_skeleton.operations import presets as preset_ops
-from tai42_skeleton.operations.errors import ForbiddenError
+from tai42_skeleton.conversations import cache as conversations
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotSupportedError
 from tai42_skeleton.operations.presets import authoring
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.read import list_versions
+from tai42_skeleton.operations.presets.validate import validate_preset, validate_version
+from tai42_skeleton.operations.presets.versions import save_version
 from tai42_skeleton.tools import binding_save
 
 from ..._fakes.binding_save_seam import admit_every_state
@@ -41,17 +43,17 @@ async def _refusal(write: Awaitable[Any]) -> str:
 
 async def _assert_version_refused_alike(name: str, **draft: Any) -> str:
     """The save's refusal of ``draft``, once the dry run answered the same and neither stored a version."""
-    before = [row["version"] for row in await preset_ops.list_versions(name=name)]
-    verdict = await preset_ops.validate_version(name=name, **draft)
-    refusal = await _refusal(preset_ops.save_version(name=name, **draft))
+    before = [row["version"] for row in await list_versions(name=name)]
+    verdict = await validate_version(name=name, **draft)
+    refusal = await _refusal(save_version(name=name, **draft))
     assert verdict == {"valid": False, "error": refusal}
-    assert [row["version"] for row in await preset_ops.list_versions(name=name)] == before
+    assert [row["version"] for row in await list_versions(name=name)] == before
     return refusal
 
 
 async def _assert_create_refused_alike(**draft: Any) -> str:
-    verdict = await preset_ops.validate_preset(**draft)
-    refusal = await _refusal(preset_ops.create_preset(**{"extensions": [], "output_schema": None, **draft}))
+    verdict = await validate_preset(**draft)
+    refusal = await _refusal(create_preset(**{"extensions": [], "output_schema": None, **draft}))
     assert verdict == {"valid": False, "error": refusal}
     return refusal
 
@@ -90,7 +92,7 @@ async def test_a_version_a_bound_route_cannot_run_is_refused() -> None:
         instance.app.conversations.register_target_validator("tool", "weather", _refuse_bad_units)
         refusal = await _assert_version_refused_alike("p", fixed_kwargs={"units": "bad"})
         assert "route 'rp', bound to preset 'p'" in refusal
-        assert await preset_ops.validate_version(name="p", fixed_kwargs={"units": "fine"}) == {
+        assert await validate_version(name="p", fixed_kwargs={"units": "fine"}) == {
             "valid": True,
             "error": None,
         }
@@ -125,15 +127,15 @@ async def test_a_draft_whose_branch_takes_a_held_name_is_refused() -> None:
         await _create("p")
         await _create("p_exta")
         assert await _assert_version_refused_alike("p", extensions=[["exta"]]) == "p_exta is taken by preset p_exta"
-        assert await preset_ops.validate_version(name="p", extensions=[["extb"]]) == {"valid": True, "error": None}
+        assert await validate_version(name="p", extensions=[["extb"]]) == {"valid": True, "error": None}
 
 
 @pytest.mark.usefixtures("versioning_pg")
 async def test_a_draft_keeping_its_own_branches_is_accepted() -> None:
     async with instance.app.app_context(_manifest()):
         await _create("p", extensions=[["exta"]])
-        assert await preset_ops.validate_version(name="p", description="new") == {"valid": True, "error": None}
-        assert (await preset_ops.save_version(name="p", description="new"))["version"] == 2
+        assert await validate_version(name="p", description="new") == {"valid": True, "error": None}
+        assert (await save_version(name="p", description="new"))["version"] == 2
 
 
 @pytest.mark.usefixtures("versioning_pg")
@@ -150,8 +152,8 @@ async def test_the_binding_judged_is_the_one_the_version_will_hold(monkeypatch: 
         instance.app.presets.register_write_validator("weather", validator)
         drafts: list[dict[str, Any]] = [{"state_binding": _BINDING}, {"description": "new"}, {"state_binding": None}]
         for draft in drafts:
-            await preset_ops.validate_version(name="p", **draft)
-            await preset_ops.save_version(name="p", **draft)
+            await validate_version(name="p", **draft)
+            await save_version(name="p", **draft)
         assert seen == [_BINDING, _BINDING, _BINDING, _BINDING, None, None]
 
 
@@ -160,14 +162,14 @@ async def test_a_carried_binding_is_not_admitted_again(monkeypatch: pytest.Monke
     admit_every_state(monkeypatch)
     async with instance.app.app_context(_manifest()):
         await _create("p")
-        await preset_ops.save_version(name="p", state_binding=_BINDING)
+        await save_version(name="p", state_binding=_BINDING)
 
         async def refuse(*_args: Any, **_kwargs: Any) -> None:
             raise StateNotFoundError("state 'status' is not declared")
 
         monkeypatch.setattr(binding_save, "validate_binding", refuse)
-        assert await preset_ops.validate_version(name="p", description="new") == {"valid": True, "error": None}
-        assert await preset_ops.validate_version(name="p", state_binding=_BINDING) == {
+        assert await validate_version(name="p", description="new") == {"valid": True, "error": None}
+        assert await validate_version(name="p", state_binding=_BINDING) == {
             "valid": False,
             "error": "invalid state_binding: state 'status' is not declared",
         }
@@ -184,12 +186,12 @@ async def test_a_binding_naming_a_state_the_author_may_not_use_is_an_invalid_dra
     monkeypatch.setattr(StatesFacet, "assert_usable", refuse)
     async with instance.app.app_context(_manifest()):
         await _create("p")
-        assert await preset_ops.validate_version(name="p", state_binding=_BINDING) == {
+        assert await validate_version(name="p", state_binding=_BINDING) == {
             "valid": False,
             "error": f"invalid state_binding: {refusal(STATE_KIND, 'status')}",
         }
         with pytest.raises(refusal):
-            await preset_ops.save_version(name="p", state_binding=_BINDING)
+            await save_version(name="p", state_binding=_BINDING)
 
 
 @pytest.mark.usefixtures("versioning_pg")
@@ -206,17 +208,17 @@ async def test_a_draft_sending_the_mask_as_a_value_is_invalid_in_the_create_s_wo
 async def test_a_draft_of_a_name_no_preset_holds_is_out_of_reach() -> None:
     async with instance.app.app_context(_manifest()):
         with pytest.raises(RecordOutOfReachError):
-            await preset_ops.validate_version(name="nope", description="new")
+            await validate_version(name="nope", description="new")
 
 
 async def test_each_dry_run_without_a_store_is_not_supported(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
     async with instance.app.app_context(_manifest()):
         for dry_run in (
-            preset_ops.validate_preset(name="p", base_tool="weather"),
-            preset_ops.validate_version(name="p", description="new"),
+            validate_preset(name="p", base_tool="weather"),
+            validate_version(name="p", description="new"),
         ):
-            with pytest.raises(preset_ops.NotSupportedError):
+            with pytest.raises(NotSupportedError):
                 await dry_run
 
 
@@ -230,5 +232,5 @@ async def test_a_draft_with_two_lines_of_one_from_format_is_refused() -> None:
         assert await _assert_version_refused_alike("p", conversions=twice) == refusal
         draft = {"name": "q", "base_tool": "weather", "description": "d", "fixed_kwargs": {}}
         assert await _assert_create_refused_alike(**draft, conversions=twice) == refusal
-        assert await preset_ops.validate_version(name="p", conversions=[pdf]) == {"valid": True, "error": None}
-        assert await preset_ops.validate_preset(**draft, conversions=[pdf]) == {"valid": True, "error": None}
+        assert await validate_version(name="p", conversions=[pdf]) == {"valid": True, "error": None}
+        assert await validate_preset(**draft, conversions=[pdf]) == {"valid": True, "error": None}

@@ -7,8 +7,8 @@ from typing import Any
 from fastapi import Request
 from tai42_contract.conversations import ConversationRouteCreateBody, TargetConversationConfig
 
-from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.adapter import read_json_object, validate_body
+from tai42_skeleton.operations.errors import BadRequestError
 
 # The operator-send optional rich fields, each ``(field, expected type, 400 message)``.
 # ``schema``/``template``/``location``/``header`` are objects, ``media``/``options``/

@@ -359,7 +359,7 @@ from fastmcp import Client
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app.build import build_app
-from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.bus.models import WorkerKind
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
 from tai42_skeleton.manifest import Manifest

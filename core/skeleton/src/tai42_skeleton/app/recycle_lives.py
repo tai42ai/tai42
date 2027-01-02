@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from tai42_skeleton.app.bus import WorkerKind, WorkerRow, WorkerState, presence_fresh
+from tai42_skeleton.app.bus.models import WorkerKind, WorkerRow, WorkerState, presence_fresh
 
 
 def row_named(rows: Sequence[WorkerRow], name: str) -> WorkerRow | None:

@@ -12,8 +12,8 @@ import pytest
 from pydantic import BaseModel
 from tai42_contract.interactions import AnswerFormat
 
-from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions.ask.payload import build_payload
+from tai42_skeleton.interactions.helper import ask
 
 
 class _Form(BaseModel):

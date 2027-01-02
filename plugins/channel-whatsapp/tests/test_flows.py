@@ -1226,11 +1226,12 @@ def test_degraded_chips_option_second_line_keeps_the_native_description(count: i
 
 def test_option_description_over_meta_cap_is_refused_naming_the_property():
     # Meta caps a dropdown/radio/checkbox option description at 300 characters: a longer one is
-    # refused at build naming the property and the option; a chip folds it with no documented cap.
+    # refused at build naming the property; a chip folds it with no documented cap.
     long_line = "d" * 301
     dropdown = {"type": "object", "properties": {"tier": {"type": "string", "enum": ["g"]}}}
-    with pytest.raises(ChannelInputError, match="option 'g' description is 301 characters"):
-        build_flow_data(dropdown, {}, {"tier": [{"value": "g", "label": "Gold", "description": long_line}]})
+    with pytest.raises(ChannelInputError, match="'tier' option description is 301 characters") as refused:
+        build_flow_data(dropdown, {}, {"tier": [{"value": "gld", "label": "Gold", "description": long_line}]})
+    assert not any(given in str(refused.value) for given in ("gld", "Gold", "ddd"))
     folded = build_flow_data(
         _chips_schema(["a", "b", "c"]),
         {},
@@ -3241,8 +3242,9 @@ def test_merged_range_union_skips_a_non_string_unavailable_entry():
 
 def test_merged_range_prefill_that_is_not_an_iso_date_is_refused():
     schema = _range_schema()
-    with pytest.raises(ChannelInputError, match="YYYY-MM-DD"):
+    with pytest.raises(ChannelInputError, match=r"'start'.*YYYY-MM-DD") as refused:
         build_flow_data(schema, {"start": "not-a-date"}, {})
+    assert "not-a-date" not in str(refused.value)
 
 
 def test_attach_field_reaction_on_a_non_selectable_control_is_refused():

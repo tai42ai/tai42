@@ -10,7 +10,6 @@ from tai42_contract.errors import ErrorKind, error_kind, is_transport_error
 from tai42_kit.compute import ComputePool
 from tai42_kit.compute.errors import ComputeWorkerLostError
 from tai42_kit.settings.cache_registry import reset_all_settings
-from tai42_kit.utils import data
 from tai42_kit.utils.data import jq_util, jq_worker
 from tai42_kit.utils.data.jq_errors import (
     JqBudgetExceededError,
@@ -271,12 +270,6 @@ class TestCurrentUserOfRecord:
             assert current_user() == await run_jq_first("$current_user", {}) == "bob"
         with current_user_of_record(None):
             assert current_user() is None
-
-    def test_is_exported_from_the_package(self):
-        assert data.current_user is current_user
-        assert "current_user" in data.__all__
-        assert data.current_user_of_record is current_user_of_record
-        assert "current_user_of_record" in data.__all__
 
 
 class TestCompileCheck:

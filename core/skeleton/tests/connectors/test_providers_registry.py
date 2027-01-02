@@ -24,7 +24,7 @@ from tai42_skeleton.connectors.providers.registry import (
     register_connector,
     usable_connector,
 )
-from tai42_skeleton.db import skeleton_migrations_dir
+from tai42_skeleton.db.discovery import skeleton_migrations_dir
 
 from .conftest import installed, make_oauth_descriptor
 

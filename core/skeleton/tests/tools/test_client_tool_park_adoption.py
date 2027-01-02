@@ -88,7 +88,7 @@ def test_a_real_ask_park_carries_the_continuation_bound_around_it() -> None:
                     set_execution_identity,
                 )
                 from tai42_skeleton.authz.identity import CallerIdentity
-                from tai42_skeleton.interactions import ask
+                from tai42_skeleton.interactions.helper import ask
 
                 # The identity an async park records its continuation under, bound around the
                 # ask ONLY: bound any wider it would send the dispatch through the live-fire

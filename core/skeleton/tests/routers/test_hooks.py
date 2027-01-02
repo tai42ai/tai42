@@ -15,7 +15,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from tai42_contract.hooks import HOOK_KIND, HookParams, TopicVerifierBinding
 from tai42_contract.ownership import RecordDisabledError
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import instance

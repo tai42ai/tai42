@@ -26,7 +26,7 @@ from tai42_skeleton.ownership.registry import OwnershipRegistry
 from tai42_skeleton.states import backup as states_backup
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import ownership as states_ownership
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_ids_starting_with
 from tai42_skeleton.template import ResourceManager
 

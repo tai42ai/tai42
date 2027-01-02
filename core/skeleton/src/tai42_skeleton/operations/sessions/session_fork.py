@@ -15,7 +15,8 @@ from tai42_contract.errors import UnavailableError
 from tai42_contract.ownership import OwnerEndedError
 from tai42_contract.sessions import ForkedFrom
 
-from tai42_skeleton.operations import BadRequestError, ConflictError, LimitReachedError, NotFoundError, operation
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, LimitReachedError, NotFoundError
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.sessions import SessionView
 from tai42_skeleton.operations.sessions.session_acts import refuse_busy, refuse_turn_point

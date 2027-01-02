@@ -11,7 +11,6 @@ from typing import Any
 from tai42_contract.interactions import (
     CHAINED_PARK_TOKEN_KEY,
     ChainedResume,
-    DeliveryAddress,
     ResumeBuffered,
     RunDoor,
     RunFailed,
@@ -19,6 +18,7 @@ from tai42_contract.interactions import (
     SuspendedInteraction,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_contract.tools import DeliveryAddress
 from tai42_kit.interactions.park_index import ReplacedStep, Waiter
 from tai42_kit.interactions.park_wait import buffer_answer, deliver_end
 

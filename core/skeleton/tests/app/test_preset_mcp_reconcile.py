@@ -33,7 +33,7 @@ from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.presets import PresetSpec
 from tai42_kit.db import ComponentStatus, MigrationScript
 
-import tai42_skeleton.versioning.store as store_module
+import tai42_skeleton.db.pool as pool_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -153,7 +153,7 @@ def test_deregister_store_less_reconcile_opens_no_store(monkeypatch):
 
     forbid_client_ctx = client_ctx_raising(AssertionError, "versioned store opened in a store-less deployment")
 
-    monkeypatch.setattr(store_module, "client_ctx", forbid_client_ctx)
+    monkeypatch.setattr(pool_module, "client_ctx", forbid_client_ctx)
 
     async def run():
         monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(return_value=[_FakeMcpTool()]))
@@ -218,7 +218,7 @@ def test_no_skeleton_database_opens_no_store_and_binds_every_served_name(monkeyp
 
     forbid_client_ctx = client_ctx_raising(AssertionError, "versioned store opened with no skeleton database")
 
-    monkeypatch.setattr(store_module, "client_ctx", forbid_client_ctx)
+    monkeypatch.setattr(pool_module, "client_ctx", forbid_client_ctx)
 
     async def run():
         monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(return_value=[_FakeMcpTool()]))

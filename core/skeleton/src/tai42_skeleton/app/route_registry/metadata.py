@@ -11,9 +11,9 @@ from typing import Literal
 
 from pydantic import BaseModel
 from tai42_contract.app import DeclaredRouteMetadata, RateLimitBudget
+from tai42_contract.app.facets.routing import RouteAction
 from tai42_contract.errors import CallerFacingError
 
-from tai42_skeleton.app.route_registry.route_action import RouteAction
 from tai42_skeleton.app.route_shapes import Shape
 
 __all__ = [

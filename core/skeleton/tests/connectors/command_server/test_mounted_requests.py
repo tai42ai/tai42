@@ -17,11 +17,12 @@ from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ConnectorRef, ResolvedConnection
 from tai42_contract.connectors.providers import ConfigFieldSpec
 from tai42_contract.errors import ErrorKind, error_kind
-from tai42_contract.tools import ClientToolError, RetryLevel
+from tai42_contract.retry import RetryLevel
+from tai42_contract.tools import ClientToolError
 from tai42_kit.clients.impl.mcp import FastMCPClient
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until
-from tai42_kit.utils.data.argument_schema import ArgumentSchema
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.server import TaiMCP

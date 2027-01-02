@@ -868,7 +868,7 @@ def test_extension_registration_carries_tool_refs():
 
 
 def test_get_client_tools_returns_framework_neutral_handles():
-    from tai42_contract.tools import AppTools
+    from tai42_contract.app import AppTools
 
     assert inspect.signature(AppTools.get_client_tools).return_annotation == "list[ClientTool]"
 

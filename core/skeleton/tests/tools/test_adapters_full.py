@@ -32,7 +32,7 @@ from pydantic import (
     ValidationError,
 )
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
-from tai42_kit.utils.data.argument_schema import ArgumentSchema
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema
 from tai42_kit.utils.unset import UNSET
 
 from tai42_skeleton.connectors.structured_errors import extract_connector_error_payload
