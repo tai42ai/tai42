@@ -112,14 +112,12 @@ def _option_block(name: str, label: str, value: str, description: str | None = N
     the property, never truncated or dropped.
     """
     if len(label) > _MAX_OPTION_TEXT_LEN:
-        raise FormSchemaError(
-            f"form schema property {name!r} option {label!r} exceeds {_MAX_OPTION_TEXT_LEN} characters"
-        )
+        raise FormSchemaError(f"form schema property {name!r} option exceeds {_MAX_OPTION_TEXT_LEN} characters")
     block: dict[str, Any] = {"text": {"type": "plain_text", "text": label}, "value": value}
     if description is not None:
         if len(description) > _MAX_OPTION_TEXT_LEN:
             raise FormSchemaError(
-                f"form schema property {name!r} option {label!r} description exceeds {_MAX_OPTION_TEXT_LEN} characters"
+                f"form schema property {name!r} option description exceeds {_MAX_OPTION_TEXT_LEN} characters"
             )
         block["description"] = {"type": "plain_text", "text": description}
     return block
@@ -224,7 +222,7 @@ def _radio_buttons(name: str, words: tuple[str, str]) -> dict[str, Any]:
     options: list[dict[str, Any]] = []
     for member, text, value in (("true_label", words[0], "true"), ("false_label", words[1], "false")):
         if len(text) > _MAX_OPTION_TEXT_LEN:
-            raise FormSchemaError(f"form field {name!r} {member} {text!r} exceeds {_MAX_OPTION_TEXT_LEN} characters")
+            raise FormSchemaError(f"form field {name!r} {member} exceeds {_MAX_OPTION_TEXT_LEN} characters")
         options.append({"text": {"type": "plain_text", "text": text}, "value": value})
     return {"type": "radio_buttons", "action_id": FIELD_ACTION_ID, "options": options}
 
@@ -236,11 +234,12 @@ def _slack_date(name: str, value: Any) -> str:
     Slack's date picker cannot show any other value.
     """
     if not isinstance(value, str) or not _SLACK_DATE_RE.match(value):
-        raise FormSchemaError(f"form field {name!r} date value must be 'YYYY-MM-DD', got {value!r}")
+        raise FormSchemaError(f"form field {name!r} date value must be 'YYYY-MM-DD'")
     try:
         datetime.date.fromisoformat(value)
-    except ValueError as exc:
-        raise FormSchemaError(f"form field {name!r} is not a valid calendar date: {value!r}") from exc
+    except ValueError:
+        # The parser's own error quotes the value.
+        raise FormSchemaError(f"form field {name!r} is not a valid calendar date") from None
     return value
 
 
@@ -255,12 +254,13 @@ def _slack_time(name: str, value: Any) -> str:
     if not isinstance(value, str) or not _SLACK_TIME_RE.match(value):
         raise FormSchemaError(
             f"form field {name!r} time value must be 'HH:mm' (24-hour, no seconds) — "
-            f"Slack's time picker cannot show seconds; got {value!r}"
+            "Slack's time picker cannot show seconds"
         )
     try:
         datetime.datetime.strptime(value, "%H:%M")
-    except ValueError as exc:
-        raise FormSchemaError(f"form field {name!r} is not a valid time of day: {value!r}") from exc
+    except ValueError:
+        # The parser's own error quotes the value.
+        raise FormSchemaError(f"form field {name!r} is not a valid time of day") from None
     return value
 
 
@@ -282,10 +282,11 @@ def field_instant(name: str, value: Any) -> datetime.datetime:
     """
     try:
         instant = datetime.datetime.fromisoformat(value)
-    except (TypeError, ValueError) as exc:
-        raise FormSchemaError(f"form field {name!r} is not a date and time with its offset: {value!r}") from exc
+    except (TypeError, ValueError):
+        # The parser's own error quotes the value.
+        raise FormSchemaError(f"form field {name!r} is not a date and time with its offset") from None
     if instant.tzinfo is None:
-        raise FormSchemaError(f"form field {name!r} is not a date and time with its offset: {value!r}")
+        raise FormSchemaError(f"form field {name!r} is not a date and time with its offset")
     return instant
 
 
@@ -294,7 +295,7 @@ def _apply_single_initial(name: str, element: dict[str, Any], value: Any) -> Non
     # the option whose value matches (a value not among the options is a caller bug, refused).
     match = find_option(element["options"], str(value).lower() if isinstance(value, bool) else value)
     if match is None:
-        raise FormSchemaError(f"form field {name!r} prefilled value {value!r} is not among its options")
+        raise FormSchemaError(f"form field {name!r} prefilled value is not among its options")
     element["initial_option"] = match
 
 
@@ -302,14 +303,12 @@ def _apply_multi_initial(name: str, element: dict[str, Any], value: Any) -> None
     # Prefill a checkboxes / multi_static_select from a list: each entry must be among the
     # options (a value outside them is a caller bug, refused naming the field).
     if not isinstance(value, list):
-        raise FormSchemaError(
-            f"form field {name!r} prefilled value for a multiple-choice control must be a list, got {value!r}"
-        )
+        raise FormSchemaError(f"form field {name!r} prefilled value for a multiple-choice control must be a list")
     matches: list[dict[str, Any]] = []
     for item in value:
         match = find_option(element["options"], item)
         if match is None:
-            raise FormSchemaError(f"form field {name!r} prefilled value {item!r} is not among its options")
+            raise FormSchemaError(f"form field {name!r} prefilled value is not among its options")
         matches.append(match)
     if matches:
         element["initial_options"] = matches

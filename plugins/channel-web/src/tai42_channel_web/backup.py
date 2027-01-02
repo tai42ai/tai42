@@ -22,8 +22,8 @@ from tai42_kit.backup.report import section_report
 from tai42_kit.interactions import media_ingest_own_checked
 from tai42_kit.model_refusals import refusals_text
 
-from tai42_channel_web.routes.dtos import _clean_identity
-from tai42_channel_web.routes.session_access import _store_configured
+from tai42_channel_web.identity import clean_identity
+from tai42_channel_web.settings import store_configured
 from tai42_channel_web.store.chat_settings import (
     WebChatSettings,
     get_chat_settings,
@@ -85,7 +85,7 @@ def _archive_entries[EntryT: BaseModel](
         raise ArchiveError(f"the {section} backup payload carries no {entries_key} map")
     entries: dict[str, EntryT] = {}
     for identity, entry in archived.items():
-        if not isinstance(identity, str) or _clean_identity(identity) != identity:
+        if not isinstance(identity, str) or clean_identity(identity) != identity:
             raise ArchiveError(f"the {section} backup payload names an unusable web route {identity!r}")
         try:
             entries[identity] = entry_model.model_validate(entry)
@@ -101,7 +101,7 @@ def _archive_entries[EntryT: BaseModel](
 
 def _require_store(section: str) -> None:
     """Refuse an import with entries where no store is configured: they would have nowhere to go."""
-    if not _store_configured():
+    if not store_configured():
         raise RuntimeError(
             f"cannot import the {section} section: the web channel store is not configured on this deployment"
         )
@@ -147,7 +147,7 @@ async def export_gates() -> dict[str, Any]:
 
     An empty map when no store is configured on this deployment (no gate can exist).
     """
-    listed = await list_gates() if _store_configured() else {}
+    listed = await list_gates() if store_configured() else {}
     return {
         "version": _VERSION,
         "gates": {
@@ -201,7 +201,7 @@ async def export_settings() -> dict[str, Any]:
 
     An empty map when no store is configured on this deployment (no settings can exist).
     """
-    listed = await list_chat_settings() if _store_configured() else {}
+    listed = await list_chat_settings() if store_configured() else {}
     return {
         "version": _VERSION,
         "settings": {identity: settings_payload(settings) for identity, settings in listed.items()},

@@ -176,7 +176,7 @@ def authored_mrkdwn(text: str) -> str:
     return wrap_addresses(text, escape_mrkdwn)
 
 
-def _section_cut(text: str, inside_code: str, start: int) -> tuple[int, int]:
+def _section_cut(inside_code: str, start: int) -> tuple[int, int]:
     """Where the section beginning at ``start`` ends, and where the next one begins."""
     limit = start + _MAX_SECTION_TEXT_LEN
     for separator in ("\n", " "):
@@ -188,8 +188,7 @@ def _section_cut(text: str, inside_code: str, start: int) -> tuple[int, int]:
         cut -= 1
     if cut <= start:
         raise ChannelInputError(
-            f"slack cannot draw this text: one link in it is over {_MAX_SECTION_TEXT_LEN} characters "
-            f"({text[start : start + 80]!r}…)"
+            f"slack cannot draw this text: one link in it is over {_MAX_SECTION_TEXT_LEN} characters"
         )
     return cut, cut
 
@@ -205,7 +204,7 @@ def text_section(text: str) -> list[dict[str, Any]]:
     pieces: list[str] = []
     start = 0
     while len(text) - start > _MAX_SECTION_TEXT_LEN:
-        end, following = _section_cut(text, inside_code, start)
+        end, following = _section_cut(inside_code, start)
         pieces.append(text[start:end])
         start = following
     pieces.append(text[start:])
@@ -234,11 +233,15 @@ def _file_media_mrkdwn(item: MediaItem) -> str:
 
 
 def build_media_blocks(media: list[MediaItem] | None) -> list[dict[str, Any]]:
-    """The display-media blocks for a message.
+    """The display-media blocks for a message, one per item in order."""
+    return [_media_block(item, f"media item {position}") for position, item in enumerate(media or [], start=1)]
 
-    Each ``image`` item an image block, each ``link`` item an mrkdwn section, each
-    ``document``/``video``/``audio`` item a labelled mrkdwn link line (Slack cannot inline
-    those without an upload seam).
+
+def _media_block(item: MediaItem, place: str) -> dict[str, Any]:
+    """The block of one media item, which a refusal names by its ``place`` in the message.
+
+    An ``image`` is an image block, a ``link`` an mrkdwn section, a ``document``/``video``/``audio``
+    a labelled mrkdwn link line (Slack cannot inline those without an upload seam).
 
     Slack loads an image only from an absolute ``http(s)`` url
     (:func:`~tai42_channel_slack.image_source.is_loadable_image_url`): an image whose source is
@@ -246,23 +249,16 @@ def build_media_blocks(media: list[MediaItem] | None) -> list[dict[str, Any]]:
     :class:`ChannelInputError` (never a retryable delivery failure), refused here, before any
     send, so a richer message never posts its text and then fails on an unrenderable image.
     """
-    blocks: list[dict[str, Any]] = []
-    for item in media or []:
-        if item.kind is MediaKind.IMAGE:
-            if not is_loadable_image_url(item.url):
-                raise ChannelInputError(
-                    "slack cannot draw this image: its source is not an absolute http(s) url slack can load "
-                    f"(caption={item.caption!r})"
-                )
-            block: dict[str, Any] = {"type": "image", "image_url": item.url}
-            # alt_text is required and is accessibility text only — safe to bound.
-            block["alt_text"] = (item.caption or "image")[:_MAX_ALT_TEXT_LEN]
-            blocks.append(block)
-        elif item.kind is MediaKind.LINK:
-            blocks.append(_mrkdwn_section(_link_mrkdwn(item)))
-        else:  # DOCUMENT / VIDEO / AUDIO
-            blocks.append(_mrkdwn_section(_file_media_mrkdwn(item)))
-    return blocks
+    if item.kind is MediaKind.IMAGE:
+        if not is_loadable_image_url(item.url):
+            raise ChannelInputError(
+                f"slack cannot draw this image: its source is not an absolute http(s) url slack can load ({place})"
+            )
+        # alt_text is required and is accessibility text only — safe to bound.
+        return {"type": "image", "image_url": item.url, "alt_text": (item.caption or "image")[:_MAX_ALT_TEXT_LEN]}
+    if item.kind is MediaKind.LINK:
+        return _mrkdwn_section(_link_mrkdwn(item))
+    return _mrkdwn_section(_file_media_mrkdwn(item))  # DOCUMENT / VIDEO / AUDIO
 
 
 # -- ask-path options (plain list[str]) --------------------------------------
@@ -432,7 +428,7 @@ def build_header_blocks(header: MediaItem | None) -> list[dict[str, Any]]:
     """
     if header is None:
         return []
-    return build_media_blocks([header])
+    return [_media_block(header, "header picture")]
 
 
 def build_footer_block(footer: str) -> dict[str, Any]:

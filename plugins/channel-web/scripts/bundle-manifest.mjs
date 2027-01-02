@@ -1,6 +1,6 @@
 /**
- * What the manifests of both bundles state the same way: the plugin's name, its version and
- * the integrity of every emitted file.
+ * What the public page's manifest states of the plugin and its files: the plugin's name, which
+ * the Studio bundle's states too, its version and the integrity of every emitted file.
  */
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';

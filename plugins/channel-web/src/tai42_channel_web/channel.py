@@ -64,6 +64,7 @@ from tai42_contract.interactions.models import (
     reaction_triggers,
 )
 
+from tai42_channel_web.identity import MAX_IDENTITY_CHARS, clean_identity
 from tai42_channel_web.reply_texts import WEB_REPLY_TEXTS
 from tai42_channel_web.store.forms import FormRecord, store_form_record
 from tai42_channel_web.store.questions import (
@@ -85,10 +86,6 @@ from tai42_channel_web.store.working import append_working
 logger = logging.getLogger(__name__)
 
 _NO_RECIPIENT = "no recipient requested and this channel has no default recipient; name the visitor"
-
-# The doors refuse an identity outside this shape, so a send that carried one would
-# write a transcript key no visitor's stream can ever read.
-_MAX_IDENTITY_CHARS = 256
 
 # Releases still in flight after their ``deliver`` was cancelled. A task with no
 # strong reference can be garbage-collected mid-flight, which would leave exactly the
@@ -280,11 +277,11 @@ def _canonical_identity(value: str, refusal: type[ChannelDeliveryError] = Channe
     would key a transcript the stream door can never be asked for, so the ask would
     black-hole silently instead of failing.
     """
-    identity = value.strip()
-    if not identity or len(identity) > _MAX_IDENTITY_CHARS or ":" in identity:
+    identity = clean_identity(value)
+    if identity is None:
         raise refusal(
             f"web send names {value!r}, which is not a usable web route identity "
-            f"(non-blank, ':'-free, at most {_MAX_IDENTITY_CHARS} characters); it qualifies the transcript key"
+            f"(non-blank, ':'-free, at most {MAX_IDENTITY_CHARS} characters); it qualifies the transcript key"
         )
     return identity
 

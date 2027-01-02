@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import traceback
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
-from tai42_contract.interactions import FieldChangedEvent, FormReactionError, FormReactionHandlerError
+from tai42_contract.interactions import (
+    FieldChangedEvent,
+    FormReactionError,
+    FormReactionHandlerError,
+    FormReactionRequestError,
+)
 
 from tai42_channel_slack.client import SlackCallError
 from tai42_channel_slack.correlation import QuestionRecord, get_view, mark_waiting, release_question
@@ -337,6 +344,36 @@ async def test_a_reaction_that_fails_is_told_over_the_form(slack, interactions, 
     assert "the reaction of form int-77 to field 'code' failed" in caplog.text
 
 
+def _refusal() -> FormReactionRequestError:
+    refusal = FormReactionRequestError("reaction values do not fit: 'typed-by-a-person' is not of type 'integer'")
+    refusal.__cause__ = ValueError("typed-by-a-person")
+    return refusal
+
+
+async def test_the_log_of_a_refused_change_names_the_field_and_the_kind_and_not_the_value(slack, interactions, caplog):
+    modal = await _opened(slack)
+    interactions.react_error = _refusal()
+
+    with caplog.at_level(logging.DEBUG):
+        await change(modal, "code", "7")
+
+    assert "the reaction of form int-77 to field 'code' failed: FormReactionRequestError" in caplog.text
+    assert "typed-by-a-person" not in caplog.text
+
+
+async def test_a_failed_read_of_the_line_does_not_carry_the_refused_change(
+    slack, interactions, stub_app, monkeypatch: pytest.MonkeyPatch
+):
+    modal = await _opened(slack)
+    interactions.react_error = _refusal()
+    monkeypatch.setattr(stub_app.conversations, "reply_texts", AsyncMock(side_effect=RuntimeError("no store")))
+
+    with pytest.raises(RuntimeError, match="no store") as failed:
+        await change(modal, "code", "7")
+
+    assert "typed-by-a-person" not in "".join(traceback.format_exception(failed.value))
+
+
 async def test_a_reaction_s_handler_failure_is_told_and_left_to_the_platform_s_log(slack, interactions, caplog):
     modal = await _opened(slack)
     interactions.react_error = FormReactionHandlerError("'typed-by-a-person' is not of type 'integer'")
@@ -367,6 +404,62 @@ async def test_an_update_slack_cannot_draw_leaves_the_record_as_it_was(slack, in
     assert set(record.counts.values()) == {0}
     assert any(_FAILED in text for text in modal.texts)
     assert "was given an update it cannot draw" in caplog.text
+
+
+_GIVEN = "typed-by-a-person"
+_LIST = [{"value": "a"}, {"value": "b"}]
+
+
+@pytest.mark.parametrize(
+    ("prop", "update", "given", "rule"),
+    [
+        ({}, {"options": {"due": [{"value": "a", "label": _GIVEN * 5}]}}, _GIVEN, "option exceeds 75"),
+        (
+            {},
+            {"options": {"due": [{"value": "a", "label": _GIVEN, "description": "d" * 76}]}},
+            _GIVEN,
+            "option description exceeds 75",
+        ),
+        ({}, {"options": {"due": _LIST}, "values": {"due": _GIVEN}}, _GIVEN, "not among its options"),
+        (
+            {"type": "array", "items": {"type": "string"}},
+            {"options": {"due": _LIST}, "values": {"due": _GIVEN}},
+            _GIVEN,
+            "must be a list",
+        ),
+        ({"format": "date"}, {"values": {"due": _GIVEN}}, _GIVEN, "must be 'YYYY-MM-DD'"),
+        ({"format": "date"}, {"values": {"due": "2031-02-30"}}, "2031", "not a valid calendar date"),
+        ({"format": "time"}, {"values": {"due": _GIVEN}}, _GIVEN, "must be 'HH:mm'"),
+        ({"format": "time"}, {"values": {"due": "27:43"}}, "27:43", "not a valid time of day"),
+        ({"format": "date-time"}, {"values": {"due": _GIVEN}}, _GIVEN, "date and time with its offset"),
+        ({"format": "date-time"}, {"values": {"due": "2031-02-03T04:05"}}, "2031", "date and time with its offset"),
+    ],
+    ids=[
+        "an option's name",
+        "an option's second line",
+        "a pick",
+        "a pick that is no list",
+        "a date's shape",
+        "a date",
+        "a time's shape",
+        "a time",
+        "a moment",
+        "a moment without an offset",
+    ],
+)
+async def test_the_log_of_an_update_names_the_field_and_the_rule_and_not_the_value(
+    slack, interactions, caplog, prop, update, given, rule
+):
+    properties = {"code": {"type": "string"}, "due": {"type": "string", **prop}}
+    modal = await _opened(slack, schema={"type": "object", "properties": properties}, options={})
+    interactions.react_result = update
+
+    with caplog.at_level(logging.ERROR):
+        await change(modal, "code", "7")
+
+    assert "'due'" in caplog.text
+    assert rule in caplog.text
+    assert given not in caplog.text
 
 
 async def test_an_update_the_review_page_cannot_draw_is_refused_with_the_fields_on_screen(slack, interactions):

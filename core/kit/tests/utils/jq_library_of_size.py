@@ -15,12 +15,41 @@ _BACKBONE: Final = 16
 _WINDOW: Final = 8
 
 _BUILTINS: Final = (
-    "ascii_downcase", "tostring", "tojson", "length", "keys", "to_entries", "add", "flatten", "unique", "sort",
-    'splits("-")', 'test("a")', 'sub("a"; "b")', 'gsub("a"; "b")', 'ltrimstr("x")', 'join(",")', "map(.)",
-    "select(. != null)", "with_entries(.)", "group_by(.)", "min_by(.)", "walk(.)", "todate", 'getpath(["a"])',
-    "del(.a)", "implode", 'capture("(?<a>a)")', 'scan("a")', "limit(1; .[])", "until(. > 3; . + 1)", "range(3)",
-    "combinations", "isempty(.[])", "tostream",
-)  # fmt: skip
+    "ascii_downcase",
+    "tostring",
+    "tojson",
+    "length",
+    "keys",
+    "to_entries",
+    "add",
+    "flatten",
+    "unique",
+    "sort",
+    'splits("-")',
+    'test("a")',
+    'sub("a"; "b")',
+    'gsub("a"; "b")',
+    'ltrimstr("x")',
+    'join(",")',
+    "map(.)",
+    "select(. != null)",
+    "with_entries(.)",
+    "group_by(.)",
+    "min_by(.)",
+    "walk(.)",
+    "todate",
+    'getpath(["a"])',
+    "del(.a)",
+    "implode",
+    'capture("(?<a>a)")',
+    'scan("a")',
+    "limit(1; .[])",
+    "until(. > 3; . + 1)",
+    "range(3)",
+    "combinations",
+    "isempty(.[])",
+    "tostream",
+)
 
 
 @dataclass(frozen=True)

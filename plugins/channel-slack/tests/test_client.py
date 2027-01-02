@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import traceback
 from typing import Any
 
 import httpx
@@ -177,15 +178,13 @@ async def test_a_call_slack_did_not_answer_carries_no_error_word(http_script, co
             ": error='service_unavailable' needed='x'",
             id="slacks-error",
         ),
-        pytest.param({"json": {"ok": False}}, ': {"ok":false}', id="no-error-field"),
-        pytest.param({"json": ["busy"]}, ': ["busy"]', id="no-object"),
-        pytest.param({"text": "<html>down</html>\n"}, ": <html>down</html>", id="a-page"),
-        pytest.param({"text": "x" * 501}, f": {'x' * 500}", id="bounded"),
-        pytest.param({"text": " \n"}, "", id="blank"),
+        pytest.param({"json": {"ok": False}}, "", id="no-error-field"),
+        pytest.param({"json": ["busy"]}, "", id="no-object"),
+        pytest.param({"text": "<html>down</html>\n"}, "", id="a-page"),
         pytest.param({}, "", id="empty"),
     ],
 )
-async def test_a_status_other_than_200_raises_with_the_status_and_slacks_text(http_script, answer, said):
+async def test_a_status_other_than_200_raises_with_the_status_and_slacks_code_words(http_script, answer, said):
     http_script.results.append(httpx.Response(503, **answer))
 
     with pytest.raises(SlackCallError) as raised:
@@ -280,17 +279,36 @@ async def test_a_time_zone_read_slack_does_not_answer_in_time_raises(monkeypatch
         await user_time_zone(make_bot(), "U1")
 
 
-async def test_a_failed_call_tells_slacks_whole_error(http_script):
-    http_script.results.append(
-        httpx.Response(
-            200,
-            json={"ok": False, "error": "invalid_blocks", "response_metadata": {"messages": ["bad block"]}},
-        )
-    )
+@pytest.mark.parametrize("status", [200, 400])
+@pytest.mark.parametrize(
+    ("method", "call"),
+    [
+        ("chat.postMessage", lambda bot: post_message(bot, "C1", "typed-by-a-person", _BLOCKS)),
+        ("views.update", lambda bot: update_modal_view(bot, "V1", _VIEW)),
+    ],
+    ids=["a message", "a form"],
+)
+async def test_a_refused_call_names_the_place_and_not_what_was_sent(http_script, method, call, status):
+    messages = [
+        "[ERROR] unsupported value: typed-by-a-person [json-pointer:/blocks/0/text/text]",
+        "[ERROR] typed-by-a-person",
+        "[ERROR] must be a string: [json-pointer:/typed-by-a-person] was sent",
+    ]
+    answer = {"ok": False, "error": "invalid_arguments", "response_metadata": {"messages": messages}}
+    http_script.results.append(httpx.Response(status, json=answer))
 
     with pytest.raises(SlackCallError) as raised:
-        await post_message(make_bot(), "C1", "hi", _BLOCKS)
+        await call(make_bot())
 
-    assert str(raised.value) == (
-        'chat.postMessage failed: error=\'invalid_blocks\' response_metadata={"messages":["bad block"]}'
-    )
+    assert "error='invalid_arguments' at=[\"/blocks/0/text/text\"]" in str(raised.value)
+    assert str(raised.value).startswith(method)
+    assert "typed-by-a-person" not in "".join(traceback.format_exception(raised.value))
+
+
+async def test_a_page_in_place_of_slacks_answer_is_not_quoted(http_script):
+    http_script.results.append(httpx.Response(502, text="<p>typed-by-a-person</p>"))
+
+    with pytest.raises(SlackCallError) as raised:
+        await post_message(make_bot(), "C1", "typed-by-a-person", _BLOCKS)
+
+    assert str(raised.value) == "chat.postMessage returned HTTP 502"

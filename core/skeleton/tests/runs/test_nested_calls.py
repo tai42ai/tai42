@@ -294,9 +294,15 @@ def test_a_part_held_encoded_goes_into_the_entry_s_json_as_it_is() -> None:
 @pytest.mark.parametrize("given", [{}, {"principal": "Carol"}])
 def test_an_entry_names_whom_the_call_ran_as_only_where_it_is_given(given: dict[str, str]) -> None:
     entry = nested_call_entry(
-        call_id=None, name="echo", arguments_digest=None, outcome={"ok": True}, attempts=[], cost_usd=None,
-        connection=None, **given,
-    )  # fmt: skip
+        call_id=None,
+        name="echo",
+        arguments_digest=None,
+        outcome={"ok": True},
+        attempts=[],
+        cost_usd=None,
+        connection=None,
+        **given,
+    )
     assert {name: value for name, value in entry.items() if name == "principal"} == given
 
 
