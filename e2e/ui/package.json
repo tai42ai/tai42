@@ -12,10 +12,10 @@
     "lint": "eslint . --max-warnings 0"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.14.0",
-    "@playwright/test": "^1.64.1",
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.1",
     "@tai42/e2e-playwright-target": "workspace:*",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "typescript": "catalog:"
   }
 }
