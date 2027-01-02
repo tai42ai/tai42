@@ -11,7 +11,7 @@
   "plugins/channel-slack": "22.0.1",
   "plugins/channel-telegram": "20.0.1",
   "plugins/channel-twilio": "18.0.1",
-  "plugins/channel-web": "27.0.2",
+  "plugins/channel-web": "27.0.3",
   "plugins/channel-whatsapp": "30.0.0",
   "plugins/connector-atlassian": "7.0.0",
   "plugins/connector-github": "7.0.0",
