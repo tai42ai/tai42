@@ -31,6 +31,7 @@ lint = ["ruff==0.17.8", "pyright==1.1.414", "vulture==2.17", "import-linter==2.1
 dev = [
     { include-group = "lint" },
     "pytest>=8",
+    "pytest-socket>=0.8",
     "pytest-timeout>=2.3",
     "pyyaml>=6",
     "packaging>=24",
@@ -54,7 +55,14 @@ dev = [
 # filters, timeouts, reports) apply in its scoped run. Scoped runs still resolve
 # their own member pyproject as rootdir and are unaffected by this block.
 [tool.pytest.ini_options]
-addopts = ["--import-mode=importlib"]
+# The network block (pytest-socket): a connect of Python's socket to a host not in --allow-hosts
+# raises SocketConnectBlockedError. uvloop, connect_ex and native clients are not covered.
+addopts = [
+    "--import-mode=importlib",
+    "--disable-socket",
+    "--allow-unix-socket",
+    "--allow-hosts=127.0.0.1,localhost,::1",
+]
 asyncio_mode = "auto"
 # The root check scripts, imported by their tests and by the members' import-graph
 # tests, and their tests' sibling support modules.

@@ -32,6 +32,10 @@ concurrency:
   group: downstream-pins
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check:
     # Runs only where the audited manifest map is configured; a repo without it skips the job.

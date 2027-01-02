@@ -20,6 +20,10 @@ concurrency:
   group: release-please
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   release-please:
     runs-on: ubuntu-latest
