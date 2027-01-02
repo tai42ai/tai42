@@ -13,7 +13,7 @@ from tai42_kit.client_epoch import (
     held_client_epoch,
     watch_client_epoch,
 )
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 
 class _LockSeenWaitedFor:
@@ -44,7 +44,7 @@ def test_an_advance_waits_until_the_held_epoch_is_let_go(monkeypatch):
         assert lock.waited_for.wait(WAIT_TIMEOUT_S)
         assert retired == []
         assert client_epoch_in_hold() == held
-    advance.join(WAIT_TIMEOUT_S)
+    poll_until_blocking(lambda: not advance.is_alive())
 
     assert retired == [held]
     assert current_client_epoch() == held + 1
