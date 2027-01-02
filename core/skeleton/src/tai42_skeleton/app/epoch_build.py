@@ -31,7 +31,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from tai42_kit.clients import advance_client_epoch, current_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch, current_client_epoch
 from tai42_kit.settings.cache_registry import restamp_settings_born_after, settings_birth_mark
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 

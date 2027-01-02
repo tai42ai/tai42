@@ -10,7 +10,7 @@ import pytest
 from starlette.types import ASGIApp
 from tai42_kit.access_control import registry as identity_registry
 from tai42_kit.accounts import registry as accounts_registry
-from tai42_kit.clients.base import current_client_epoch
+from tai42_kit.client_epoch import current_client_epoch
 from tai42_kit.settings import cache_registry
 from tai42_kit.settings.cache_registry import register_settings_reset
 from tests._fakes.rebuild import empty_manifest, no_rebuild

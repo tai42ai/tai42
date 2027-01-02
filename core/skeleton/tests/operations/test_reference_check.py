@@ -10,8 +10,8 @@ from tai42_contract.presets import PRESET_KIND
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.presets.ownership import share_preset
 from tai42_skeleton.operations.reference_check import (
     RegistryReference,
     assert_references_resolve,
@@ -83,7 +83,7 @@ async def test_a_preset_out_of_the_writer_s_reach_is_refused_as_a_tool_that_does
         with bound_caller_identity("alice"):
             await _create("private", "echo", extensions=[["exta"]])
             await _create("shared", "echo", extensions=[["exta"]])
-            await preset_ops.share_preset("shared", ["bob"])
+            await share_preset("shared", ["bob"])
         names = ("echo", "private", "private_exta", "shared", "shared_exta", "ghost")
         with bound_caller_identity("alice"):
             assert await _unresolved("tool", *names) == ["ghost"]
@@ -98,7 +98,7 @@ async def test_a_write_under_a_shared_preset_s_run_names_nothing_the_preset_alon
         with bound_caller_identity("alice"):
             await _create("inner", "echo")
             await _create("outer", "plan_tool", fixed_kwargs={"plan": {"refs": ["inner"]}})
-            await preset_ops.share_preset("outer", ["bob"])
+            await share_preset("outer", ["bob"])
         with bound_caller_identity("bob"), record_frame(PRESET_KIND, "outer"):
             assert await _unresolved("tool", "inner", "outer") == ["inner"]
 

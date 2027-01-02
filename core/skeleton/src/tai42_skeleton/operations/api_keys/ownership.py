@@ -8,8 +8,8 @@ from tai42_contract.access_control import UNIVERSAL_SCOPE
 
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.policy_store import ac_policy_store
-from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotFoundError
 from tai42_skeleton.operations._authority import Caller, owner_of
+from tai42_skeleton.operations.errors import BadRequestError, ForbiddenError, NotFoundError
 
 #: The edit fields that set what a key may do.
 _GRANT_FIELDS = frozenset({"scopes", "condition", "policy_data"})

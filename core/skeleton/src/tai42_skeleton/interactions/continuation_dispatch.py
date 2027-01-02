@@ -30,7 +30,6 @@ from tai42_contract.interactions import (
     EXPIRY_ANSWER,
     CallerAskLanding,
     DeferredBinding,
-    DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
     RunFollowUp,
@@ -38,6 +37,7 @@ from tai42_contract.interactions import (
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_contract.tools import DeliveryAddress
 
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.interactions.continuation import drive_and_deliver

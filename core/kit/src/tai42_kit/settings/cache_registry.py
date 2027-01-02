@@ -27,6 +27,7 @@ from typing import Any, cast
 from pydantic_settings import BaseSettings
 from tai42_contract.config.settings import SettingsAccessor
 
+from tai42_kit.client_epoch import current_client_epoch
 from tai42_kit.settings.base import TaiBaseSettings
 from tai42_kit.settings.env_file import EnvFileIdentity, env_file_identity, env_file_in_effect
 from tai42_kit.settings.respawn_class_env import changes_only_by_respawn
@@ -83,15 +84,6 @@ def _key(fn: Callable) -> str:
     return f"{fn.__module__}.{fn.__qualname__}"
 
 
-def _current_epoch() -> int:
-    # The single process-wide epoch lives in ``clients.base``; import lazily so
-    # this module (imported while ``settings`` initialises) takes no import-time
-    # dependency on the clients package.
-    from tai42_kit.clients.base import current_client_epoch
-
-    return current_client_epoch()
-
-
 def _prune_roster(dead: "weakref.ref") -> None:
     with _roster_lock, contextlib.suppress(ValueError):
         _stamp_roster.remove(dead)
@@ -113,7 +105,7 @@ def _stamp_settings(value: object) -> None:
     global _last_birth
     if not isinstance(value, BaseSettings) or changes_only_by_respawn(type(value)):
         return
-    object.__setattr__(value, _EPOCH_STAMP_ATTR, _current_epoch())
+    object.__setattr__(value, _EPOCH_STAMP_ATTR, current_client_epoch())
     with _roster_lock:
         _last_birth += 1
         object.__setattr__(value, _BIRTH_ATTR, _last_birth)
@@ -141,7 +133,7 @@ def restamp_settings_born_after(mark: int) -> None:
     judges only the instances read before the build, and the new generation's own
     instances are judged when its epoch retires.
     """
-    epoch = _current_epoch()
+    epoch = current_client_epoch()
     with _roster_lock:
         roster = list(_stamp_roster)
     for ref in roster:
@@ -433,7 +425,7 @@ def sweep_stale_settings(retired_epoch: int) -> list[StaleHolder]:
     frame or coroutine that keeps it) and returned, so a probe/e2e can assert zero.
     Nothing is dropped.
     """
-    if retired_epoch >= _current_epoch():
+    if retired_epoch >= current_client_epoch():
         raise ValueError(
             f"sweep_stale_settings requires a retired epoch, but {retired_epoch} is the current or a future epoch"
         )

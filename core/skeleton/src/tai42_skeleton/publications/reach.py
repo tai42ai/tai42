@@ -6,7 +6,7 @@ from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 from tai42_contract.publications import PUBLICATION_KIND
 from tai42_contract.versioning.errors import DocumentNotFoundError
 
-from tai42_skeleton.ownership import check_act
+from tai42_skeleton.ownership.check import check_act
 from tai42_skeleton.publications.store import PublicationRecord, publication_store
 
 

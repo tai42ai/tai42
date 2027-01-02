@@ -17,7 +17,8 @@ from tai42_kit.sandbox.settings import sandbox_settings
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.operations.response_models.sessions import FilePut
 from tai42_skeleton.operations.sessions import close_session as _close_session_op

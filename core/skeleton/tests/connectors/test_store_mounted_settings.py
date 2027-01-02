@@ -25,7 +25,7 @@ from tai42_skeleton.connectors.store.mounted_settings_store import (
     write_mounted_settings,
     write_mounted_settings_on,
 )
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
 from .._env_gated_tiers import require_real_pg
 from .._platform_chains import apply_platform_chains

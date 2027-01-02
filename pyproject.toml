@@ -31,6 +31,7 @@ lint = ["ruff==0.17.8", "pyright==1.1.414", "vulture==2.17", "import-linter==2.1
 dev = [
     { include-group = "lint" },
     "pytest>=8",
+    "pytest-socket>=0.8",
     "pytest-timeout>=2.3",
     "pyyaml>=6",
     "packaging>=24",
@@ -54,7 +55,14 @@ dev = [
 # filters, timeouts, reports) apply in its scoped run. Scoped runs still resolve
 # their own member pyproject as rootdir and are unaffected by this block.
 [tool.pytest.ini_options]
-addopts = ["--import-mode=importlib"]
+# The network block (pytest-socket): a connect of Python's socket to a host not in --allow-hosts
+# raises SocketConnectBlockedError. uvloop, connect_ex and native clients are not covered.
+addopts = [
+    "--import-mode=importlib",
+    "--disable-socket",
+    "--allow-unix-socket",
+    "--allow-hosts=127.0.0.1,localhost,::1",
+]
 asyncio_mode = "auto"
 # The root check scripts, imported by their tests and by the members' import-graph
 # tests, and their tests' sibling support modules.
@@ -136,8 +144,6 @@ ignore_names = [
     "wire_pooled_bus_client", "wired_composer_already_broken", "wired_composing",
     # Python calls a module's or a class's hook for a missing name.
     "__getattr__", "__dir__",
-    # A manifest may write the key, and one the contract's model does not name is refused.
-    "static_dir", "tools_module_title_map",
     # The manifest reads the map by a name it builds from the section's.
     "exclude_module_tools_map", "include_module_agents_map", "exclude_module_agents_map",
     # pydantic calls the method after a model is built.

@@ -20,7 +20,9 @@ from tai42_contract.manifest import ApiToolsConfig
 
 from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.route_registry.scan import load_all_routes
-from tai42_skeleton.operations import operation_leaf_modules, operation_registry, project_operations
+from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.registration import operation_leaf_modules
+from tai42_skeleton.operations.registry import operation_registry
 from tests._fakes.projected_tools import ProjectedToolsRecorder
 
 tai42_app.bind(build_app())

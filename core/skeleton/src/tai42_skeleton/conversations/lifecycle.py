@@ -41,7 +41,8 @@ async def redrive_pending_conversations() -> None:
     """
     if not get_conversations_manager().durable:
         return
-    from tai42_skeleton.conversations import redrive_accepted, redrive_pending
+    from tai42_skeleton.conversations.delivery import redrive_pending
+    from tai42_skeleton.conversations.turn.redrive import redrive_accepted
 
     await redrive_accepted()
     await redrive_pending()
@@ -57,7 +58,7 @@ def start_conversations_delivery_sweep() -> None:
     """
     if not get_conversations_manager().durable:
         return
-    from tai42_skeleton.conversations import start_delivery_sweep
+    from tai42_skeleton.conversations.delivery_sweep import start_delivery_sweep
 
     start_delivery_sweep()
 
@@ -69,6 +70,6 @@ async def stop_conversations_delivery_sweep() -> None:
     """
     if not get_conversations_manager().durable:
         return
-    from tai42_skeleton.conversations import stop_delivery_sweep
+    from tai42_skeleton.conversations.delivery_sweep import stop_delivery_sweep
 
     await stop_delivery_sweep()

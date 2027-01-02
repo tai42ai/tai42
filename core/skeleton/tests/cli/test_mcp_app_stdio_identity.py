@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import anyio
+import fastmcp
 import fastmcp.server.mixins.transport as fastmcp_transport
 import pytest
 from mcp import ClientSession
@@ -21,7 +22,6 @@ from mcp.types import CallToolResult, TextContent
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.cli.mcp_app as mcp_app
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import backup as ac_backup
 from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_surface, roles
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
@@ -33,6 +33,7 @@ from tai42_skeleton.operations import principals as principals_ops
 from tai42_skeleton.runs.chokepoint import RunRecord
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools import dispatch_scope as dispatch_scope_module
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
@@ -93,6 +94,8 @@ async def _stdio_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Client
             yield server_streams
 
         monkeypatch.setattr(fastmcp_transport, "stdio_server", _pipes)
+        # FastMCP asks PyPI for a newer version of itself as it logs its banner.
+        monkeypatch.setattr(fastmcp.settings, "check_for_updates", "off")
         async with anyio.create_task_group() as serving:
             serving.start_soon(mcp_app.serve_stdio, app, _manifest())
             async with ClientSession(*client_streams) as client:

@@ -10,10 +10,8 @@ import uuid
 
 import pytest
 from tai42_contract.versioning.errors import DocumentNotFoundError
-from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
 from .._env_gated_tiers import require_real_pg
@@ -23,9 +21,8 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def token(monkeypatch: pytest.MonkeyPatch) -> str:
+async def token() -> str:
     require_real_pg("the ownership records' table")
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     reset_all_settings()
     await apply_platform_chains()
     return uuid.uuid4().hex[:12]

@@ -11,7 +11,7 @@ from typing import Any
 
 from tai42_contract.states.models import AttachBody, StateTemplateDocument
 
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .fake_service_store import _STATE, _template_doc
 

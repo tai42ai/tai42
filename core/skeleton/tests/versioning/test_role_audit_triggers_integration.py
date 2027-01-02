@@ -37,8 +37,7 @@ from tai42_kit.db import component_store_settings
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-import tai42_skeleton.versioning.store as versioning_store
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
@@ -70,13 +69,8 @@ async def _cleanup(tag: str) -> None:
 
 
 @pytest.fixture
-async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresVersionedStore, str]]:
+async def real_store() -> AsyncIterator[tuple[PostgresVersionedStore, str]]:
     require_real_pg("the DB-side triggers")
-    # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory
-    # versioning fake so the offline suite never opens Postgres; this test needs the REAL
-    # thing (the fake cannot exhibit the DB-side append-only audit triggers), so restore the
-    # genuine seam.
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     # Rebuild cached settings so ``TAI_DATABASE_DEFAULT_PG_*`` from the environment is read.
     reset_all_settings()
     # Apply the skeleton chain through the real runner so the test exercises the EXACT

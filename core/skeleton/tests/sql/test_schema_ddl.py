@@ -20,7 +20,7 @@ from tai42_contract.sandbox_profiles import DEFAULT_SANDBOX_PROFILE
 from tai42_kit.db import discover_migrations
 
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.db import skeleton_migrations_dir
+from tai42_skeleton.db.discovery import skeleton_migrations_dir
 
 
 def _baseline_sql() -> str:

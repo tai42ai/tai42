@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 
 class WorkerBusEnvReadersMixin:
-    """The env-reader description lookup of :class:`~tai42_skeleton.app.bus.WorkerBus`."""
+    """The env-reader description lookup of :class:`~tai42_skeleton.app.bus.worker_bus.WorkerBus`."""
 
     if TYPE_CHECKING:
         # Supplied by the composed WorkerBus (set in WorkerBus.__init__).

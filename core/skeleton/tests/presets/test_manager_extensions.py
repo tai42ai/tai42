@@ -13,7 +13,7 @@ from tests.app._fixtures.relocate_ext import PLATFORM_STAMPS, TOOL_NAME_ARG
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.otel_monitoring import OtelSpanCapture
 from .._fakes.preset_ownership import store_preset_body

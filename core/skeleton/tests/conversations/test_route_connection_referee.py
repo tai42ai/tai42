@@ -49,7 +49,7 @@ def _route(name: str, *, owner: str, connection_id: str | None, channel: str = "
 async def routes(process_app_bound: TaiMCP, monkeypatch: pytest.MonkeyPatch):
     manager = RoutingRowsManager()
     serve_operations_manager(monkeypatch, lambda: manager)
-    monkeypatch.setattr("tai42_skeleton.conversations.get_conversations_manager", lambda: manager)
+    monkeypatch.setattr("tai42_skeleton.conversations.cache.get_conversations_manager", lambda: manager)
     monkeypatch.setattr(cache, "get_conversations_manager", lambda: manager)
     for route in (
         _route("b", owner="usr-2", connection_id="c-1"),

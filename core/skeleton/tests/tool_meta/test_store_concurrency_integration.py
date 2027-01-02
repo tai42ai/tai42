@@ -30,12 +30,9 @@ from collections.abc import AsyncIterator
 
 import pytest
 from tai42_contract.tool_meta import FolderCycleError, FolderNotEmptyError, FolderNotFoundError
-from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
-import tai42_skeleton.tool_meta.store as tool_meta_store
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
@@ -46,12 +43,8 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresToolMetaStore, str]]:
+async def real_store() -> AsyncIterator[tuple[PostgresToolMetaStore, str]]:
     require_real_pg("real row locking")
-    # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory
-    # tool_meta fake so the offline suite never opens Postgres; this test needs the REAL
-    # thing (a fake cannot exhibit the row-lock race), so restore the genuine seam.
-    monkeypatch.setattr(tool_meta_store, "client_ctx", client_ctx)
     # Rebuild the cached settings so ``TAI_DATABASE_DEFAULT_PG_*`` from the environment is read.
     reset_all_settings()
     await apply_platform_chains()
@@ -148,9 +141,8 @@ async def test_an_id_that_is_no_uuid_names_no_folder(real_store):
         await store.move_folder(folder.id, folder.id.upper())
 
 
-async def test_a_rekey_and_a_delete_are_undone_with_the_callers_transaction(real_store, monkeypatch):
+async def test_a_rekey_and_a_delete_are_undone_with_the_callers_transaction(real_store):
     store, token = real_store
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     await store.merge_meta(f"{token}_old", patch={"display_name": "Old"})
     await store.merge_meta(f"{token}_kept", patch={"display_name": "Kept"})
 

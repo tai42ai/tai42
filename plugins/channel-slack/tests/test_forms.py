@@ -1583,8 +1583,9 @@ def test_boolean_radio_fills_an_unset_side_with_the_default_word():
 @pytest.mark.parametrize("member", ["true_label", "false_label"])
 def test_boolean_radio_label_over_75_is_a_loud_cap_error(member):
     schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
-    with pytest.raises(FormSchemaError, match=rf"'ok'.*{member}.*75"):
+    with pytest.raises(FormSchemaError, match=rf"'ok'.*{member}.*75") as refused:
         _blocks(schema, field_wording={"ok": {member: "x" * 76}})
+    assert "xx" not in str(refused.value)
     (block,) = _blocks(schema, field_wording={"ok": {member: "x" * 75}})
     assert "x" * 75 in [o["text"]["text"] for o in block["element"]["options"]]
 
@@ -1612,6 +1613,18 @@ def test_a_text_slack_cannot_split_is_refused():
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
     with pytest.raises(FormSchemaError, match="one link in it is over 3000"):
         _blocks(schema, None, None, _page_with({"kind": "body", "text": "https://x.y/" + "b" * 3000}))
+
+
+def test_a_link_slack_cannot_draw_is_refused_without_quoting_it():
+    with pytest.raises(FormSchemaError, match="one link in it is over 3000") as refused:
+        _review(_REVIEWED, {"note": "https://typed.example/" + "b" * 3000}, None, _REVIEW_PAGES)
+    assert "typed.example" not in str(refused.value)
+
+
+def test_a_pick_among_others_its_list_lacks_is_refused_without_quoting_it():
+    with pytest.raises(FormSchemaError, match=r"'tags'.*not among its options") as refused:
+        _blocks(_array_schema(["a", "b"]), {"tags": ["a", "typed-by-a-person"]})
+    assert "typed-by-a-person" not in str(refused.value)
 
 
 def test_image_display_with_no_source_and_no_alt_renders_nothing():

@@ -31,7 +31,8 @@ from tai42_contract.tools import ReferenceHolder
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.states.service import StatesService, state_context
+from tai42_skeleton.states.context import state_context
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.access_control_gate import set_access_control

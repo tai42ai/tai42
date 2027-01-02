@@ -1,4 +1,4 @@
-"""A recording stand-in for :class:`~tai42_skeleton.app.bus.WorkerBus`.
+"""A recording stand-in for :class:`~tai42_skeleton.app.bus.worker_bus.WorkerBus`.
 
 Op-level oracle tests drive the operations directly with a faked ``tai42_app`` impl.
 :class:`FakeBus` is the bus half of that fake: it records every ``publish`` /
@@ -19,13 +19,13 @@ recording each requested digest list in ``env_reader_calls``.
 
 ``census`` (and the ``rows`` accessor) synthesizes full :class:`WorkerRow` rows
 (identity fields + presence value) with a SETTABLE per-row PTTL, so a test can drive
-fresh/decayed rows through the real :func:`~tai42_skeleton.app.bus.presence_fresh`
+fresh/decayed rows through the real :func:`~tai42_skeleton.app.bus.models.presence_fresh`
 predicate; the fake carries a ``ttl`` alongside the rows rather than mimicking the
 freshness bound itself. Only these census/rows consumers honor freshness: ``publish``
 returns every configured remote unconditionally, never consulting ``pttl_ms``/state.
 
 ``remotes`` left out models a busless worker: ``publish`` returns the ``local_only``
-result the real no-op bus (:meth:`~tai42_skeleton.app.bus.WorkerBus.local`) returns. An
+result the real no-op bus (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.local`) returns. An
 explicit list — empty included — models a configured bus with those siblings on it.
 """
 
@@ -39,9 +39,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 from tai42_contract.errors import ClientDisconnectedError
 
-from tai42_skeleton.app.bus import (
-    ExitHold,
-    ExitRefusal,
+from tai42_skeleton.app.bus.exclusive import process_exclusive
+from tai42_skeleton.app.bus.exit_latch import ExitHold, ExitLatch, ExitRefusal
+from tai42_skeleton.app.bus.models import (
     FleetResult,
     LocalApplyResult,
     OpOutcome,
@@ -53,8 +53,6 @@ from tai42_skeleton.app.bus import (
     WorkerState,
     presence_fresh,
 )
-from tai42_skeleton.app.bus.exclusive import process_exclusive
-from tai42_skeleton.app.bus.exit_latch import ExitLatch
 from tai42_skeleton.app.bus.ops import FleetOp, fleet_op_wire
 from tai42_skeleton.app.bus_settings import BusSettings
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers

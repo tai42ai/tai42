@@ -12,10 +12,10 @@ from tai42_contract.states.errors import StatesError, TemplateInUseError
 from tai42_contract.states.ownership import STATE_TEMPLATE_KIND
 from tai42_kit.utils.render import SchemaBodyError
 
-from tai42_skeleton.ownership import acting_owns
+from tai42_skeleton.ownership.check import acting_owns
 
 if TYPE_CHECKING:
-    from tai42_skeleton.states.store import PostgresStatesStore
+    from tai42_skeleton.states.store.store import PostgresStatesStore
 
 logger = logging.getLogger(__name__)
 

@@ -12,7 +12,7 @@ from tai42_skeleton.connectors.oauth.discovery import (
     ProtectedResource,
     ServerProbe,
 )
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 
 _DISCOVERY_FAILED_CODE = "connector-discovery-failed"
 

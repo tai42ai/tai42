@@ -10,7 +10,7 @@ from tai42_contract.states.errors import RegimeViolationError, TemplateValidatio
 from tai42_contract.states.models import AttachBody, WriteOrigin
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .._fakes.states_gate import set_states_service_gate
 from .._process_app import run_in_app_context

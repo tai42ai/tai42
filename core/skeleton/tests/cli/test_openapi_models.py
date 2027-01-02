@@ -194,7 +194,7 @@ def test_the_four_raw_json_routes_emit_their_real_top_level_schema() -> None:
 
 
 def test_opaque_json_root_model_renders_a_resolvable_ref() -> None:
-    from tai42_contract.app.responses import OpaqueJson
+    from tai42_contract.responses import OpaqueJson
 
     meta = _typed_meta(OpaqueJson)
     schemas, components = schemas_for([meta])
@@ -236,7 +236,7 @@ def test_already_typed_core_models_render_their_ref() -> None:
     # each register and emit a resolvable {"data": $ref}, so a typed route never hits
     # the None-branch guard.
     from tai42_skeleton.access_control.projection import ProjectionResult
-    from tai42_skeleton.app.bus import FleetResult
+    from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.operations.backend import WorkerListing
 
     for model in (ProjectionResult, WorkerListing, FleetResult):

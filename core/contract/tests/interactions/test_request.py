@@ -13,7 +13,6 @@ import pytest
 from pydantic import ValidationError
 
 from tai42_contract.interactions.asker import Ask, check_ask_timing
-from tai42_contract.interactions.continuation import DeliveryAddress
 from tai42_contract.interactions.models import (
     QUESTION_MAX_CHARS,
     AnswerFormat,
@@ -22,6 +21,7 @@ from tai42_contract.interactions.models import (
     ResumeHandedOff,
     SuspendedInteraction,
 )
+from tai42_contract.tools import DeliveryAddress
 
 
 def _now() -> datetime:

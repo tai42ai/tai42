@@ -16,8 +16,8 @@ from psycopg.abc import QueryNoTemplate
 from tai42_contract.agent_kinds import KIND_EVENT_NAMES
 from tai42_kit.clients.impl.postgres import Json
 
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.sessions.ask_end_events import ASK_END_EVENTS
-from tai42_skeleton.sessions.store import sessions_read
 
 #: The most events one read of the log brings.
 READ_LIMIT: Final = 500
@@ -203,7 +203,7 @@ async def insert_event(
 
 async def read_events_after(session_id: str, after: int, *, limit: int = READ_LIMIT) -> list[LoggedEvent]:
     """The log's events after ``seq`` ``after``, oldest first, at most ``limit``."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_AFTER_SQL, (session_id, after, limit))
         return [_event_of(row) for row in await cursor.fetchall()]
 
@@ -215,13 +215,13 @@ async def read_input_events_after(
 
     ``turn`` ``None`` reads the input's own events alone, its turn's ``turn.started`` among them.
     """
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_INPUT_AFTER_SQL, (session_id, after, turn, input_id, limit))
         return [_event_of(row) for row in await cursor.fetchall()]
 
 
 async def _first(statement: QueryNoTemplate, params: Sequence[Any]) -> Sequence[Any] | None:
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(statement, params)
         return await cursor.fetchone()
 
@@ -268,17 +268,14 @@ async def bridge_result_of(session_id: str, call_id: str) -> LoggedEvent | None:
 
 async def unanswered_bridge_calls(session_id: str) -> list[LoggedEvent]:
     """Every ``bridge.call`` the log holds no ``bridge.result`` of, oldest first."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_UNANSWERED_CALLS_SQL, (session_id,))
         return [_event_of(row) for row in await cursor.fetchall()]
 
 
 async def _events(statement: QueryNoTemplate, params: Sequence[Any], conn: Any | None) -> list[LoggedEvent]:
     """The events ``statement`` selects, read in ``conn``'s transaction where one is given."""
-    if conn is not None:
-        cursor = await conn.execute(statement, params)
-        return [_event_of(row) for row in await cursor.fetchall()]
-    async with sessions_read() as read:
+    async with skeleton_reading(conn) as read:
         cursor = await read.execute(statement, params)
         return [_event_of(row) for row in await cursor.fetchall()]
 

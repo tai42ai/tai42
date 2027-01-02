@@ -25,14 +25,11 @@ import pytest
 from psycopg.errors import DeadlockDetected
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import ReferenceHolder, TemplateRef
-from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 from tests._store_sql import advisory_lock_waiters, execute_store_sql, fetch_store_value
 
-import tai42_skeleton.db.transactions as transactions_module
 import tai42_skeleton.versioning.backup as versioning_backup
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.access_control import management, policy_version
 from tai42_skeleton.access_control.principal_lifecycle import create_principal
 from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
@@ -41,7 +38,7 @@ from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
-from tai42_skeleton.operations import ConflictError
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.ownership.standing import owned_writes
 from tai42_skeleton.storage import configuration_hold
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
@@ -79,8 +76,6 @@ async def _no_policy_bump() -> None:
 @pytest.fixture
 async def records(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PostgresStoredFileOwnership]:
     require_real_pg("the configuration write holds")
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
-    monkeypatch.setattr(transactions_module, "client_ctx", client_ctx)
     monkeypatch.setattr(policy_version, "record_policy_change", _no_policy_bump)
     reset_all_settings()
     await apply_platform_chains()

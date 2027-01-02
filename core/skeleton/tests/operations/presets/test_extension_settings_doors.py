@@ -16,7 +16,10 @@ import pytest
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.validate import validate_preset, validate_version
+from tai42_skeleton.operations.presets.versions import rollback_preset, save_version
 
 from ..._coroutine_running import run_within
 from .conftest import _MANIFEST
@@ -43,13 +46,13 @@ def _factory_calls() -> list[str]:
 
 
 async def _create(extensions: list[list[Any]]) -> None:
-    await preset_ops.create_preset(
+    await create_preset(
         name="p", base_tool="echo", description="d", fixed_kwargs={}, extensions=extensions, output_schema=None
     )
 
 
 async def _save(extensions: list[list[Any]]) -> None:
-    await preset_ops.save_version(
+    await save_version(
         name="p",
         extensions=extensions,
     )
@@ -64,7 +67,7 @@ def test_create_refuses_a_combo_the_bind_refuses_before_storing(
     versioning_pg, combo: dict[str, Any], refusal: str
 ) -> None:
     async def body() -> None:
-        with pytest.raises(preset_ops.BadRequestError) as caught:
+        with pytest.raises(BadRequestError) as caught:
             await _create([[combo]])
         assert str(caught.value) == refusal
         assert await instance.app.presets.store.list_presets() == []
@@ -79,7 +82,7 @@ def test_save_version_refuses_a_combo_the_bind_refuses_before_storing(
 ) -> None:
     async def body() -> None:
         await _create([])
-        with pytest.raises(preset_ops.BadRequestError) as caught:
+        with pytest.raises(BadRequestError) as caught:
             await _save([[combo]])
         assert str(caught.value) == refusal
         assert [row.version for row in await instance.app.presets.store.list_versions("p")] == [1]
@@ -99,8 +102,8 @@ def test_rollback_refuses_a_stored_version_whose_combo_the_bind_refuses(
         await instance.app.presets.store.save_version("p", extensions=[[combo]])
         await _save([])
         assert await _active_version() == 3
-        with pytest.raises(preset_ops.BadRequestError) as caught:
-            await preset_ops.rollback_preset(name="p", version=2)
+        with pytest.raises(BadRequestError) as caught:
+            await rollback_preset(name="p", version=2)
         assert str(caught.value) == refusal
         assert await _active_version() == 3
         assert "p" in instance.app.preset_manager.registered_names()
@@ -111,12 +114,12 @@ def test_rollback_refuses_a_stored_version_whose_combo_the_bind_refuses(
 @pytest.mark.parametrize(("combo", "refusal"), [(_REFUSED, _REFUSAL), (_MISSING_LABEL, _SCHEMA_REFUSAL)])
 def test_each_dry_run_reports_the_refusal(versioning_pg, combo: dict[str, Any], refusal: str) -> None:
     async def body() -> None:
-        created = await preset_ops.validate_preset(name="p", base_tool="echo", description="d", extensions=[[combo]])
+        created = await validate_preset(name="p", base_tool="echo", description="d", extensions=[[combo]])
         assert created["valid"] is False
         assert created["error"] == refusal
 
         await _create([])
-        versioned = await preset_ops.validate_version(name="p", extensions=[[combo]])
+        versioned = await validate_version(name="p", extensions=[[combo]])
         assert versioned["valid"] is False
         assert versioned["error"] == refusal
 
@@ -127,17 +130,17 @@ def test_two_combos_making_one_branch_two_ways_are_refused_at_every_door(version
     async def body() -> None:
         ambiguous: list[list[Any]] = [[_ACCEPTED], [{"name": "refusing", "config": {"label": "other"}}]]
         refusal = "tool 'p': two extension combos make its branch 'p_refusing' with different extensions or settings"
-        assert await preset_ops.validate_preset(name="p", base_tool="echo", extensions=ambiguous) == {
+        assert await validate_preset(name="p", base_tool="echo", extensions=ambiguous) == {
             "valid": False,
             "error": refusal,
         }
-        with pytest.raises(preset_ops.BadRequestError) as created:
+        with pytest.raises(BadRequestError) as created:
             await _create(ambiguous)
         assert created.value.message == refusal
 
         await _create([])
-        assert await preset_ops.validate_version(name="p", extensions=ambiguous) == {"valid": False, "error": refusal}
-        with pytest.raises(preset_ops.BadRequestError) as saved:
+        assert await validate_version(name="p", extensions=ambiguous) == {"valid": False, "error": refusal}
+        with pytest.raises(BadRequestError) as saved:
             await _save(ambiguous)
         assert saved.value.message == refusal
         assert await _active_version() == 1
@@ -147,16 +150,14 @@ def test_two_combos_making_one_branch_two_ways_are_refused_at_every_door(version
 
 def test_a_combo_the_bind_accepts_passes_every_door(versioning_pg) -> None:
     async def body() -> None:
-        verdict = await preset_ops.validate_preset(
-            name="p", base_tool="echo", description="d", extensions=[[_ACCEPTED]]
-        )
+        verdict = await validate_preset(name="p", base_tool="echo", description="d", extensions=[[_ACCEPTED]])
         assert verdict["valid"] is True
         _factory_calls().clear()
         await _create([[_ACCEPTED]])
         # The dry run on the baked preset and the register after the store each run the factory once.
         assert _factory_calls() == ["refusing", "refusing"]
         await _save([[_ACCEPTED]])
-        await preset_ops.rollback_preset(name="p", version=1)
+        await rollback_preset(name="p", version=1)
         assert await _active_version() == 1
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -164,8 +165,8 @@ def test_a_combo_the_bind_accepts_passes_every_door(versioning_pg) -> None:
 
 def test_a_bake_refusal_still_reads_as_the_preset_bind_refusal(versioning_pg) -> None:
     async def body() -> None:
-        with pytest.raises(preset_ops.BadRequestError) as caught:
-            await preset_ops.create_preset(
+        with pytest.raises(BadRequestError) as caught:
+            await create_preset(
                 name="p",
                 base_tool="echo",
                 description="d",

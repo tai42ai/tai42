@@ -22,7 +22,7 @@ from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import AttachBody
 from tai42_kit.time_testing import poll_until_blocking
 
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .fake_service_store import _STATE, _template_doc
 

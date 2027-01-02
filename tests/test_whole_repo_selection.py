@@ -1,6 +1,6 @@
 """The root conftest's selection: a whole-repo session leaves out each test that needs its member's own
 package-scoped install, names it with its reason in the session summary, and refuses the marker outside
-every workspace member."""
+every workspace member. It lifts the network block for the members whose own options leave the network open."""
 
 from __future__ import annotations
 
@@ -101,3 +101,19 @@ def test_the_marker_outside_every_member_is_a_usage_error(workspace: pytest.Pyte
     result.stderr.fnmatch_lines(
         ["*tests/test_root.py::test_root: scoped_install marks a test outside every workspace member"]
     )
+
+
+def test_only_a_member_that_leaves_the_network_open_has_the_block_lifted(workspace: pytest.Pytester) -> None:
+    blocking = workspace.path / "packages" / "beta"
+    (blocking / "tests").mkdir(parents=True)
+    (blocking / "pyproject.toml").write_text(
+        '[project]\nname = "acme-beta"\n\n[tool.pytest.ini_options]\naddopts = ["--disable-socket"]\n'
+    )
+    (workspace.path / "tests").mkdir()
+    for tests in (blocking / "tests", workspace.path / "tests"):
+        (tests / "test_blocked.py").write_text("def test_blocked():\n    pass\n")
+
+    result = workspace.runpytest_subprocess("-v", "-m", "enable_socket", "-k", "unscoped or blocked")
+
+    result.assert_outcomes(passed=1, deselected=4)
+    result.stdout.fnmatch_lines(["packages/alpha/tests/test_alpha.py::test_unscoped PASSED*"])

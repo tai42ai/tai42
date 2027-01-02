@@ -22,7 +22,8 @@ from psycopg.errors import LockNotAvailable, QueryCanceled
 from tai42_contract.errors import ClientDisconnectedError
 
 from tai42_kit.backend import PrivateLoop
-from tai42_kit.clients import advance_client_epoch, client_ctx, drain_epoch
+from tai42_kit.client_epoch import advance_client_epoch
+from tai42_kit.clients import client_ctx, drain_epoch
 from tai42_kit.clients.impl import postgres as pg
 from tai42_kit.clients.impl.postgres import Json, PostgresClient, pinned_connection, read_connection
 from tai42_kit.clients.impl.postgres_json import configure_platform_json

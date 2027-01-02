@@ -7,7 +7,7 @@ sub-protocols — each lives in exactly one, save the shared leaf names
 ``store`` (``versioning`` + ``presets`` + ``tool_meta``), ``register``
 (``webhook_verifiers`` + ``channels`` + ``ownership`` + ``agent_kinds`` + ``page_kinds``) and ``get``
 (``webhook_verifiers`` + ``channels`` + ``agent_kinds``). The runtime forwarding handle is
-``tai42_app`` (see :mod:`tai42_contract.app.handle`).
+``tai42_app`` (see :mod:`tai42_contract.app_handle`).
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from __future__ import annotations
 from contextlib import AbstractContextManager
 from typing import Final, Protocol, cast, runtime_checkable
 
-from tai42_contract.tools import AppTools
+from tai42_contract.app_handle import tai42_app as _tai_app_handle
 
 from . import facets
 from .facets import (
@@ -44,6 +44,7 @@ from .facets import (
     AppStorage,
     AppSubApp,
     AppToolMeta,
+    AppTools,
     AppVersioning,
     AppWebhookVerifiers,
 )
@@ -52,7 +53,6 @@ from .facets import HostedUiPaths as HostedUiPaths
 from .facets import PendingMessage as PendingMessage
 from .facets import RateLimitBudget as RateLimitBudget
 from .facets import RouteAction as RouteAction
-from .handle import tai42_app as _tai_app_handle
 
 # The TCP port a local server binds by default and the CLI's default server URL
 # targets, so the two cannot drift.

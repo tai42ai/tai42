@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   # Builds the tagged package and publishes to PyPI with an API token held as a
   # repository secret. The `pypi` environment scopes that secret to this job.
@@ -149,6 +153,7 @@ jobs:
           echo "resolved latest consumer release: $tag"
           gh release download "$tag" -R "$CONSUMER_REPO" --pattern '*.whl' --dir consumer-wheels
           args=""
+          shopt -s nullglob
           for whl in consumer-wheels/*.whl; do
             args="$args --consumer-wheel $whl"
           done

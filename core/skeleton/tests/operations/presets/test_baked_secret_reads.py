@@ -19,7 +19,7 @@ from typing import Any
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.presets.read import get_preset, get_version, list_versions
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .conftest import _create, _manifest
@@ -33,13 +33,13 @@ def test_http_reads_mask_the_baked_secret(versioning_pg) -> None:
         async with instance.app.app_context(_manifest()):
             await _create("vaulted", base_tool="secret_sink", fixed_kwargs=_BAKED)
 
-            detail = await preset_ops.get_preset(name="vaulted")
+            detail = await get_preset(name="vaulted")
             assert detail["fixed_kwargs"] == {"token": SECRET_PLACEHOLDER, "label": "public"}
 
-            version = await preset_ops.get_version(name="vaulted", version="1")
+            version = await get_version(name="vaulted", version="1")
             assert version["body"]["fixed_kwargs"] == {"token": SECRET_PLACEHOLDER, "label": "public"}
 
-            versions = await preset_ops.list_versions(name="vaulted")
+            versions = await list_versions(name="vaulted")
             assert [v["body"]["fixed_kwargs"] for v in versions] == [{"token": SECRET_PLACEHOLDER, "label": "public"}]
 
             # The literal never rides any read surface.
@@ -82,7 +82,8 @@ def test_mcp_projected_reads_mask_the_baked_secret(versioning_pg) -> None:
     async def run() -> None:
         from tai42_contract.manifest import ApiToolsConfig
 
-        from tai42_skeleton.operations import operation_registry, project_operations
+        from tai42_skeleton.operations.projection import project_operations
+        from tai42_skeleton.operations.registry import operation_registry
 
         async with instance.app.app_context(_manifest()):
             await _create("vaulted", base_tool="secret_sink", fixed_kwargs=_BAKED)
@@ -115,7 +116,7 @@ def test_read_fails_closed_when_the_base_tool_is_unresolvable(versioning_pg, mon
 
             monkeypatch.setattr(instance.app.tools, "get_tool", _raise)
             with caplog.at_level(logging.WARNING, logger="tai42_skeleton.operations.presets.read"):
-                detail = await preset_ops.get_preset(name="vaulted")
+                detail = await get_preset(name="vaulted")
             assert detail["fixed_kwargs"] == {"token": SECRET_PLACEHOLDER, "label": SECRET_PLACEHOLDER}
             # Select THIS read's own warning by its logger, not the first WARNING on the
             # worker: boot-time warnings (monitoring/rate-limiting OFF) share ``caplog``, so

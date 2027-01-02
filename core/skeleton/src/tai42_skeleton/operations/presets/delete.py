@@ -13,10 +13,10 @@ from tai42_contract.versioning import VersionedStoreTransaction
 from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult
-from tai42_skeleton.operations import ConflictError, NotFoundError, operation
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.operations._broadcast import fleet_fanout
-from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import ConflictError, NotFoundError, OperationFailedError
 from tai42_skeleton.operations.holders import delete_holders, removed_by_delete
 from tai42_skeleton.operations.live_config import live_judged_config
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS

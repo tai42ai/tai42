@@ -16,7 +16,7 @@ from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnersh
 from tai42_skeleton.operations import state_shares, state_templates, states
 from tai42_skeleton.routers import states as router
 from tai42_skeleton.states import views
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.live_principals import every_owner_live

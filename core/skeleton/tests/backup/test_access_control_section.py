@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
-from tai42_contract.app.responses import FanoutSummary
+from tai42_contract.responses import FanoutSummary
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version, setup_recovery
 from tai42_skeleton.access_control import backup as ac_backup

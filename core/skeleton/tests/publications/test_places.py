@@ -6,7 +6,7 @@ from contextlib import nullcontext
 
 import pytest
 
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.publications.places import app_archive_key, store_place, version_file_key, version_place
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.storage.stored_files import create_stored_file, put_stored_file, write_stored_file

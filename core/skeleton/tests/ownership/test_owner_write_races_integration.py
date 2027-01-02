@@ -25,7 +25,8 @@ from tai42_contract.ownership import OwnedRecord, OwnerEndedError, OwnershipAct,
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.operations.ownership_acts import kept_ownership, share_record, upserted_ownership
 from tai42_skeleton.ownership import check as check_module
-from tai42_skeleton.ownership import owners_write, standing, team_thing_transfer, team_things
+from tai42_skeleton.ownership import standing, team_thing_transfer, team_things
+from tai42_skeleton.ownership.owner_write import owners_write
 from tai42_skeleton.ownership.team_thing_refusals import TeamThingOutOfReachError
 from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
 

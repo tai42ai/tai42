@@ -15,16 +15,18 @@ from fastmcp.client.elicitation import ElicitResult
 from mcp.shared.exceptions import McpError
 from tai42_contract.backend import TaskRunCutError, TaskWaitTimeoutError
 from tai42_contract.interactions import InteractionResponse
-from tai42_contract.tools import RetryLevel, person_wait_scope
+from tai42_contract.retry import RetryLevel
+from tai42_contract.tools import person_wait_scope
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
-from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.ask import waited_under
 from tai42_skeleton.interactions.ask.errors import InteractionCancelledError, InteractionTimeoutError
 from tai42_skeleton.interactions.cancel_response import CANCEL_ANSWERED_BY
+from tai42_skeleton.interactions.helper import ask
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.sessions.turn_wait import wait_for_input_turn
 from tai42_skeleton.sessions.log import LoggedEvent

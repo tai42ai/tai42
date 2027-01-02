@@ -17,11 +17,11 @@ import pytest
 from tai42_contract.accounts import AccountsAdminServices
 from tai42_contract.accounts.errors import LastAdminError
 
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.role_surface import seed_default_roles
 from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.memory_versioned_store import MemoryVersionedStore

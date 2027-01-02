@@ -31,24 +31,24 @@ from tai42_contract.states import StateContext
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+from tai42_skeleton.app.bus.models import LocalApplyResult, OpOutcome
 from tai42_skeleton.app.lifecycle.errors import UnknownToolKindError
 from tai42_skeleton.app.writer_exit import WorkerLeavingError
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations import tools as tools_ops
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     NotFoundError,
     NotSupportedError,
     OperationFailedError,
-    OperationRegistry,
-    operation_metadata_of,
+    PermissionDeniedError,
 )
-from tai42_skeleton.operations import tools as tools_ops
-from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.bus import FakeBus
 from .._fakes.projected_tools import ProjectedToolsRecorder

@@ -26,7 +26,7 @@ from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.operations.storage import _content_disposition
 from tai42_skeleton.routers import storage as router
 from tai42_skeleton.states import db as states_db
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.storage.ownership import stored_ids_starting_with
 from tai42_skeleton.template import ResourceManager
 

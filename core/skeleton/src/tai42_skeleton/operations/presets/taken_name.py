@@ -30,9 +30,10 @@ from tai42_contract.tools import ToolAlreadyRegisteredError
 from tai42_skeleton.app import instance
 from tai42_skeleton.connectors.custom.store import held_connector_names
 from tai42_skeleton.connectors.providers.registry import everyones_connectors
-from tai42_skeleton.db import SKELETON_COMPONENT, advisory_names_lock
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.db.lock_keys import PRESET_LOCK_NAMESPACE
-from tai42_skeleton.operations import ConflictError
+from tai42_skeleton.db.locks import advisory_names_lock
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.presets.manager import stored_tool_names
 from tai42_skeleton.tools.binding.branch import added_branch_names, branch_names
 from tai42_skeleton.tools.naming import connector_names, name_taken_refusal, prefix_of

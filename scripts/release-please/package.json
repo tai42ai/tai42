@@ -18,7 +18,7 @@
     "release-please": "17.11.2"
   },
   "devDependencies": {
-    "@tai42/lint": "0.1.0",
+    "@tai42/lint": "0.2.0",
     "@types/node": "24.19.5",
     "eslint": "10.17.0",
     "knip": "6.59.0",

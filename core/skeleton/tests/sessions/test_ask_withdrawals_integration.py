@@ -20,6 +20,7 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.state_context import state_context
 
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.interactions.ask.prepared import AskDraft
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
@@ -33,7 +34,6 @@ from tai42_skeleton.sessions.actor import ask_ends, asks
 from tai42_skeleton.sessions.actor.ask_ends import execute_withdraw
 from tai42_skeleton.sessions.answer_continuation import session_answer
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
-from tai42_skeleton.sessions.store import sessions_read
 
 from .conftest import (
     SessionWorld,
@@ -125,7 +125,7 @@ async def test_a_lost_call_s_ask_withdrawn_while_the_engine_keeps_the_turn_leave
 
 async def _withdraw_rows(session_id: str) -> list[tuple[datetime, dict[str, Any]]]:
     """Each ``withdraw`` command of ``session_id`` as ``(written_at, payload)``, in the order they were written."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(
             "SELECT written_at, payload FROM session_commands WHERE session_id = %s AND kind = 'withdraw' ORDER BY id",
             (session_id,),

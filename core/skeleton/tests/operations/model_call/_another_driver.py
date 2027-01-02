@@ -23,13 +23,11 @@ from tai42_contract.interactions import (
     get_chained_resume,
     open_nested_run_face,
     reset_chained_resume,
-    reset_park_completion,
     reset_resume_continuation_tool,
     set_chained_resume,
-    set_park_completion,
     set_resume_continuation_tool,
 )
-from tai42_contract.tools import TOOL_META_PAUSES
+from tai42_contract.tools import TOOL_META_PAUSES, reset_park_completion, set_park_completion
 from tai42_kit.interactions.park_adoption import fire_terminal_chain, new_chained_park_key
 from tai42_kit.interactions.park_drivers import park_drivers
 from tai42_kit.interactions.park_wait import bound_waiter

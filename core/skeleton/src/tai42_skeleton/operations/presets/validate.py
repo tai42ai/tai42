@@ -14,8 +14,15 @@ from tai42_contract.presets import PresetInputMap, PresetOutputMap
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, NotSupportedError, operation
-from tai42_skeleton.operations.errors import ForbiddenError, OperationFailedError
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
+    BadRequestError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    NotSupportedError,
+    OperationFailedError,
+)
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets.authoring import _dry_run_body_error
 from tai42_skeleton.operations.presets.conflicted import refuse_conflicted

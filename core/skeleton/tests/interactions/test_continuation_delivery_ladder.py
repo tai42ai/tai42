@@ -23,7 +23,6 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
     AnswerFormat,
-    DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
     ParkDeliveryUnauthorizedError,
@@ -35,7 +34,7 @@ from tai42_contract.interactions import (
     SuspendedInteraction,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_contract.tools import RunDelivery, get_run_delivery, get_run_delivery_id, run_delivery
+from tai42_contract.tools import DeliveryAddress, RunDelivery, get_run_delivery, get_run_delivery_id, run_delivery
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.interactions import authorization, continuation_frame, giveup_delivery, park_turn_writes

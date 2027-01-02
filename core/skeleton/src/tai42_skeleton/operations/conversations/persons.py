@@ -13,8 +13,8 @@ from tai42_contract.conversations import Person
 from tai42_contract.errors import UnavailableError
 from tai42_contract.locale import InvalidLocaleError, normalize_optional_locale
 
-from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
-from tai42_skeleton.operations.errors import NotSupportedError
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import PersonLocaleSetResult
 
 from .backend import _require_backend

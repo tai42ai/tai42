@@ -23,7 +23,7 @@ from mcp.client.streamable_http import streamable_http_client
 from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_contract.settings_profiles import SettingsProfileBody
 
-from tai42_skeleton.app.bus import WorkerKind, WorkerRow
+from tai42_skeleton.app.bus.models import WorkerKind, WorkerRow
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.recycle import (
     RECYCLED,

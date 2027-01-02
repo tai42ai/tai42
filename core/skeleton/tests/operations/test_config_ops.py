@@ -21,14 +21,17 @@ from tests._fakes.served_routes import routes_serving_every_operation_of
 from tests.config.fake_pipeline import run_store_steps
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import OpOutcome
+from tai42_skeleton.app.bus.models import OpOutcome
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, open_writer_exit_scope, writer_exit_scope
 from tai42_skeleton.config import recycle_roll
-from tai42_skeleton.operations import BadRequestError, OperationRegistry, operation_metadata_of, versioning_gate
 from tai42_skeleton.operations import config as config_ops
 from tai42_skeleton.operations import settings_profiles as profile_ops
+from tai42_skeleton.operations import versioning_gate
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.registry import OperationRegistry
 
 from .._fakes.bus import FakeBus
 from .._fakes.mcp_listing import no_mcp_listing
@@ -275,7 +278,7 @@ def test_reload_config_projects_with_destructive_hint() -> None:
 
 def _writer_moved_decision(writer_name: str, generation: int) -> Any:
     """The decision of a reload whose writer and ``backend-1`` both report BACKEND_MANIFEST_KEY moved."""
-    from tai42_skeleton.app.bus import WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import WorkerIdentity, WorkerKind
     from tai42_skeleton.config.recycle_policy import RecycleDecision, RecycleReason, ReportedKeys
 
     return RecycleDecision(
@@ -291,7 +294,7 @@ def _writer_moved_decision(writer_name: str, generation: int) -> Any:
 
 
 def _env_result(*, armed: bool) -> object:
-    from tai42_skeleton.app.bus import FleetResult
+    from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleReport, RecycleRow, RecycleStop
     from tai42_skeleton.config.service.results import ApplyResult
 
@@ -495,9 +498,9 @@ async def test_a_reload_door_whose_writer_reports_drift_runs_its_exit_after_the_
 
 
 def test_the_env_door_reply_carries_the_operation_verdict_not_the_local_fact(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_contract.app.responses import AwaitingWorker
+    from tai42_contract.responses import AwaitingWorker
 
-    from tai42_skeleton.app.bus import FleetResult
+    from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.config.service.results import ApplyResult
     from tai42_skeleton.operations._broadcast import apply_response
 
@@ -515,7 +518,8 @@ def test_the_env_door_reply_carries_the_operation_verdict_not_the_local_fact(mon
 
 def _project(op: Any) -> Any:
     """Project one operation through the real projection seam and return its tool function."""
-    from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
+    from tai42_skeleton.operations.decorator import operation_metadata_of
+    from tai42_skeleton.operations.registry import OperationRegistry
 
     reg = OperationRegistry()
     reg.register(operation_metadata_of(op))
@@ -555,7 +559,7 @@ async def test_a_projected_profile_apply_runs_the_applier_self_exit_after_its_re
 ) -> None:
     from tai42_contract.settings_profiles import SettingsProfileBody
 
-    from tai42_skeleton.app.bus import FleetResult
+    from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
     from tai42_skeleton.config.service.results import ProfileApplyOutcome
 

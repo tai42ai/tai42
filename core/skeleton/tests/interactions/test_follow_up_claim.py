@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_skeleton.interactions import InteractionStore, follow_up_claim
+from tai42_skeleton.interactions import follow_up_claim
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 
 
 async def test_an_end_is_claimed_once_for_as_long_as_it_may_be_delivered_again(

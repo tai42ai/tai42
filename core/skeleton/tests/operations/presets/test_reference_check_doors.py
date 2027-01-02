@@ -20,21 +20,25 @@ from tai42_contract.presets import PresetBody, PresetSeed
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import (
-    BadRequestError,
-    ConflictError,
-    OperationFailedError,
-    OperationRegistry,
-    operation_metadata_of,
-)
 from tai42_skeleton.operations import hooks as hooks_ops
-from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations import schedules as schedules_ops
-from tai42_skeleton.operations.presets.create import CreateCrossReferences, PresetSeedRefusedError
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, OperationFailedError
+from tai42_skeleton.operations.presets.create import (
+    CreateCrossReferences,
+    PresetSeedRefusedError,
+    apply_preset_seeds,
+    create_preset,
+)
+from tai42_skeleton.operations.presets.delete import delete_preset
+from tai42_skeleton.operations.presets.read import get_preset, list_presets, list_versions, preset_referees
+from tai42_skeleton.operations.presets.rename import rename_preset
+from tai42_skeleton.operations.presets.validate import validate_preset, validate_version
+from tai42_skeleton.operations.presets.versions import rollback_preset, save_version
 from tai42_skeleton.operations.presets.views import _create_response
 from tai42_skeleton.operations.projection import project_operations
 from tai42_skeleton.operations.reference_graph import (
@@ -42,6 +46,7 @@ from tai42_skeleton.operations.reference_graph import (
     ReferenceShapeError,
     kwargs_references,
 )
+from tai42_skeleton.operations.registry import OperationRegistry
 
 from ..._fakes.preset_ownership import DEPLOYMENT_PRESET, store_preset_body
 from .conftest import _create, preset_stored
@@ -95,7 +100,7 @@ async def _hook_names(mgr: InMemoryHooksManager) -> list[str]:
 
 
 async def _save(name: str, fixed_kwargs: dict[str, Any]) -> dict[str, Any]:
-    return await preset_ops.save_version(
+    return await save_version(
         name=name,
         fixed_kwargs=fixed_kwargs,
     )
@@ -122,7 +127,7 @@ def test_create_names_every_unresolved_composed_tool(versioning_pg) -> None:
                 await _create("p", base_tool="sited_refs_tool")
             assert caught.value.message == _TWO_MISSES
             assert not await preset_stored("p")
-            verdict = await preset_ops.validate_preset(name="p", base_tool="sited_refs_tool", description="d")
+            verdict = await validate_preset(name="p", base_tool="sited_refs_tool", description="d")
             assert verdict["valid"] is False
             assert verdict["error"] == _TWO_MISSES
 
@@ -142,8 +147,8 @@ def test_save_version_and_validate_refuse_an_unresolved_composed_tool(versioning
             with pytest.raises(BadRequestError) as caught:
                 await _save("p", _PLAN_MISSES)
             assert caught.value.message == _PLAN_MISS_TEXT
-            assert [row["version"] for row in await preset_ops.list_versions(name="p")] == [1]
-            verdict = await preset_ops.validate_version(name="p", fixed_kwargs=_PLAN_MISSES)
+            assert [row["version"] for row in await list_versions(name="p")] == [1]
+            verdict = await validate_version(name="p", fixed_kwargs=_PLAN_MISSES)
             assert verdict == {"valid": False, "error": _PLAN_MISS_TEXT}
 
     asyncio.run(run())
@@ -165,7 +170,7 @@ def test_rollback_refuses_a_version_whose_composed_tool_is_gone(versioning_pg, m
             with monkeypatch.context() as patched:
                 patched.setattr(type(store), "get_version", gone_since)
                 with pytest.raises(BadRequestError) as caught:
-                    await preset_ops.rollback_preset(name="p", version=1)
+                    await rollback_preset(name="p", version=1)
             assert caught.value.message == _PLAN_MISS_TEXT
             assert (await store.get_preset("p")).active_version == 2
 
@@ -193,7 +198,7 @@ def test_a_broken_extractor_is_a_500_storing_nothing(versioning_pg, caplog, base
             faults = [r for r in caplog.records if r.levelno == logging.ERROR and r.getMessage() == error]
             assert len(faults) == 1
             with pytest.raises(OperationFailedError, match=f"^{error}$"):
-                await preset_ops.validate_preset(name="p", base_tool=base, description="d")
+                await validate_preset(name="p", base_tool=base, description="d")
 
     asyncio.run(run())
 
@@ -216,7 +221,7 @@ def test_an_extractor_value_error_is_a_400(versioning_pg) -> None:
             with pytest.raises(BadRequestError, match=r"^plan must be a list$"):
                 await _create("p", base_tool="shape_refs_tool")
             assert not await preset_stored("p")
-            verdict = await preset_ops.validate_preset(name="p", base_tool="shape_refs_tool", description="d")
+            verdict = await validate_preset(name="p", base_tool="shape_refs_tool", description="d")
             assert verdict == {"valid": False, "error": "plan must be a list"}
 
     asyncio.run(run())
@@ -235,7 +240,7 @@ def test_the_write_validator_answers_before_the_extractor_is_called(versioning_p
             _ref_fixtures.strict_refs_calls.clear()
             with pytest.raises(BadRequestError, match=r"^plan must be an object$"):
                 await _create("p", base_tool="strict_refs_tool", fixed_kwargs={"plan": "x"})
-            verdict = await preset_ops.validate_preset(
+            verdict = await validate_preset(
                 name="p", base_tool="strict_refs_tool", description="d", fixed_kwargs={"plan": "x"}
             )
             assert verdict == {"valid": False, "error": "plan must be an object"}
@@ -255,7 +260,7 @@ def test_a_plain_tool_preset_carrying_tool_names_is_not_walked(versioning_pg) ->
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await store_preset_body("plainish", "weather", {"tool_names": ["ghost"]})
-            rows = {row["name"]: row for row in await preset_ops.list_presets()}
+            rows = {row["name"]: row for row in await list_presets()}
             assert rows["plainish"]["uses"] == []
 
     asyncio.run(run())
@@ -292,10 +297,10 @@ def test_a_stored_preset_named_deep_inside_a_body_is_held(versioning_pg) -> None
             await _create("leaf")
             await _create("holder_refs", base_tool="plan_tool", fixed_kwargs={"plan": {"refs": ["leaf"]}})
             await _create("holder_deep", base_tool="plan_tool", fixed_kwargs=_three_deep("leaf"))
-            rows = {row["name"]: row for row in await preset_ops.list_presets()}
+            rows = {row["name"]: row for row in await list_presets()}
             assert rows["leaf"]["used_by"] == ["holder_deep", "holder_refs"]
             with pytest.raises(ConflictError) as caught:
-                await preset_ops.rename_preset(name="leaf", new_name="leaf2")
+                await rename_preset(name="leaf", new_name="leaf2")
             holders = cast("list[dict[str, Any]]", caught.value.extra["holders"])
             assert [holder["name"] for holder in holders] == ["holder_deep", "holder_refs"]
 
@@ -381,7 +386,7 @@ def test_a_plain_tool_target_reads_no_kwargs(versioning_pg, hooks_manager, sched
 def test_an_authored_input_preset_reads_no_kwargs(versioning_pg, hooks_manager, scheduled) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await preset_ops.create_preset(
+            await create_preset(
                 name="plan_inp",
                 base_tool="plan_payload_tool",
                 description="d",
@@ -404,7 +409,7 @@ def test_a_hook_naming_a_stored_preset_inside_its_kwargs_is_no_rename_holder(ver
             await _create("leaf")
             await _register_hook("plan_tool", {"plan": {"refs": ["leaf"]}})
             assert await _hook_names(hooks_manager) == ["h"]
-            renamed = await preset_ops.rename_preset(name="leaf", new_name="leaf2")
+            renamed = await rename_preset(name="leaf", new_name="leaf2")
             assert renamed["name"] == "leaf2"
 
     asyncio.run(run())
@@ -422,7 +427,7 @@ def test_a_seed_composing_an_unserved_tool_is_refused(versioning_pg, serve_tools
         async with instance.app.app_context(_manifest()):
             instance.app.presets.register_seed(seed)
             with pytest.raises(PresetSeedRefusedError) as caught:
-                await preset_ops.apply_preset_seeds()
+                await apply_preset_seeds()
             assert str(caught.value) == (
                 "preset seed 'seeded' cannot be created: preset 'seeded' over base tool 'plan_tool' — "
                 "composed tool 'absent_tool' is not a registered tool"
@@ -433,7 +438,7 @@ def test_a_seed_composing_an_unserved_tool_is_refused(versioning_pg, serve_tools
         async with instance.app.app_context(_manifest()):
             serve_tools("absent_tool")
             instance.app.presets.register_seed(seed)
-            await preset_ops.apply_preset_seeds()
+            await apply_preset_seeds()
             assert await preset_stored("seeded")
 
     asyncio.run(run_refused())
@@ -452,19 +457,19 @@ def test_a_malformed_stored_body_fails_every_read_that_walks_it(versioning_pg) -
             await _create("ok")
             await store_preset_body("bad", "plan_tool", {"plan": "x"})
             for read in (
-                lambda: preset_ops.list_presets(),
-                lambda: preset_ops.get_preset(name="bad"),
-                lambda: preset_ops.preset_referees(name="ok", action="rename"),
-                lambda: preset_ops.rename_preset(name="ok", new_name="ok2"),
-                lambda: preset_ops.preset_referees(name="ok", action="delete"),
-                lambda: preset_ops.delete_preset(name="ok"),
+                lambda: list_presets(),
+                lambda: get_preset(name="bad"),
+                lambda: preset_referees(name="ok", action="rename"),
+                lambda: rename_preset(name="ok", new_name="ok2"),
+                lambda: preset_referees(name="ok", action="delete"),
+                lambda: delete_preset(name="ok"),
             ):
                 with pytest.raises(OperationFailedError) as caught:
                     await read()
                 assert caught.value.message == _BAD_TEXT
                 assert caught.value.extra == _BAD_EXTRA
             assert instance.app.preset_manager.is_registered("ok")
-            assert (await preset_ops.preset_referees(name="bad", action="delete"))["holders"] == []
+            assert (await preset_referees(name="bad", action="delete"))["holders"] == []
 
     asyncio.run(run())
 
@@ -483,7 +488,7 @@ def test_the_projected_list_tool_answers_the_unreadable_row_as_a_tool_error(vers
 
     projected = SimpleNamespace(tools=_Tools())
     registry = OperationRegistry()
-    registry.register(operation_metadata_of(preset_ops.list_presets))
+    registry.register(operation_metadata_of(list_presets))
     project_operations(
         projected, ApiToolsConfig(), registry=registry, routes=routes_serving_every_operation_of(registry)
     )
@@ -503,7 +508,7 @@ def test_a_stored_body_whose_extractor_raises_fails_the_listing(versioning_pg) -
         async with instance.app.app_context(_manifest()):
             await store_preset_body("bad", "boom_tool", {})
             with pytest.raises(OperationFailedError) as caught:
-                await preset_ops.list_presets()
+                await list_presets()
             assert (
                 caught.value.message
                 == "stored preset 'bad': tool_refs extractor of base tool 'boom_tool' raised RuntimeError"
@@ -528,11 +533,11 @@ def test_a_create_beside_a_malformed_stored_body_stores_nothing(versioning_pg) -
             assert not await preset_stored("q")
 
             instance.app.presets.register_seed(PresetSeed(name="seeded", description="d", base_tool="weather"))
-            await preset_ops.apply_preset_seeds()
+            await apply_preset_seeds()
             assert await preset_stored("seeded")
 
-            await preset_ops.delete_preset(name="bad")
-            await preset_ops.list_presets()
+            await delete_preset(name="bad")
+            await list_presets()
             created = await _create_view("q")
             assert created["name"] == "q"
 
@@ -547,12 +552,12 @@ def test_each_of_two_unreadable_bodies_deletes_past_the_other(versioning_pg, ord
             await store_preset_body("bad1", "plan_tool", {"plan": "x"})
             await store_preset_body("bad2", "plan_tool", {"plan": "y"})
             for culprit, read in (
-                ("bad1", lambda: preset_ops.preset_referees(name="ok", action="delete")),
-                ("bad1", lambda: preset_ops.delete_preset(name="ok")),
-                ("bad1", lambda: preset_ops.preset_referees(name="ok", action="rename")),
-                ("bad1", lambda: preset_ops.rename_preset(name="ok", new_name="ok2")),
-                ("bad2", lambda: preset_ops.preset_referees(name="bad1", action="rename")),
-                ("bad2", lambda: preset_ops.rename_preset(name="bad1", new_name="bad3")),
+                ("bad1", lambda: preset_referees(name="ok", action="delete")),
+                ("bad1", lambda: delete_preset(name="ok")),
+                ("bad1", lambda: preset_referees(name="ok", action="rename")),
+                ("bad1", lambda: rename_preset(name="ok", new_name="ok2")),
+                ("bad2", lambda: preset_referees(name="bad1", action="rename")),
+                ("bad2", lambda: rename_preset(name="bad1", new_name="bad3")),
             ):
                 with pytest.raises(OperationFailedError) as caught:
                     await read()
@@ -561,13 +566,13 @@ def test_each_of_two_unreadable_bodies_deletes_past_the_other(versioning_pg, ord
 
             first, second = order
             for name in (first, second):
-                assert (await preset_ops.preset_referees(name=name, action="delete"))["holders"] == []
-            await preset_ops.delete_preset(name=first)
-            assert (await preset_ops.preset_referees(name=second, action="delete"))["holders"] == []
-            await preset_ops.delete_preset(name=second)
+                assert (await preset_referees(name=name, action="delete"))["holders"] == []
+            await delete_preset(name=first)
+            assert (await preset_referees(name=second, action="delete"))["holders"] == []
+            await delete_preset(name=second)
             assert not await preset_stored(first)
             assert not await preset_stored(second)
-            await preset_ops.delete_preset(name="ok")
+            await delete_preset(name="ok")
 
     asyncio.run(run())
 
@@ -579,12 +584,12 @@ def test_an_unreadable_body_s_delete_is_refused_by_a_readable_composer_of_it(ver
             await store_preset_body("bad2", "plan_tool", {"plan": "y"})
             await store_preset_body("comp", "plan_tool", {"plan": {"refs": ["bad1"]}})
             with pytest.raises(ConflictError) as caught:
-                await preset_ops.delete_preset(name="bad1")
+                await delete_preset(name="bad1")
             assert caught.value.message == (
                 "preset 'bad1' cannot be deleted — held by:\n- preset 'comp' composes 'bad1'\n"
                 "remove those references first"
             )
-            preview = await preset_ops.preset_referees(name="bad1", action="delete")
+            preview = await preset_referees(name="bad1", action="delete")
             assert [holder["name"] for holder in preview["holders"]] == ["comp"]
             assert await preset_stored("bad1")
 
@@ -598,15 +603,15 @@ def test_a_quarantined_record_named_after_a_live_tool_deletes_beside_an_unreadab
             await store_preset_body("bad", "plan_tool", {"plan": "x"})
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
-            assert (await preset_ops.preset_referees(name="weather", action="delete"))["holders"] == []
-            await preset_ops.delete_preset(name="weather")
+            assert (await preset_referees(name="weather", action="delete"))["holders"] == []
+            await delete_preset(name="weather")
             assert not await preset_stored("weather")
 
     asyncio.run(run())
 
 
 async def _create_view(name: str) -> dict[str, Any]:
-    return await preset_ops.create_preset(
+    return await create_preset(
         name=name, base_tool="weather", description="d", fixed_kwargs={}, extensions=[], output_schema=None
     )
 

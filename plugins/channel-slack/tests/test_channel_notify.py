@@ -300,6 +300,37 @@ async def test_notify_image_slack_cannot_load_is_refused_before_any_send(http_sc
     assert http_script.requests == []
 
 
+async def test_an_image_slack_cannot_load_is_refused_by_its_place_without_its_caption(http_script, fake_redis):
+    typed = "typed-by-a-person"
+    media = [
+        MediaItem(kind=MediaKind.LINK, url="https://docs.test/x", caption="doc"),
+        MediaItem(kind=MediaKind.IMAGE, url="data:image/png;base64,AAAA", caption=typed),
+    ]
+    with pytest.raises(ChannelInputError) as refused:
+        await SlackChannel().notify(ChannelNotification(message="hi", media=media))
+    assert str(refused.value) == (
+        "slack cannot draw this image: its source is not an absolute http(s) url slack can load (media item 2)"
+    )
+    assert refused.value.__cause__ is None
+    assert http_script.requests == []
+
+
+async def test_a_header_picture_slack_cannot_load_is_refused_as_the_header_picture(http_script, fake_redis):
+    typed = "typed-by-a-person"
+    notification = ChannelNotification(
+        message="Menu",
+        options=[ReplyOption(text="Start")],
+        header=MediaItem(kind=MediaKind.IMAGE, url="data:image/png;base64,AAAA", caption=typed),
+        media=[MediaItem(kind=MediaKind.IMAGE, url="https://cdn.test/a.png", caption="a chart")],
+    )
+    with pytest.raises(ChannelInputError) as refused:
+        await SlackChannel().notify(notification)
+    assert str(refused.value) == (
+        "slack cannot draw this image: its source is not an absolute http(s) url slack can load (header picture)"
+    )
+    assert http_script.requests == []
+
+
 async def test_notify_allowlisted_recipient_sends_to_it(http_script, fake_redis):
     http_script.results.append(_ok_response(ts="1.1"))
 

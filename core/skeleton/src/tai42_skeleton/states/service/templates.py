@@ -53,14 +53,9 @@ from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.render import resolve_schema_body
 
-from tai42_skeleton.ownership import (
-    act_refusals,
-    check_act,
-    creating_owner,
-    owners_upsert,
-    owners_write,
-    records_in_reach,
-)
+from tai42_skeleton.ownership.check import act_refusals, check_act, records_in_reach
+from tai42_skeleton.ownership.owner_write import owners_upsert, owners_write
+from tai42_skeleton.ownership.standing import creating_owner
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.service.base import _StatesServiceBase

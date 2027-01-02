@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_kit.backend.job_run import dispatched_job
-from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 

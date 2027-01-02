@@ -13,8 +13,8 @@ from tai42_skeleton.jq_library.places import template_file_id, uploaded_file_id
 from tai42_skeleton.jq_library.store import JqLibraryFile, list_library_files
 
 if TYPE_CHECKING:
-    from tai42_skeleton.states.service import StatesService
     from tai42_skeleton.states.service.functions import StoredAttachedPrograms
+    from tai42_skeleton.states.service.service import StatesService
 
 __all__ = ["LibrarySources", "library_sources"]
 

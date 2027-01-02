@@ -41,9 +41,9 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
     from tai42_contract.interactions import VisitOutcome
+    from tai42_contract.retry import RetryLevel
     from tai42_contract.sessions import HandedInput, SessionInput
     from tai42_contract.states import StateBinding, StateSubject
-    from tai42_contract.tools import RetryLevel
 
 
 #: The schedule door: every scheduled fire enters through it.

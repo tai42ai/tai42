@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 
 from tai42_skeleton.states.outbox import calls as calls_mod
 from tai42_skeleton.states.outbox.keys import target_key

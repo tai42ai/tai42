@@ -132,9 +132,10 @@ async def _park_on_ask(
     """Park on ``ask`` with ``e2e_tool_target_deliver`` as the resume continuation; record the park under ``marker``."""
     from datetime import UTC, datetime, timedelta
 
-    from tai42_contract.interactions import AnswerMismatchPolicy, get_park_completion
+    from tai42_contract.interactions import AnswerMismatchPolicy
+    from tai42_contract.tools import get_park_completion
     from tai42_kit.utils.state_context import current_state_context
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     # The door binds its delivery address around this dispatch; ``ask`` captures it as the park's
     # stored delivery address, and the park records the thread of the door's context. An address

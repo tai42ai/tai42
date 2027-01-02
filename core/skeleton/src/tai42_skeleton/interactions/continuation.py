@@ -36,7 +36,6 @@ from tai42_contract.interactions import (
     AskAnswer,
     CallerAskLanding,
     DeferredBinding,
-    DeliveryAddress,
     ParkRunTakenDownError,
     RunFailed,
     RunFollowUp,
@@ -48,7 +47,7 @@ from tai42_contract.interactions import (
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetParkStages, preset_output_failed_outcome
 from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_contract.tools import RunDelivery, run_delivery
+from tai42_contract.tools import DeliveryAddress, RunDelivery, run_delivery
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure

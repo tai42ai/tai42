@@ -54,6 +54,7 @@ dev = [
     { name = "packaging", specifier = ">=24" },
     { name = "pyright", specifier = "==1.1.414" },
     { name = "pytest", specifier = ">=8" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = "==0.17.8" },
@@ -4486,6 +4487,18 @@ wheels = [
 ]
 
 [[package]]
+name = "pytest-socket"
+version = "0.8.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pytest" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ba/ce/4ef7b049852c95a8727b4a7e6496f762df1ac0b47bc0320d10293f5e95ec/pytest_socket-0.8.1.tar.gz", hash = "sha256:2f57787914ad2e1308d09ce141b95c3e55741fbb4fb7b7556593a6b063e0c9c7", size = 17313, upload-time = "2026-08-19T15:16:25.653Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/87/ef/ab507f117b3d19b54e3c9c632a99c28c3b284562ec6e02e274581d530d92/pytest_socket-0.8.1-py3-none-any.whl", hash = "sha256:f9846bed1dcd96eed459e5e14795bbaf96715cf4e827891fe70773817ecb8ed4", size = 8751, upload-time = "2026-08-19T15:16:24.426Z" },
+]
+
+[[package]]
 name = "pytest-split"
 version = "0.11.0"
 source = { registry = "https://pypi.org/simple" }
@@ -5273,14 +5286,14 @@ wheels = [
 
 [[package]]
 name = "starlette"
-version = "1.10.0"
+version = "1.11.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/48/bb/3d8757f21e9a53d9035c9eb039a777047139a16bfdbedfc7a58241c3d914/starlette-1.10.0.tar.gz", hash = "sha256:b8399098d4c1e3522734f7235dc79b1fc967f96cf139c81e0fa30479e0685f9b", size = 2734356, upload-time = "2026-10-24T15:04:12.342Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/91/87/250059077b15ef8892c054aa12a5cf4c7dc9e546c5d91bc07ccfb04c6e56/starlette-1.11.2.tar.gz", hash = "sha256:1b1fea89bb142be4c71d5f5570ad4f113a418c5909c5bb351a69a041a4cd89dc", size = 2752172, upload-time = "2026-12-19T14:19:32.972Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/2e/947cfe02def9371c07cd5bf5b6b61c829e9aecb9904db02a66cfafbc1eec/starlette-1.10.0-py3-none-any.whl", hash = "sha256:478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4", size = 80571, upload-time = "2026-10-24T15:04:10.371Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/c5/fe416a5a1e7666ad242bfe3fc875a3e0bc41636d0dbe55392ea6cabdda36/starlette-1.11.2-py3-none-any.whl", hash = "sha256:90b90d0111f9dee1411d613b4a57efb31e6cd8c3f506efddd5f7b15dd32e1aa1", size = 81601, upload-time = "2026-12-19T14:19:31.431Z" },
 ]
 
 [[package]]
@@ -5315,7 +5328,7 @@ wheels = [
 
 [[package]]
 name = "tai42-accounts-postgres"
-version = "15.0.0"
+version = "15.0.1"
 source = { editable = "plugins/accounts-postgres" }
 dependencies = [
     { name = "argon2-cffi" },
@@ -5328,6 +5341,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -5338,6 +5352,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.3" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -5347,7 +5362,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-agents"
-version = "23.0.0"
+version = "23.0.1"
 source = { editable = "plugins/agents" }
 dependencies = [
     { name = "pydantic" },
@@ -5362,6 +5377,7 @@ dev = [
     { name = "mcp" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pyyaml" },
     { name = "tai42-skeleton" },
 ]
@@ -5374,6 +5390,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", editable = "core/kit" },
@@ -5383,7 +5400,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-backend-arq"
-version = "19.0.0"
+version = "19.0.1"
 source = { editable = "plugins/backend-arq" }
 dependencies = [
     { name = "arq" },
@@ -5402,6 +5419,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -5424,13 +5442,14 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-backend-celery"
-version = "20.0.0"
+version = "21.0.0"
 source = { editable = "plugins/backend-celery" }
 dependencies = [
     { name = "celery" },
@@ -5453,6 +5472,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -5479,13 +5499,14 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-backend-rq"
-version = "19.0.0"
+version = "19.0.1"
 source = { editable = "plugins/backend-rq" }
 dependencies = [
     { name = "click" },
@@ -5506,6 +5527,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -5530,13 +5552,14 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-channel-slack"
-version = "22.0.0"
+version = "22.0.1"
 source = { editable = "plugins/channel-slack" }
 dependencies = [
     { name = "httpx" },
@@ -5554,6 +5577,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -5564,7 +5588,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "regex", specifier = ">=2026.7.19" },
-    { name = "starlette", specifier = ">=0.40" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
@@ -5575,13 +5599,14 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-channel-telegram"
-version = "20.0.0"
+version = "20.0.1"
 source = { editable = "plugins/channel-telegram" }
 dependencies = [
     { name = "httpx" },
@@ -5597,6 +5622,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -5606,7 +5632,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
-    { name = "starlette", specifier = ">=0.40" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
@@ -5616,13 +5642,14 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-channel-twilio"
-version = "18.0.0"
+version = "18.0.1"
 source = { editable = "plugins/channel-twilio" }
 dependencies = [
     { name = "httpx" },
@@ -5638,6 +5665,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -5647,7 +5675,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
-    { name = "starlette", specifier = ">=0.40" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
@@ -5657,13 +5685,14 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-channel-web"
-version = "27.0.1"
+version = "27.0.3"
 source = { editable = "plugins/channel-web" }
 dependencies = [
     { name = "pydantic" },
@@ -5679,6 +5708,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "tai42-skeleton" },
@@ -5688,7 +5718,7 @@ dev = [
 requires-dist = [
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
-    { name = "starlette", specifier = ">=0.40" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
@@ -5699,6 +5729,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "tai42-skeleton", editable = "core/skeleton" },
@@ -5706,7 +5737,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-whatsapp"
-version = "29.0.0"
+version = "30.0.0"
 source = { editable = "plugins/channel-whatsapp" }
 dependencies = [
     { name = "cryptography" },
@@ -5723,6 +5754,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -5733,7 +5765,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
-    { name = "starlette", specifier = ">=0.40" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
@@ -5743,13 +5775,14 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-cli"
-version = "38.0.0"
+version = "39.0.0"
 source = { editable = "core/cli" }
 dependencies = [
     { name = "click" },
@@ -5768,6 +5801,7 @@ api-gate = [
 dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
 ]
 
@@ -5779,6 +5813,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "python-dotenv", specifier = ">=1.2" },
     { name = "pyyaml", marker = "extra == 'api-gate'", specifier = ">=6" },
@@ -5789,7 +5824,7 @@ provides-extras = ["dev", "api-gate"]
 
 [[package]]
 name = "tai42-contract"
-version = "47.0.0"
+version = "48.0.0"
 source = { editable = "core/contract" }
 dependencies = [
     { name = "pydantic" },
@@ -5802,6 +5837,7 @@ dev = [
     { name = "mcp" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "starlette" },
 ]
@@ -5813,15 +5849,16 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
-    { name = "starlette", marker = "extra == 'dev'", specifier = ">=0.40" },
+    { name = "starlette", marker = "extra == 'dev'", specifier = ">=1.11.2" },
     { name = "tzdata", specifier = ">=2025.2" },
 ]
 provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-e2e"
-version = "48.0.0"
+version = "49.0.0"
 source = { editable = "e2e" }
 default-groups = ["capture", "dev"]
 dependencies = [
@@ -5943,7 +5980,7 @@ dev = [{ name = "pytest-split", specifier = ">=0.10" }]
 
 [[package]]
 name = "tai42-identity-redis"
-version = "9.0.0"
+version = "9.0.1"
 source = { editable = "plugins/identity-redis" }
 dependencies = [
     { name = "tai42-contract" },
@@ -5955,6 +5992,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -5964,6 +6002,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.3" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -5973,7 +6012,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-kit"
-version = "45.0.0"
+version = "46.0.0"
 source = { editable = "core/kit" }
 dependencies = [
     { name = "annotated-types" },
@@ -6028,6 +6067,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "redis" },
     { name = "uvloop", marker = "sys_platform != 'win32'" },
@@ -6216,6 +6256,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.4" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "pyyaml", specifier = ">=6" },
@@ -6262,7 +6303,7 @@ wheels = [
 
 [[package]]
 name = "tai42-monitoring-langfuse"
-version = "11.0.0"
+version = "11.0.1"
 source = { editable = "plugins/monitoring-langfuse" }
 dependencies = [
     { name = "httpx" },
@@ -6278,6 +6319,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -6297,13 +6339,14 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-sandbox-docker"
-version = "10.0.0"
+version = "10.0.1"
 source = { editable = "plugins/sandbox-docker" }
 dependencies = [
     { name = "aiodocker" },
@@ -6319,6 +6362,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "trustme" },
@@ -6340,6 +6384,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.4" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "trustme", specifier = ">=1.1" },
@@ -6348,7 +6393,7 @@ dev = [
 
 [[package]]
 name = "tai42-sandbox-local"
-version = "8.0.0"
+version = "8.0.1"
 source = { editable = "plugins/sandbox-local" }
 dependencies = [
     { name = "pydantic" },
@@ -6363,6 +6408,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -6381,13 +6427,14 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-skeleton"
-version = "71.0.0"
+version = "72.0.0"
 source = { editable = "core/skeleton" }
 dependencies = [
     { name = "anyio" },
@@ -6446,6 +6493,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-split" },
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
@@ -6515,6 +6563,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.3" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-split", marker = "extra == 'dev'", specifier = ">=0.10" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
@@ -6524,7 +6573,7 @@ requires-dist = [
     { name = "redis", specifier = ">=5" },
     { name = "ruamel-yaml", specifier = ">=0.18" },
     { name = "sse-starlette", specifier = ">=3.4.6,<4" },
-    { name = "starlette", specifier = ">=1.7" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "striprtf", marker = "extra == 'files'", specifier = ">=0.0.33" },
     { name = "tabulate", marker = "extra == 'files'", specifier = ">=0.9" },
     { name = "tai42-cli", editable = "core/cli" },
@@ -6548,7 +6597,7 @@ provides-extras = ["toolbox", "files", "dev"]
 
 [[package]]
 name = "tai42-storage-github"
-version = "9.0.0"
+version = "9.0.1"
 source = { editable = "plugins/storage-github" }
 dependencies = [
     { name = "httpx" },
@@ -6563,6 +6612,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -6581,13 +6631,14 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-storage-local"
-version = "11.0.0"
+version = "11.0.1"
 source = { editable = "plugins/storage-local" }
 dependencies = [
     { name = "aiofiles" },
@@ -6601,6 +6652,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -6618,13 +6670,14 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-storage-s3"
-version = "11.0.0"
+version = "11.0.1"
 source = { editable = "plugins/storage-s3" }
 dependencies = [
     { name = "aioboto3" },
@@ -6641,6 +6694,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -6661,13 +6715,14 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-toolbox"
-version = "13.0.0"
+version = "14.0.0"
 source = { editable = "plugins/toolbox" }
 dependencies = [
     { name = "fastmcp" },
@@ -6692,6 +6747,7 @@ dev = [
     { name = "pysocks" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "requests" },
@@ -6731,6 +6787,7 @@ requires-dist = [
     { name = "pysocks", marker = "extra == 'proxy'", specifier = "~=1.7.1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "requests", marker = "extra == 'dev'", specifier = ">=2.32" },
@@ -6755,7 +6812,7 @@ docs = [
 
 [[package]]
 name = "tai42-tools-elevenlabs"
-version = "3.0.0"
+version = "3.0.1"
 source = { editable = "plugins/tools-elevenlabs" }
 dependencies = [
     { name = "pydantic" },
@@ -6768,6 +6825,7 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -6778,6 +6836,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -6787,7 +6846,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-github"
-version = "8.0.0"
+version = "8.0.1"
 source = { editable = "plugins/tools-github" }
 dependencies = [
     { name = "pydantic" },
@@ -6800,6 +6859,7 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -6810,6 +6870,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -6819,7 +6880,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-stripe"
-version = "10.0.0"
+version = "10.0.1"
 source = { editable = "plugins/tools-stripe" }
 dependencies = [
     { name = "pydantic" },
@@ -6832,6 +6893,7 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -6842,6 +6904,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -6851,7 +6914,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-twilio"
-version = "7.0.0"
+version = "7.0.1"
 source = { editable = "plugins/tools-twilio" }
 dependencies = [
     { name = "pydantic" },
@@ -6864,6 +6927,7 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -6874,6 +6938,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -6883,7 +6948,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-whatsapp"
-version = "7.0.0"
+version = "7.0.1"
 source = { editable = "plugins/tools-whatsapp" }
 dependencies = [
     { name = "pydantic" },
@@ -6896,6 +6961,7 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -6906,6 +6972,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -6915,7 +6982,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-webhook-verifier-github"
-version = "5.0.0"
+version = "5.0.1"
 source = { editable = "plugins/webhook-verifier-github" }
 dependencies = [
     { name = "tai42-contract" },
@@ -6925,6 +6992,7 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -6936,13 +7004,14 @@ requires-dist = [{ name = "tai42-contract", editable = "core/contract" }]
 dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
 name = "tai42-webhook-verifier-stripe"
-version = "5.0.0"
+version = "5.0.1"
 source = { editable = "plugins/webhook-verifier-stripe" }
 dependencies = [
     { name = "tai42-contract" },
@@ -6952,6 +7021,7 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-socket" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
 ]
@@ -6963,6 +7033,7 @@ requires-dist = [{ name = "tai42-contract", editable = "core/contract" }]
 dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-socket", specifier = ">=0.8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
 ]

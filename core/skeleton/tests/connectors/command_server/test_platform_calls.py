@@ -28,9 +28,10 @@ from tai42_contract.interactions import (
     set_resume_continuation_tool,
 )
 from tai42_contract.monitoring import TokenUsage
+from tai42_contract.retry import RetryLevel
 from tai42_contract.secrets import SecretText, SecretValue
 from tai42_contract.states import StateContext
-from tai42_contract.tools import RetryLevel, get_run_delivery_id, report_dispatch_usage
+from tai42_contract.tools import get_run_delivery_id, report_dispatch_usage
 from tai42_kit.interactions import park_drivers
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_first_done
 

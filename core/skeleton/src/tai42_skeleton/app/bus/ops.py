@@ -167,7 +167,7 @@ class Recycle(_FleetOp):
 def recycle_reply(worker_kind: str, refusal: ExitRefusal | None) -> dict[str, str]:
     """The ``applied`` payload a worker of ``worker_kind`` answers a :class:`Recycle` op with.
 
-    ``refusal`` is why it armed no exit (:class:`~tai42_skeleton.app.bus.ExitRefusal`): the
+    ``refusal`` is why it armed no exit (:class:`~tai42_skeleton.app.bus.exit_latch.ExitRefusal`): the
     payload names it under its kind with its reason. ``None``: the exit was armed.
     """
     if refusal is None:

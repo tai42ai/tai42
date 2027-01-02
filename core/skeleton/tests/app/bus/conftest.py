@@ -28,8 +28,9 @@ from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.clients.impl.redis import KitAsyncRedis
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
-from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity, WorkerKind, WorkerState
+from tai42_skeleton.app.bus.models import WorkerIdentity, WorkerKind, WorkerState
 from tai42_skeleton.app.bus.subscribe import OpApplier, OpFailurePayload
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.config.deployment_env import published_env_readers
 from tai42_skeleton.utils.tasks import cancel_and_wait

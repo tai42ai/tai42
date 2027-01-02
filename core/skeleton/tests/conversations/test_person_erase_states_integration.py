@@ -40,7 +40,7 @@ from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.outbox import drain as drain_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.states.store.writes import person_gate_key
 
 from .._env_gated_tiers import require_real_pg

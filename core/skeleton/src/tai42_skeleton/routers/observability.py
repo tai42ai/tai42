@@ -59,7 +59,9 @@ from tai42_kit.monitoring import resolve_trace_refs
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
 from tai42_skeleton.monitoring.registry import get_monitoring
-from tai42_skeleton.operations import BadRequestError, NotFoundError, operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError
 from tai42_skeleton.operations.observability import (
     _READ_NOT_SERVED_CODE,
     _READ_NOT_SUPPORTED_CODE,

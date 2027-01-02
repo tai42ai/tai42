@@ -26,10 +26,11 @@ from tai42_kit.time_testing import wait_reached
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import WorkerBus
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, open_writer_exit_scope
-from tai42_skeleton.operations import OperationRegistry, operation
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.registry import OperationRegistry
 
 from .._fakes.bus import FakeBus
 

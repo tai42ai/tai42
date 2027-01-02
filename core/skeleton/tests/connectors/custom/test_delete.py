@@ -57,7 +57,7 @@ def told(process_app_bound: Any, monkeypatch: pytest.MonkeyPatch) -> list[tuple[
 @pytest.fixture
 async def run(told: object, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ConnectorRun]:
     set_ownership_gate(monkeypatch, enable=False)
-    async with real_connector_run(monkeypatch, "one transaction over every table a connector fills") as run:
+    async with real_connector_run("one transaction over every table a connector fills") as run:
         yield run
 
 

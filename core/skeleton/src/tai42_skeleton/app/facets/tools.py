@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from tai42_contract.tools import TOOLS_REFEREE_KIND, RetryLevel
+from tai42_contract.retry import RetryLevel
+from tai42_contract.tools import TOOLS_REFEREE_KIND
 
 from .base import _Facet
 
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from fastmcp.tools import Tool
+    from tai42_contract.app.facets.routing import RouteAction
     from tai42_contract.manifest import ExtensionElement
     from tai42_contract.tools import (
         ClientTool,
@@ -26,8 +28,6 @@ if TYPE_CHECKING:
         ToolRenameReferee,
         ToolRunKind,
     )
-
-    from tai42_skeleton.app.route_registry.route_action import RouteAction
 
 
 class ToolsFacet(_Facet):

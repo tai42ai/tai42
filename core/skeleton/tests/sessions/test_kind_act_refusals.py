@@ -16,7 +16,7 @@ from pydantic import BaseModel, ValidationError
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.agent_kinds import BridgeCallResult, RuntimeRefused
 from tai42_contract.interactions.models.formats import AnswerFormat
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError

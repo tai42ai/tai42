@@ -28,8 +28,7 @@ from tai42_kit.doors import register_door
 
 from tai42_skeleton.connectors.custom.create import ConnectorCreate
 from tai42_skeleton.connectors.custom.edit import ConnectorEdit
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_body, read_json_object, validate_body
+from tai42_skeleton.operations.adapter import read_body, read_json_object, register_operation_route, validate_body
 from tai42_skeleton.operations.connector_vendor_app import delete_vendor_app as _delete_vendor_app_op
 from tai42_skeleton.operations.connector_vendor_app import discover_vendor_app as _discover_vendor_app_op
 from tai42_skeleton.operations.connector_vendor_app import get_vendor_app as _get_vendor_app_op
@@ -42,6 +41,7 @@ from tai42_skeleton.operations.connectors import get_connector as _get_connector
 from tai42_skeleton.operations.connectors import list_connectors as _list_connectors_op
 from tai42_skeleton.operations.connectors import share_connector as _share_connector_op
 from tai42_skeleton.operations.connectors import unshare_connector as _unshare_connector_op
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.ownership_acts import ShareRequest
 
 #: The connectors family's door.

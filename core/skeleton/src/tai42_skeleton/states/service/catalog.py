@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnership
     from tai42_kit.states.templates import StateTemplate
 
-    from tai42_skeleton.states.store import PostgresStatesStore
+    from tai42_skeleton.states.store.store import PostgresStatesStore
 
 
 @dataclass(frozen=True, slots=True)

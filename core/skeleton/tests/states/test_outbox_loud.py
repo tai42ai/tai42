@@ -12,8 +12,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from tai42_kit.clients.testing import client_ctx_yielding
 
+import tai42_skeleton.db.pool as pool_module
 import tai42_skeleton.runs.store as runs_store
 from tai42_skeleton.app import instance
 from tai42_skeleton.channels import notifications_sink
@@ -26,7 +26,7 @@ from tai42_skeleton.states.outbox.models import OutboxRow
 
 from .._deployment_settings import turn_default_database_on
 from .._fakes.client_ctx import client_ctx_raising
-from ..runs.conftest import FakeRunIndexPg
+from ..runs.conftest import serve_fake_run_index_pg
 
 
 def _failed_row(run_id: str | None = None) -> OutboxRow:
@@ -91,10 +91,7 @@ def feed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, NotificationSubject
 @pytest.fixture
 async def run_index(monkeypatch: pytest.MonkeyPatch) -> runs_store.PostgresRunIndexStore:
     """The runs index over an in-memory table, holding the key-bound run ``run-1`` of ``alice``."""
-    turn_default_database_on(monkeypatch)
-    fake = FakeRunIndexPg()
-
-    monkeypatch.setattr(runs_store, "client_ctx", client_ctx_yielding(fake))
+    serve_fake_run_index_pg(monkeypatch)
     store = runs_store.get_run_index_store()
     await store.insert_start(
         "run-1",
@@ -215,7 +212,7 @@ async def test_a_run_index_read_that_raises_still_writes_the_notice_about_the_ru
 
     turn_default_database_on(monkeypatch)
 
-    monkeypatch.setattr(runs_store, "client_ctx", _unreachable)
+    monkeypatch.setattr(pool_module, "client_ctx", _unreachable)
     lookups = outbox_metrics().notice_reader_lookup_failures
     before = lookups._value.get()
     with caplog.at_level(logging.ERROR, logger=loud.__name__):

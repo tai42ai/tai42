@@ -43,10 +43,11 @@ from tai42_contract.errors import (
     is_transport_error,
 )
 from tai42_contract.manifest import TaiMCPConfig, clean_header_value
-from tai42_contract.tools import FailureState, note_failure_state, note_retry_in_vain
+from tai42_contract.retry import FailureState, note_failure_state, note_retry_in_vain
 from tai42_kit.clients.impl.mcp import FastMCPClient
 
 from tai42_skeleton.connectors.command_entry import entry_transport
+from tai42_skeleton.connectors.command_server.process_call import end_server_processes
 from tai42_skeleton.connectors.entry_settings import entry_settings
 from tai42_skeleton.connectors.oauth.discovery import parse_www_authenticate
 from tai42_skeleton.connectors.providers.registry import get_connector
@@ -550,9 +551,9 @@ async def with_token_refresh[A: ManagedAuth | None](
     """Send a call by ``once`` with ``auth``; where its access token has expired, refresh it, fenced on that token.
 
     The call itself is not sent again: what is known of it is noted
-    (:func:`~tai42_contract.tools.note_failure_state`) before the refresh, whose own failure says nothing of the
+    (:func:`~tai42_contract.retry.note_failure_state`) before the refresh, whose own failure says nothing of the
     call, and :class:`ConnectorAuthExpiredError` is raised. A refresh that fails leaves no token to send the call
-    with again, which is noted (:func:`~tai42_contract.tools.note_retry_in_vain`) as its failure is raised.
+    with again, which is noted (:func:`~tai42_contract.retry.note_retry_in_vain`) as its failure is raised.
     """
     outcome = await once(auth)
     if not isinstance(outcome, TokenExpired):
@@ -620,9 +621,6 @@ async def evict_pooled_sessions(title: str, mcp_client: FastMCPClient) -> None:
     keyed_on = _keyed_on.get(asyncio.get_running_loop(), {})
     for connection in [key for key in keyed_on if key[0] == title]:
         del keyed_on[connection]
-    # Imported here: the command server reaches this module.
-    from tai42_skeleton.connectors.command_server.process_call import end_server_processes
-
     try:
         await mcp_client.close_where(lambda identity: identity.get("config", {}).get("title") == title)
     finally:

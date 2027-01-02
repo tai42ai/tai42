@@ -15,8 +15,8 @@ from tai42_skeleton.config.recycle_policy import recycle_decision
 from tai42_skeleton.config.recycle_roll import Orchestrate, roll_decided
 
 if TYPE_CHECKING:
-    from tai42_skeleton.app.bus import WorkerBus
     from tai42_skeleton.app.bus.ops import CarryRoll
+    from tai42_skeleton.app.bus.worker_bus import WorkerBus
     from tai42_skeleton.app.writer_exit import WriterExitScope
 
 logger = logging.getLogger("tai42_skeleton.config.roll_handoff")

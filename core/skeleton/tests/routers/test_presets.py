@@ -29,10 +29,10 @@ from tai42_kit.settings import EnvReader, reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.data import jq_util
 
-import tai42_skeleton.versioning.store as store_module
+import tai42_skeleton.db.pool as pool_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.build import _apply_preset_tool_reload
-from tai42_skeleton.app.bus import (
+from tai42_skeleton.app.bus.models import (
     FleetResult,
     OpOutcome,
     WorkerIdentity,
@@ -47,7 +47,7 @@ from tai42_skeleton.config.deployment_env import published_env_readers
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.routers import presets as router
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.binding_save_seam import admit_every_state, patch_binding_save, patch_saved_binding
 from .._fakes.client_ctx import client_ctx_raising
@@ -1336,7 +1336,7 @@ def store_less(monkeypatch):
 
     forbid_client_ctx = client_ctx_raising(AssertionError, "versioned store opened in a store-less deployment")
 
-    monkeypatch.setattr(store_module, "client_ctx", forbid_client_ctx)
+    monkeypatch.setattr(pool_module, "client_ctx", forbid_client_ctx)
 
 
 def test_list_store_less_empty_without_opening_store(store_less, emit):

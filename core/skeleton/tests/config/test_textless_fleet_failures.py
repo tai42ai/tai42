@@ -10,8 +10,7 @@ from typing import Any, cast
 import pytest
 from tai42_kit.process_lock import ProcessLock
 
-from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome, WorkerIdentity
-from tai42_skeleton.app.bus.models import RedisConnectionError
+from tai42_skeleton.app.bus.models import FleetResult, LocalApplyResult, OpOutcome, RedisConnectionError, WorkerIdentity
 from tai42_skeleton.app.bus.ops import ReloadConfig
 from tai42_skeleton.app.bus.replies import _Collection, _ReplyLink
 from tai42_skeleton.app.bus.worker_bus import WorkerBus

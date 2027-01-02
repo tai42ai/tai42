@@ -395,6 +395,10 @@ async def _answer(scope: Any, receive: Any, send: Any) -> None:
     await send({"type": "http.response.body", "body": b"ok"})
 
 
+# The loopback address of each wildcard's family, which a server on the wildcard answers at.
+_LOOPBACK_OF = {"0.0.0.0": "127.0.0.1", "::": "::1"}
+
+
 def _served_addresses(host: str, port: int, loop: str, *, before_the_boot: bool) -> list[tuple[str, int]]:
     """The addresses a server in this process listens on for ``host``, each of which answered a request.
 
@@ -411,7 +415,7 @@ def _served_addresses(host: str, port: int, loop: str, *, before_the_boot: bool)
         await poll_until(lambda: server.started)
         for sock in [sock for listener in server.servers for sock in listener.sockets]:
             address = sock.getsockname()[:2]
-            reader, writer = await asyncio.open_connection(*address)
+            reader, writer = await asyncio.open_connection(_LOOPBACK_OF.get(address[0], address[0]), address[1])
             writer.write(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
             assert (await reader.read()).startswith(b"HTTP/1.1 200")
             writer.close()

@@ -19,7 +19,7 @@ from tai42_kit.utils.run_bound import run_bound
 
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.monitoring import get_monitoring, init_monitoring, reset_monitoring
-from tai42_skeleton.tools.binding import ToolBinding
+from tai42_skeleton.tools.binding.facet import ToolBinding
 
 from ..._fakes.async_returning import async_returning
 from ..._fakes.function_tool import function_tool_running

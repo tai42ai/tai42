@@ -16,10 +16,10 @@ from typing import Any, Final
 from psycopg import sql
 from tai42_kit.clients.impl.postgres import Json
 
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.interactions.media_claims import release_owned_media
 from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput
-from tai42_skeleton.sessions.store import sessions_read
 from tai42_skeleton.sessions.writes import SessionWrite
 
 #: The media claiming record kind an input is.
@@ -145,7 +145,7 @@ def _record_of(row: Any) -> InputRecord:
 
 async def find_input(input_id: str) -> InputRecord | None:
     """The input record ``input_id``, ``None`` where it is not there."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_GET_SQL, (input_id,))
         row = await cursor.fetchone()
     return None if row is None else _record_of(row)
@@ -171,7 +171,7 @@ def _existing(input_id: str, record: InputRecord | None) -> InputRecord:
 
 async def input_of_turn(session_id: str, turn: int) -> InputRecord | None:
     """The input that started turn ``turn`` of the session; ``None`` for a turn no input started."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_OF_TURN_SQL, (session_id, turn))
         row = await cursor.fetchone()
     return None if row is None else _record_of(row)
@@ -179,14 +179,14 @@ async def input_of_turn(session_id: str, turn: int) -> InputRecord | None:
 
 async def inputs_with_attachments(session_id: str) -> list[tuple[str, list[str]]]:
     """Each input of the session whose record names media, with their ids: those sent, then those it was handed."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_ATTACHED_SQL, (session_id,))
         return [(str(input_id), list(dict.fromkeys(media))) for input_id, media in await cursor.fetchall()]
 
 
 async def input_names_media(input_id: str, media_id: str) -> bool:
     """Whether the written input ``input_id`` names ``media_id`` in its own ``attachments``."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_NAMES_MEDIA_SQL, (input_id, media_id))
         return await cursor.fetchone() is not None
 

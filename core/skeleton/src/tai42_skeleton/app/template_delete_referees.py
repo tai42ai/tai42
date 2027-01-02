@@ -45,7 +45,7 @@ def _hold(held: _Held, kind: HolderKind, name: str, refs: Iterable[TemplateRef],
 def _skeleton_store_configured() -> bool:
     from tai42_kit.db import component_store_configured
 
-    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
     return component_store_configured(SKELETON_COMPONENT)
 
@@ -126,7 +126,7 @@ async def _schedule_referee() -> _Held:
 
 async def _conversation_route_referee() -> _Held:
     from tai42_skeleton.conversations.cache import get_conversations_manager
-    from tai42_skeleton.operations import NotSupportedError
+    from tai42_skeleton.operations.errors import NotSupportedError
     from tai42_skeleton.template.stored_refs import route_template_refs
 
     try:

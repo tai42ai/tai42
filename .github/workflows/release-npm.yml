@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   publish:
     if: vars.NPM_PUBLISH == 'true'
@@ -29,6 +33,7 @@ jobs:
       id-token: write
     defaults:
       run:
+        shell: bash
         working-directory: e2e/playwright-target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

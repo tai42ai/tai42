@@ -547,7 +547,7 @@ async def test_form_publish_failure_deletes_orphan_draft_and_raises(fake_redis: 
     fake_httpx.responses.append(queued_response(500, text="publish down"))
     fake_httpx.responses.append(_published())  # delete succeeds (its 2xx body is unused)
 
-    with pytest.raises(ChannelDeliveryError, match="publish down"):
+    with pytest.raises(ChannelDeliveryError, match="HTTP 500"):
         await WhatsAppChannel().deliver(form_delivery(_TWO_FIELD_FORM_SCHEMA))
 
     assert fake_httpx.calls[-1]["url"] == "https://graph.facebook.com/v23.0/flow-1"
@@ -565,11 +565,11 @@ async def test_form_orphan_delete_failure_is_logged_and_original_error_raised(
     fake_httpx.get_responses.append(flow_list_page())
     fake_httpx.responses.append(_flow_created("flow-1"))
     fake_httpx.responses.append(queued_response(500, text="publish down"))
-    fake_httpx.responses.append(queued_response(500, text="delete down"))
+    fake_httpx.responses.append(queued_response(503, text="delete down"))
 
     with (
         caplog.at_level(logging.ERROR, logger="tai42_channel_whatsapp.channel.forms"),
-        pytest.raises(ChannelDeliveryError, match="publish down"),
+        pytest.raises(ChannelDeliveryError, match="HTTP 500"),
     ):
         await WhatsAppChannel().deliver(form_delivery(_TWO_FIELD_FORM_SCHEMA))
 
@@ -582,11 +582,17 @@ async def test_form_create_with_validation_errors_refuses_and_deletes_draft(
 ):
     # Meta returns HTTP 200 for a create even when the Flow JSON is invalid: the draft
     # is created but carries validation_errors and can never publish. resolve_flow_id
-    # refuses loudly with the rendered list BEFORE publish, deletes the stranded draft
+    # refuses loudly with each error's code and place BEFORE publish, deletes the stranded draft
     # through its one cleanup writer, publishes/caches nothing, and frees the pair.
     import json
 
-    errors = [{"error_type": "INVALID_PROPERTY", "message": "id has a digit", "pointer": "/screens/0/id"}]
+    told = {
+        "error": "INVALID_PROPERTY_VALUE",
+        "error_type": "FLOW_JSON_ERROR",
+        "line_start": 10,
+        "pointers": [{"line_start": 10, "path": "screens[0].id"}],
+    }
+    errors = [{**told, "message": "Invalid value 'typed-by-a-person' found for property 'id'."}]
     fake_httpx.get_responses.append(flow_list_page())
     fake_httpx.responses.append(queued_response(200, json={"id": "flow-bad", "validation_errors": errors}))
     fake_httpx.responses.append(_published())  # the cleanup delete (its 2xx body is unused)
@@ -594,8 +600,8 @@ async def test_form_create_with_validation_errors_refuses_and_deletes_draft(
     with pytest.raises(ChannelDeliveryError, match="validation errors and it can never publish") as excinfo:
         await WhatsAppChannel().deliver(form_delivery(_TWO_FIELD_FORM_SCHEMA))
 
-    # The full rendered vendor list rides the message.
-    assert json.dumps(errors, sort_keys=True, separators=(",", ":")) in str(excinfo.value)
+    assert json.dumps([told], sort_keys=True, separators=(",", ":")) in str(excinfo.value)
+    assert "typed-by-a-person" not in str(excinfo.value)
     # Create then delete of the stranded draft — never a publish.
     assert _http_order(fake_httpx) == [
         ("get", f"https://graph.facebook.com/v23.0/{WABA_ID}/flows"),
@@ -1791,9 +1797,9 @@ async def test_form_found_draft_is_deleted_then_recreated(fake_redis: FakeRedis,
 async def test_form_found_draft_delete_failure_raises_without_create(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
     fake_httpx.get_responses.append(flow_list_page(listed_flow("flow-draft", expected_flow_name(schema_hash), "DRAFT")))
-    fake_httpx.responses.append(queued_response(500, text="delete down"))
+    fake_httpx.responses.append(queued_response(503, text="delete down"))
 
-    with pytest.raises(ChannelDeliveryError, match="delete down"):
+    with pytest.raises(ChannelDeliveryError, match="HTTP 503"):
         await WhatsAppChannel().deliver(form_delivery(_TWO_FIELD_FORM_SCHEMA))
 
     assert _http_order(fake_httpx) == [("get", _FLOWS_URL), ("delete", f"{_GRAPH}/flow-draft")]

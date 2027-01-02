@@ -27,8 +27,8 @@ from tai42_contract.locale import normalize_optional_locale
 from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
 from tai42_contract.record_target import refuse_another_targets_members
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
-from tai42_contract.tools.retry import RetryLevel, ToolRetry
 
 if TYPE_CHECKING:
     from tai42_contract.presets import PresetBody

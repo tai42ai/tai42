@@ -17,8 +17,8 @@ from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import ConflictError, NotFoundError
 from tai42_skeleton.operations import states as states_ops
+from tai42_skeleton.operations.errors import ConflictError, NotFoundError
 
 from .._fakes.caller_reach import bound_caller
 
@@ -239,7 +239,7 @@ def test_a_referee_answering_anything_but_holders_fails_the_detach_naming_it(mon
 
 
 def test_the_preview_and_the_gate_are_not_supported_with_states_off(monkeypatch) -> None:
-    from tai42_skeleton.operations import NotSupportedError
+    from tai42_skeleton.operations.errors import NotSupportedError
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):

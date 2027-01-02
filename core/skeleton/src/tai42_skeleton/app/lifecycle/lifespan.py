@@ -312,7 +312,7 @@ class LifespanMixin(LifecycleState):
         tasks are contractually perpetual — so the death is logged at ERROR, the
         marker ``_dead_perpetual_task`` is set (``/ready`` then names the task and
         503s), and this process requests its own graceful exit through its bus's exit latch
-        (:meth:`~tai42_skeleton.app.bus.WorkerBus.request_graceful_exit`, one signal per life)
+        (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.request_graceful_exit`, one signal per life)
         so a ``restart: unless-stopped`` supervisor reboots it from a clean baseline.
         """
         if task.cancelled():

@@ -13,11 +13,12 @@ from typing import Any, Final, Literal
 from psycopg import sql
 from psycopg.rows import dict_row
 from tai42_contract.variables import Variable
-from tai42_kit.clients.impl.postgres import read_connection
 from tai42_kit.db import component_store_configured
 
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.db.owned_rows import owned_rows_pool, ownership_column, read_owned_rows, remove_owned_rows
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.db.owned_rows import ownership_column, read_owned_rows, remove_owned_rows, require_owned_rows
+from tai42_skeleton.db.reads import skeleton_reading
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 _STORE: Final = "variable store"
 
@@ -73,12 +74,13 @@ def _row(stored: StoredVariable) -> dict[str, Any]:
 async def list_variables() -> list[Variable]:
     """Every variable, in name order; a deployment with no skeleton database holds none."""
     statement = sql.SQL("SELECT {columns} FROM variables ORDER BY name").format(columns=_COLUMNS)
-    return [_record(row) for row in await read_owned_rows(_STORE, statement)]
+    return [_record(row) for row in await read_owned_rows(statement)]
 
 
 async def read_variables(names: Collection[str]) -> dict[str, StoredVariable]:
     """The variables among ``names`` that stand, by name, each with its sealed value, in one read."""
-    async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor(row_factory=dict_row) as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_reading(None) as conn, conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             sql.SQL("SELECT {columns}, sealed_value FROM variables WHERE name = ANY(%s)").format(columns=_COLUMNS),
             (list(names),),
@@ -88,7 +90,8 @@ async def read_variables(names: Collection[str]) -> dict[str, StoredVariable]:
 
 async def read_every_variable() -> list[StoredVariable]:
     """Every variable with its sealed value, in name order, in one read."""
-    async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor(row_factory=dict_row) as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_reading(None) as conn, conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             sql.SQL("SELECT {columns}, sealed_value FROM variables ORDER BY name").format(columns=_COLUMNS)
         )
@@ -97,14 +100,16 @@ async def read_every_variable() -> list[StoredVariable]:
 
 async def create_variable(stored: StoredVariable) -> bool:
     """Store a new variable whole; returns ``False``, nothing written, where one stands under its name."""
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor() as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await cur.execute(_INSERT, _row(stored))
         return cur.rowcount > 0
 
 
 async def write_variable_value(stored: StoredVariable) -> bool:
     """Store the variable's value, plain or sealed, and its ``updated_at``; returns whether the variable stands."""
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor() as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await cur.execute(
             "UPDATE variables SET value = %(value)s, sealed_value = %(sealed_value)s, updated_at = %(updated_at)s "
             "WHERE name = %(name)s",
@@ -115,7 +120,8 @@ async def write_variable_value(stored: StoredVariable) -> bool:
 
 async def delete_variable(name: str) -> bool:
     """Delete the variable ``name``; returns whether one stood."""
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor() as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await cur.execute("DELETE FROM variables WHERE name = %s", (name,))
         return cur.rowcount > 0
 
@@ -126,7 +132,8 @@ async def restore_variables(variables: Sequence[StoredVariable], *, overwrite: b
     One that stands under the name is replaced with ``overwrite`` and left as it is without.
     """
     outcomes: list[RestoreVariableOutcome] = []
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         for stored in variables:
             row = _row(stored)
             await cur.execute(_INSERT, row)
@@ -150,7 +157,8 @@ async def write_variable_ownership(variable: Variable) -> bool:
 
     A write that changes the owner empties a secret's value in the same statement.
     """
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor() as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await cur.execute(
             "UPDATE variables SET ownership = %s, "
             "sealed_value = CASE WHEN ownership->>'owner' = %s THEN sealed_value END WHERE name = %s",
@@ -161,19 +169,21 @@ async def write_variable_ownership(variable: Variable) -> bool:
 
 async def remove_variables_of(owner: str, names: Sequence[str]) -> list[str]:
     """Delete each of ``names`` that is ``owner``'s; returns the names no variable stands under after it."""
-    return await remove_owned_rows(_STORE, "variables", owner, names)
+    return await remove_owned_rows("variables", owner, names)
 
 
 async def list_sealed_values() -> list[SealedValue]:
     """Every secret variable's sealed value, in name order, those that hold none among them."""
-    async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor() as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_reading(None) as conn, conn.cursor() as cur:
         await cur.execute("SELECT name, sealed_value FROM variables WHERE secret ORDER BY name")
         return [SealedValue(name, sealed) for name, sealed in await cur.fetchall()]
 
 
 async def rewrite_sealed_value(name: str, sealed_value: bytes, *, expected: bytes) -> bool:
     """Replace the sealed value of ``name`` where it is still ``expected``; returns whether it was replaced."""
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor() as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await cur.execute(
             "UPDATE variables SET sealed_value = %s WHERE name = %s AND sealed_value = %s",
             (sealed_value, name, expected),

@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from typing import Any, Final
 
 from psycopg import sql
 from tai42_contract.sessions import SessionRecord, SessionState
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
-from tai42_kit.db import component_store_settings
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.db.transactions import skeleton_transaction
 
 _COLUMN_NAMES: Final = (
@@ -60,16 +56,6 @@ def record_of(row: Sequence[Any]) -> SessionRecord:
     return SessionRecord.model_validate(dict(zip(_FIELDS, row, strict=True)))
 
 
-@asynccontextmanager
-async def sessions_read() -> AsyncIterator[Any]:
-    """A connection of the skeleton's pool for stand-alone reads, each statement on its own."""
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        read_connection(pool) as conn,
-    ):
-        yield conn
-
-
 async def read_record_on(conn: Any, session_id: str) -> SessionRecord | None:
     """The record of ``session_id`` read on ``conn``; ``None`` where none is."""
     cursor = await conn.execute(_GET_SQL, (session_id,))
@@ -84,7 +70,7 @@ async def lock_record_on(conn: Any, session_id: str) -> None:
 
 async def read_record(session_id: str) -> SessionRecord | None:
     """The record of ``session_id``, or ``None`` where the store holds none."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         return await read_record_on(conn, session_id)
 
 
@@ -92,7 +78,7 @@ async def list_records(
     owner: str, *, key: str | None, state: SessionState | None, agent: str | None
 ) -> list[SessionRecord]:
     """``owner``'s sessions, newest first; with ``key`` the ones that key opened alone."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_LIST_SQL, {"owner": owner, "key": key, "state": state, "agent": agent})
         return [record_of(row) for row in await cursor.fetchall()]
 
@@ -106,7 +92,7 @@ async def owner_has_sessions_on(conn: Any, owner: str) -> bool:
 
 async def newest_event_seq(session_id: str) -> int:
     """The ``seq`` of the newest event the session's log holds, ``0`` for none."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_NEWEST_SEQ_SQL, (session_id,))
         row = await cursor.fetchone()
     return 0 if row is None else int(row[0])
@@ -121,18 +107,18 @@ async def mark_files_act(session_id: str) -> bool:
 
 async def count_open_sessions(principal_ids: Sequence[str]) -> int:
     """The sessions not ``closed`` that ``principal_ids`` own."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_COUNT_OPEN_SQL, (list(principal_ids),))
-        row = await cursor.fetchone()
-        return int(row[0])
+        ((count,),) = await cursor.fetchall()
+        return int(count)
 
 
 async def count_open_sessions_of_agent(agent: str) -> int:
     """The sessions not ``closed`` built from the template ``agent``."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_COUNT_OPEN_OF_AGENT_SQL, (agent,))
-        row = await cursor.fetchone()
-        return int(row[0])
+        ((count,),) = await cursor.fetchall()
+        return int(count)
 
 
 __all__ = [
@@ -147,5 +133,4 @@ __all__ = [
     "read_record",
     "read_record_on",
     "record_of",
-    "sessions_read",
 ]

@@ -25,8 +25,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 from tai42_contract.app import tai42_app
-from tai42_contract.app.responses import ApplyResponse
 from tai42_contract.errors import UnavailableError
+from tai42_contract.responses import ApplyResponse
 from tai42_contract.secrets import SecretText
 from tai42_kit.settings import present_env_value, registered_settings, settings_field_env_value
 
@@ -37,16 +37,12 @@ from tai42_skeleton.config import config_mode
 from tai42_skeleton.config.boundary import ENV_KEY_RE
 from tai42_skeleton.config.deployment_env import resolve_deployment_ownership
 from tai42_skeleton.config.service.service import ConfigService
-from tai42_skeleton.operations import (
-    BadRequestError,
-    ConflictError,
-    UpstreamError,
-    operation,
-)
 from tai42_skeleton.operations._broadcast import (
     apply_response,
     fleet_reload_response,
 )
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, UpstreamError
 from tai42_skeleton.operations.reload_notes import (
     CALLING_SESSION_ENDS,
     CALLING_SESSION_ENDS_WHERE_TARGETED,
@@ -139,6 +135,9 @@ async def read_mode() -> dict:
 async def read_settings_schema() -> dict:
     """Return every registered settings group with per-field current values.
 
+    The groups come in the alphabetical order of their names, without regard to case; groups of one
+    name, in the order of their qualified names.
+
     Each group carries the settings class' field metadata plus a ``value`` per
     field, resolved as the answering process resolves it. Each layer reads a field under every
     name that sets it: its accepted names, the JSON name of a nested group it is in, and its
@@ -165,7 +164,7 @@ async def read_settings_schema() -> dict:
     ownership = await resolve_deployment_ownership(instance.app.bus, "read_settings_schema")
     stored = _stored_env()
     groups = []
-    for cls_info in registered_settings():
+    for cls_info in sorted(registered_settings(), key=lambda info: (info.name.casefold(), info.qualname)):
         fields = []
         for field in cls_info.fields:
             payload = field.model_dump()

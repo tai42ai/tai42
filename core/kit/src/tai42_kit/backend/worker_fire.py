@@ -36,7 +36,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backend.scheduling import SCHEDULE_KIND, ScheduleRowError
 from tai42_contract.interactions import follow_up_scope
 from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 
 from tai42_kit.backend.schedule_fire import fire_schedule_door, fire_schedule_input
 from tai42_kit.backend.schedule_writes import owned_schedule

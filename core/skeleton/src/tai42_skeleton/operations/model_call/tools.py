@@ -19,7 +19,8 @@ from langchain_core.tools import StructuredTool, ToolException
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import NestedParkOwnershipError, SuspendedInteraction
 from tai42_contract.presets import PresetSpec
-from tai42_contract.tools import ClientTool, RetryLevel
+from tai42_contract.retry import RetryLevel
+from tai42_contract.tools import ClientTool
 from tai42_kit.interactions.park_adoption import resolve_park_adoption
 from tai42_kit.llm.platform_tools import (
     ToolCall,

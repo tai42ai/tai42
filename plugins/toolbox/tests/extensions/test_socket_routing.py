@@ -41,6 +41,7 @@ from ._proxy_support import (
     _socks_route,
     _TlsConnectProxy,
     _TrickleConnectProxy,
+    reaches_the_proxy_over_ipv6,
 )
 
 
@@ -86,6 +87,7 @@ def test_http_connect_signs_in_whenever_there_is_a_user_name(password: str | Non
     assert f"Proxy-Authorization: Basic {base64.b64encode(sent).decode()}\r\n".encode() in server.received
 
 
+@reaches_the_proxy_over_ipv6
 def test_http_connect_brackets_an_ipv6_target():
     with _FakeConnectProxy() as server:
         cfg = _http_route(connect_address="127.0.0.1", port=server.port)

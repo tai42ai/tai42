@@ -16,12 +16,7 @@ from tai42_contract.interactions import (
     InteractionState,
 )
 
-from tai42_skeleton import interactions as _skeleton_interactions
-from tai42_skeleton.interactions import ask
-
-# Re-exported through the skeleton namespace; reference via the module so the
-# re-export identity assertion below stays meaningful.
-SkeletonInteractionRequest = _skeleton_interactions.InteractionRequest
+from tai42_skeleton.interactions.helper import ask
 
 
 def test_ask_satisfies_protocol():
@@ -33,11 +28,6 @@ def test_ask_signature_matches_protocol():
     proto = inspect.signature(Ask.__call__)
     proto_params = [p for name, p in proto.parameters.items() if name != "self"]
     assert list(impl.parameters.values()) == proto_params
-
-
-def test_skeleton_reexports_contract_models():
-    # The skeleton must not redefine the models — it re-exports the contract's.
-    assert SkeletonInteractionRequest is InteractionRequest
 
 
 def test_request_round_trip():

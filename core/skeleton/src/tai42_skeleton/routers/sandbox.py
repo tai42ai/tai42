@@ -15,7 +15,8 @@ from __future__ import annotations
 from tai42_contract.app import tai42_app
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.sandbox import API_SANDBOX_DOOR
 from tai42_skeleton.operations.sandbox import sandbox_info as _sandbox_info_op
 

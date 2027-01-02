@@ -19,20 +19,20 @@ from tai42_contract.backend import PROCESS_PRELUDE_ENV
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
 
-from tai42_skeleton.app.bus import (
+from tai42_skeleton.app.bus import publish as bus_publish
+from tai42_skeleton.app.bus.models import (
     FleetResult,
     LocalApplyResult,
     OpOutcome,
     UnknownFleetTargetsError,
-    WorkerBus,
     WorkerIdentity,
     WorkerKind,
     WorkerState,
+    heartbeat_interval,
 )
-from tai42_skeleton.app.bus import publish as bus_publish
-from tai42_skeleton.app.bus.models import heartbeat_interval
 from tai42_skeleton.app.bus.ops import DeploymentKeysChanged, EvictTemplate, FleetOp, ReloadConfig, ReloadTool
 from tai42_skeleton.app.bus.replies import _ReplyLink
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
 
 from ..._deployment_env import recapture_deployment_env
@@ -334,7 +334,15 @@ async def test_collect_discards_stale_generation_and_opid(
         ]
         with caplog.at_level(logging.WARNING):
             results = await bus._collect(
-                client, _FramePubsub(frames), _ReplyLink(), expected, {}, set(), "op-A", _RELOAD_WIRE
+                client,
+                _FramePubsub(frames),
+                _ReplyLink(),
+                expected,
+                {},
+                set(),
+                "op-A",
+                _RELOAD_WIRE,
+                caller_went_on=False,
             )
         # The discarded frames never fold, so the true reply stands: applied.
         assert results["serve-1"].outcome == OpOutcome.applied
@@ -357,7 +365,15 @@ async def test_collect_transport_error_is_reported_on_the_affected_worker(
     client = aioredis.FakeRedis(server=server, decode_responses=True)
     try:
         results = await bus._collect(
-            client, _RaisingPubsub(), _ReplyLink(), {"serve-1": 1}, {}, set(), "op-A", _RELOAD_WIRE
+            client,
+            _RaisingPubsub(),
+            _ReplyLink(),
+            {"serve-1": 1},
+            {},
+            set(),
+            "op-A",
+            _RELOAD_WIRE,
+            caller_went_on=False,
         )
         assert results["serve-1"].outcome == OpOutcome.missing
         assert "transport error" in (results["serve-1"].detail or "")
@@ -598,7 +614,15 @@ async def test_a_life_that_acked_and_then_ended_is_departed_mid_apply_at_once(
     start = loop.time()
     try:
         results = await publisher._collect(
-            client, _AckThenTheLifeEnds(), _ReplyLink(), {"backend-1": 1}, {}, set(), "op-A", _RELOAD_WIRE
+            client,
+            _AckThenTheLifeEnds(),
+            _ReplyLink(),
+            {"backend-1": 1},
+            {},
+            set(),
+            "op-A",
+            _RELOAD_WIRE,
+            caller_went_on=False,
         )
     finally:
         await client.aclose()
@@ -811,6 +835,7 @@ async def test_a_reply_delivered_before_the_life_is_seen_gone_is_kept(
             set(),
             "op-A",
             _RELOAD_WIRE,
+            caller_went_on=False,
         )
     finally:
         await client.aclose()
@@ -838,7 +863,15 @@ async def test_a_life_read_that_fails_mid_collection_keeps_waiting_and_logs(
     try:
         with caplog.at_level(logging.ERROR):
             results = await publisher._collect(
-                _PipelineDown(client), _FramePubsub([]), _ReplyLink(), {"backend-1": 1}, {}, set(), "op-A", _RELOAD_WIRE
+                _PipelineDown(client),
+                _FramePubsub([]),
+                _ReplyLink(),
+                {"backend-1": 1},
+                {},
+                set(),
+                "op-A",
+                _RELOAD_WIRE,
+                caller_went_on=False,
             )
     finally:
         await client.aclose()
@@ -1464,11 +1497,39 @@ async def test_a_row_that_is_not_a_presence_value_raises_at_the_cut(
         await client.aclose()
 
 
-# -- the line while a publisher waits --------------------------------------------
+# -- the line of a collection its publisher went on from -------------------------
 
 
 def _waiting_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [m for m in caplog.messages if "still waiting for" in m]
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "tai42_skeleton.app.bus.replies" and r.levelno == logging.WARNING
+    ]
+
+
+async def _publish_to_a_held_worker(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    op: FleetOp,
+    sent: asyncio.Future[None] | None,
+) -> tuple[FleetResult, str]:
+    """Publish ``op`` to one worker that never ends its apply: the result at the deadline, and the worker's name."""
+    # The heartbeat runs on the test's loop, so the clock that moves the wait keeps the worker's claim too.
+    monkeypatch.setenv(PROCESS_PRELUDE_ENV, "gevent")
+    publisher = make_bus(heartbeat_ttl=30.0, apply_timeout=45.0)
+    worker = make_bus(heartbeat_ttl=30.0, apply_timeout=45.0)
+
+    async def held(_op: dict[str, Any], *, deadline: float) -> None:
+        await asyncio.Event().wait()
+
+    task, identity = await _spawn_subscriber(worker, held)
+    try:
+        with caplog.at_level(logging.WARNING, logger="tai42_skeleton.app.bus.replies"):
+            result = await publisher.publish(op, targets=[identity.name], local=None, sent=sent)
+    finally:
+        await _stop(task)
+    return result, identity.name
 
 
 @pytest.mark.parametrize(
@@ -1481,33 +1542,34 @@ def _waiting_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
     ids=["a-preset", "a-path", "names-nothing"],
 )
 @in_virtual_time
-async def test_a_collection_warns_once_while_a_worker_is_still_awaited_after_the_first_life_read(
+async def test_a_collection_its_publisher_went_on_from_names_once_the_workers_that_have_not_confirmed(
     wire_bus_client: None,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     op: FleetOp,
     named: str,
 ) -> None:
-    # The heartbeat runs on the test's loop, so the clock that moves the wait keeps the worker's claim too.
-    monkeypatch.setenv(PROCESS_PRELUDE_ENV, "gevent")
-    publisher = make_bus(heartbeat_ttl=30.0, apply_timeout=45.0)
-    worker = make_bus(heartbeat_ttl=30.0, apply_timeout=45.0)
-
-    async def held(_op: dict[str, Any], *, deadline: float) -> None:
-        await asyncio.Event().wait()
-
-    task, identity = await _spawn_subscriber(worker, held)
-    try:
-        with caplog.at_level(logging.WARNING, logger="tai42_skeleton.app.bus.replies"):
-            result = await publisher.publish(op, targets=[identity.name], local=None)
-    finally:
-        await _stop(task)
+    result, worker = await _publish_to_a_held_worker(
+        monkeypatch, caplog, op, sent=asyncio.get_running_loop().create_future()
+    )
 
     # Four life reads pass before the deadline; the first one writes the line.
     assert [row.outcome for row in result.results] == [OpOutcome.timed_out]
     assert _waiting_lines(caplog) == [
-        f"worker bus: still waiting for ['{identity.name}'] to confirm {named} — for at most 35s more"
+        f"worker bus: ['{worker}'] has not yet confirmed {named} — the publisher went on without the answer; "
+        "it is collected for at most 35s more"
     ]
+
+
+@in_virtual_time
+async def test_a_collection_its_publisher_awaits_writes_no_line_while_a_worker_is_still_awaited(
+    wire_bus_client: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    op = ReloadTool(op="reload_tool", kind="preset", name="p1")
+    result, _ = await _publish_to_a_held_worker(monkeypatch, caplog, op, sent=None)
+
+    assert [row.outcome for row in result.results] == [OpOutcome.timed_out]
+    assert _waiting_lines(caplog) == []
 
 
 async def test_a_worker_that_confirms_at_once_gives_no_waiting_line(
@@ -1517,7 +1579,9 @@ async def test_a_worker_that_confirms_at_once_gives_no_waiting_line(
     task, identity = await _spawn_subscriber(make_bus(), _noop_op)
     try:
         with caplog.at_level(logging.WARNING, logger="tai42_skeleton.app.bus.replies"):
-            result = await publisher.publish(_RELOAD, targets=[identity.name], local=None)
+            result = await publisher.publish(
+                _RELOAD, targets=[identity.name], local=None, sent=asyncio.get_running_loop().create_future()
+            )
     finally:
         await _stop(task)
 

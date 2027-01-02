@@ -22,7 +22,8 @@ from __future__ import annotations
 
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.sessions import create_agent as _create_agent_op
 from tai42_skeleton.operations.sessions import delete_agent as _delete_agent_op
 from tai42_skeleton.operations.sessions import get_agent as _get_agent_op

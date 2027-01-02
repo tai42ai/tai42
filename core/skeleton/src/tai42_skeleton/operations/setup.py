@@ -41,14 +41,9 @@ from tai42_skeleton.access_control.setup_gate import (
 )
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import ReservedPrincipalIdError
-from tai42_skeleton.operations import (
-    BadRequestError,
-    ConflictError,
-    ForbiddenError,
-    NotSupportedError,
-    operation,
-)
 from tai42_skeleton.operations.accounts_providers import active_login_attaching_provider
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotSupportedError
 
 logger = logging.getLogger(__name__)
 

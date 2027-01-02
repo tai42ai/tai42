@@ -32,9 +32,10 @@ from tai42_skeleton.config.recycle_policy import (
 from tai42_skeleton.operations._broadcast import awaiting_respawn_after, log_awaiting_respawn
 
 if TYPE_CHECKING:
-    from tai42_contract.app.responses import AwaitingWorker
+    from tai42_contract.responses import AwaitingWorker
 
-    from tai42_skeleton.app.bus import FleetResult, WorkerBus, WorkerIdentity, WorkerKind, WorkerRow
+    from tai42_skeleton.app.bus.models import FleetResult, WorkerIdentity, WorkerKind, WorkerRow
+    from tai42_skeleton.app.bus.worker_bus import WorkerBus
     from tai42_skeleton.app.writer_exit import WriterExitScope
 
 logger = logging.getLogger(__name__)

@@ -14,11 +14,9 @@ import pytest
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 
-import tai42_skeleton.versioning.store as versioning_store
-from tai42_skeleton.db import owned_rows
-
-from ..versioning.conftest import FakeVersioningPg, _FakeConn, _FakeCursor, _FakeTxn
-from .client_ctx import serve_fake_postgres
+from .._deployment_settings import turn_default_database_on
+from ..versioning.conftest import VERSIONING_TABLES, FakeVersioningPg, _FakeConn, _FakeCursor, _FakeTxn
+from .skeleton_pg import serve_skeleton_pg
 
 _PUBLICATION_READS = (
     "SELECT 1 FROM versioned_documents WHERE id",
@@ -155,8 +153,13 @@ class FakePublicationsPg(FakeVersioningPg):
 
 
 def serve_fake_publications_pg(monkeypatch: pytest.MonkeyPatch) -> FakePublicationsPg:
-    """A fresh fake served as the Postgres of the publications and of every versioned document."""
-    fake = FakePublicationsPg()
-    serve_fake_postgres(monkeypatch, versioning_store, fake)
-    serve_fake_postgres(monkeypatch, owned_rows, fake)
+    """A fresh fake served as the Postgres of the publications and of every versioned document, the default
+    database turned on."""
+    turn_default_database_on(monkeypatch)
+    return serve_publications(monkeypatch, FakePublicationsPg())
+
+
+def serve_publications(monkeypatch: pytest.MonkeyPatch, fake: FakePublicationsPg) -> FakePublicationsPg:
+    """``fake`` served as the tables of the publications and of every versioned document."""
+    serve_skeleton_pg(monkeypatch, fake, *VERSIONING_TABLES, "publication_settings", claims=_PUBLICATION_READS)
     return fake

@@ -16,10 +16,10 @@ from tai42_contract.states.ownership import (
 )
 from tai42_kit.ownership import records_to_remove, whole_store_registration
 
-from tai42_skeleton.jq_library import template_file_id
+from tai42_skeleton.jq_library.places import template_file_id
 from tai42_skeleton.jq_library.removal import library_files_removed
 from tai42_skeleton.states.db import states_store_configured
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 
 async def rewrite_state_ownership(name: str, ownership: StateOwnership) -> None:

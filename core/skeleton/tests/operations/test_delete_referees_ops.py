@@ -26,13 +26,14 @@ from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
-import tai42_skeleton.conversations as conversations_pkg
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations import cache as conversations_cache
+from tai42_skeleton.conversations import cache as conversations_pkg
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import ConflictError
-from tai42_skeleton.operations import presets as preset_ops
-from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.operations.errors import ConflictError, OperationFailedError
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.delete import delete_preset
+from tai42_skeleton.operations.presets.read import preset_referees
 from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.caller_reach import bound_caller
@@ -69,7 +70,7 @@ def _isolate_referee_registry():
 
 
 async def _create(name: str, base_tool: str = "echo", **over: Any) -> None:
-    await preset_ops.create_preset(
+    await create_preset(
         name=name,
         base_tool=base_tool,
         description=over.get("description", "d"),
@@ -145,7 +146,7 @@ def test_a_vetoing_referee_blocks_the_delete_and_names_the_holder(versioning_pg)
             await _create("p")
             instance.app.tools.register_delete_referee(_blocks)
             with pytest.raises(ConflictError, match="item 'n1' binding references it"):
-                await preset_ops.delete_preset("p")
+                await delete_preset("p")
             # Nothing was torn down — the preset is still registered.
             assert instance.app.preset_manager.is_registered("p")
 
@@ -158,7 +159,7 @@ def test_an_allowing_referee_lets_the_delete_proceed(versioning_pg) -> None:
             instance.app._delete_referee_registry.reset()
             await _create("p")
             instance.app.tools.register_delete_referee(_allows)
-            result = await preset_ops.delete_preset("p")
+            result = await delete_preset("p")
             assert result["deleted"] is True
             assert not instance.app.preset_manager.is_registered("p")
 
@@ -172,7 +173,7 @@ def test_a_raising_referee_fails_the_delete_loudly(versioning_pg) -> None:
             await _create("p")
             instance.app.tools.register_delete_referee(_boom)
             with pytest.raises(RuntimeError, match="referee store unreadable"):
-                await preset_ops.delete_preset("p")
+                await delete_preset("p")
             assert instance.app.preset_manager.is_registered("p")
 
     asyncio.run(run())
@@ -185,7 +186,7 @@ def test_the_refusal_lists_each_holder_and_carries_them(versioning_pg) -> None:
             await _create("p")
             instance.app.tools.register_delete_referee(_blocks)
             with pytest.raises(ConflictError) as caught:
-                await preset_ops.delete_preset("p")
+                await delete_preset("p")
             assert caught.value.message == (
                 "preset 'p' cannot be deleted — held by:\n"
                 "- item 'n1' binding references it\n"
@@ -202,7 +203,7 @@ def test_a_role_member_refused_delete_counts_the_holders_its_role_cannot_read(ve
             await _create("p")
             instance.app.tools.register_delete_referee(_blocks)
             with pytest.raises(ConflictError) as caught:
-                await preset_ops.delete_preset("p")
+                await delete_preset("p")
             assert caught.value.message == (
                 "preset 'p' cannot be deleted — held by:\n"
                 "- fixture holder: 1 not readable with your role\n"
@@ -235,7 +236,7 @@ def test_a_referee_answering_anything_but_holders_fails_the_delete_naming_it(ver
             await _create("p")
             instance.app.tools.register_delete_referee(_strings)  # pyright: ignore[reportArgumentType] - a referee answering no holders is what the delete refuses
             with pytest.raises(TypeError, match="_strings"):
-                await preset_ops.delete_preset("p")
+                await delete_preset("p")
             assert instance.app.preset_manager.is_registered("p")
 
     asyncio.run(run())
@@ -255,7 +256,7 @@ def test_refused_delete_runs_no_cleanup(versioning_pg, monkeypatch) -> None:
             _bind_routes(monkeypatch, _Route("r1", "p"))
             registered_records(monkeypatch, {"routes": {"r1": FixtureRecord(owner="deployment")}})
             with pytest.raises(ConflictError, match="conversation route 'r1'"):
-                await preset_ops.delete_preset("p")
+                await delete_preset("p")
             assert cleaned == []
             assert instance.app.preset_manager.is_registered("p")
 
@@ -273,7 +274,7 @@ def test_an_allowed_delete_runs_each_cascade_once_before_the_record_is_removed(v
         async with instance.app.app_context(_manifest()):
             await _create("p")
             instance.app.tools.register_delete_cascade(_cleanup)
-            assert (await preset_ops.delete_preset("p"))["deleted"] is True
+            assert (await delete_preset("p"))["deleted"] is True
             assert seen == [("p", True)]
 
     asyncio.run(run())
@@ -288,7 +289,7 @@ def test_a_raising_cascade_fails_the_delete_and_keeps_the_preset(versioning_pg) 
             await _create("p")
             instance.app.tools.register_delete_cascade(_cleanup_boom)
             with pytest.raises(OperationFailedError) as failed:
-                await preset_ops.delete_preset("p")
+                await delete_preset("p")
             assert failed.value.message == (
                 "preset 'p' cannot be deleted — a delete cascade failed for 'p': cleanup store unreadable"
             )
@@ -309,7 +310,7 @@ def test_a_cascade_that_raises_with_no_text_is_told_by_its_type(versioning_pg, e
             await _create("p")
             instance.app.tools.register_delete_cascade(_cleanup_raises)
             with pytest.raises(OperationFailedError) as failed:
-                await preset_ops.delete_preset("p")
+                await delete_preset("p")
             assert failed.value.message == (
                 f"preset 'p' cannot be deleted — a delete cascade failed for 'p': {type(error).__name__}"
             )
@@ -328,7 +329,7 @@ def test_a_cascade_refusing_with_a_typed_error_fails_the_delete_with_that_error(
             await _create("p")
             instance.app.tools.register_delete_cascade(_cleanup_refusing)
             with pytest.raises(ConflictError) as refused:
-                await preset_ops.delete_preset("p")
+                await delete_preset("p")
             assert refused.value is refusal
             assert instance.app.preset_manager.is_registered("p")
 
@@ -351,7 +352,7 @@ def test_a_veto_holding_a_branch_of_the_preset_blocks_the_delete(versioning_pg) 
             await _create("alerts", extensions=[["exta"]])
             instance.app.tools.register_delete_referee(_branch_veto)
             with pytest.raises(ConflictError) as caught:
-                await preset_ops.delete_preset("alerts")
+                await delete_preset("alerts")
             assert caught.value.message == (
                 "preset 'alerts' cannot be deleted — held by:\n"
                 "- fixture holder 'relay' names 'alerts_exta'\n"
@@ -380,7 +381,7 @@ def test_every_delete_cascade_runs_for_the_preset_and_each_branch(versioning_pg)
             await _create("alerts", extensions=[["exta"]])
             instance.app.tools.register_delete_cascade(_first)
             instance.app.tools.register_delete_cascade(_second)
-            await preset_ops.delete_preset("alerts")
+            await delete_preset("alerts")
             assert first == ["alerts", "alerts_exta"]
             assert second == ["alerts", "alerts_exta"]
 
@@ -394,7 +395,7 @@ def test_the_delete_clears_the_overlay_row_of_the_preset_and_each_branch(version
             meta = instance.app.tool_meta.store
             for name in ("alerts", "alerts_exta"):
                 await meta.upsert_meta(name, display_name=name, folder_id=None, tags=[], hidden=True)
-            await preset_ops.delete_preset("alerts")
+            await delete_preset("alerts")
             assert await meta.get_meta("alerts") is None
             assert await meta.get_meta("alerts_exta") is None
 
@@ -423,7 +424,7 @@ def test_a_delete_of_a_record_whose_name_a_live_tool_holds_removes_nothing(versi
                 await meta.upsert_meta(name, display_name=name, folder_id=None, tags=[], hidden=True)
             instance.app.tools.register_delete_referee(_holds_weather)
             instance.app.tools.register_delete_cascade(_cleanup)
-            result = await preset_ops.delete_preset("weather")
+            result = await delete_preset("weather")
             assert result["deleted"] is True
             assert asked == [frozenset()]
             assert cleaned == []
@@ -563,10 +564,10 @@ def test_a_platform_holder_of_the_preset_refuses_the_delete_and_the_preview_list
         async with instance.app.app_context(_manifest()):
             await _create("p")
             summary = hold(monkeypatch)
-            preview = await preset_ops.preset_referees(name="p", action="delete")
+            preview = await preset_referees(name="p", action="delete")
             assert summary in [holder["summary"] for holder in preview["holders"]]
             with pytest.raises(ConflictError) as caught:
-                await preset_ops.delete_preset("p")
+                await delete_preset("p")
             assert f"- {summary}\n" in caught.value.message
             assert instance.app.preset_manager.is_registered("p")
 
@@ -583,10 +584,10 @@ def test_a_setting_naming_the_preset_refuses_the_delete_and_the_preview_lists_it
         async with instance.app.app_context(_manifest()):
             await _create("p")
             serve_stored_settings(monkeypatch, {HANDLER_ENV: json.dumps({"tool": "p", "tool_kwargs": {}})})
-            preview = await preset_ops.preset_referees(name="p", action="delete")
+            preview = await preset_referees(name="p", action="delete")
             assert [holder["summary"] for holder in preview["holders"]] == [summary]
             with pytest.raises(ConflictError) as caught:
-                await preset_ops.delete_preset("p")
+                await delete_preset("p")
             assert f"- {summary}\n" in caught.value.message
             assert instance.app.preset_manager.is_registered("p")
 
@@ -605,10 +606,10 @@ def test_a_stored_preset_composing_a_removed_name_refuses_the_delete_and_the_pre
         async with instance.app.app_context(_manifest()):
             await _create("leaf", "weather", fixed_kwargs={"units": "v"}, extensions=[["exta"]])
             await store_preset_body("composer", "plan_tool", {"plan": {"refs": [composed]}})
-            preview = await preset_ops.preset_referees(name="leaf", action="delete")
+            preview = await preset_referees(name="leaf", action="delete")
             assert preview == {"action": "delete", "holders": [composer.model_dump()]}
             with pytest.raises(ConflictError) as caught:
-                await preset_ops.delete_preset("leaf")
+                await delete_preset("leaf")
             assert caught.value.message == (
                 "preset 'leaf' cannot be deleted — held by:\n"
                 f"- preset 'composer' composes {composed!r}\n"
@@ -646,8 +647,8 @@ def test_a_quarantined_delete_takes_no_holder_of_the_live_tool_of_its_name(
             registered_records(monkeypatch, {"hooks": {"relay-hook": FixtureRecord(owner="deployment")}})
             monkeypatch.setitem(instance.app.admin.live_manifest_typed.tool_extensions, "weather", [["exta"]])
             serve_stored_settings(monkeypatch, {HANDLER_ENV: json.dumps({"tool": "weather", "tool_kwargs": {}})})
-            assert (await preset_ops.preset_referees(name="weather", action="delete"))["holders"] == []
-            result = await preset_ops.delete_preset("weather")
+            assert (await preset_referees(name="weather", action="delete"))["holders"] == []
+            result = await delete_preset("weather")
             assert result["deleted"] is True
             assert not instance.app.preset_manager.is_quarantined("weather")
 
@@ -678,7 +679,7 @@ def test_a_base_missing_record_held_by_a_plugin_is_refused_and_the_referee_asked
             instance.app.tools.register_delete_referee(_holds)
             instance.app.tools.register_delete_cascade(_cleanup)
             with pytest.raises(ConflictError) as caught:
-                await preset_ops.delete_preset("relay")
+                await delete_preset("relay")
             assert caught.value.message == (
                 "preset 'relay' cannot be deleted — held by:\n- item 'n1' binding references it\n"
                 "remove those references first"
@@ -706,7 +707,7 @@ def test_a_base_missing_record_named_by_a_hook_is_refused(versioning_pg, monkeyp
             monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=list_hooks))
             registered_records(monkeypatch, {"hooks": {"relay-hook": FixtureRecord(owner="deployment")}})
             with pytest.raises(ConflictError) as caught:
-                await preset_ops.delete_preset("relay")
+                await delete_preset("relay")
             assert "- hook 'relay-hook' targets 'relay'\n" in caught.value.message
             assert instance.app.preset_manager.is_quarantined("relay")
 
@@ -727,7 +728,7 @@ def test_an_unheld_base_missing_record_is_deleted_cascaded_and_its_overlay_row_c
             await meta.upsert_meta("relay", display_name="relay", folder_id=None, tags=[], hidden=True)
             instance.app.tools.register_delete_referee(_allows)
             instance.app.tools.register_delete_cascade(_cleanup)
-            result = await preset_ops.delete_preset("relay")
+            result = await delete_preset("relay")
             assert result["deleted"] is True
             assert cleaned == ["relay"]
             assert await meta.get_meta("relay") is None
@@ -752,7 +753,7 @@ def test_the_delete_preview_of_a_conflicted_record_reads_the_names_its_delete_re
         async with instance.app.app_context(_manifest()):
             await _store_and_rehydrate(name, base_tool)
             instance.app.tools.register_delete_referee(_blocks)
-            preview = await preset_ops.preset_referees(name=name, action="delete")
+            preview = await preset_referees(name=name, action="delete")
             assert [holder["summary"] for holder in preview["holders"]] == holder_summaries
 
     asyncio.run(run())
@@ -764,7 +765,7 @@ def test_the_rename_preview_of_a_conflicted_record_is_refused_as_its_rename_is(v
         async with instance.app.app_context(_manifest()):
             await _store_and_rehydrate("relay", "absent_base")
             with pytest.raises(ConflictError) as caught:
-                await preset_ops.preset_referees(name="relay", action="rename")
+                await preset_referees(name="relay", action="rename")
             assert caught.value.message == ("preset 'relay' is conflicted: tool absent_base does not exist (deleted)")
 
     asyncio.run(run())

@@ -22,8 +22,9 @@ from mcp.types import TextContent
 from pydantic_core import to_jsonable_python
 from tai42_contract.doors.errors import MissingDoorContextError
 from tai42_contract.interactions import RunEnd
+from tai42_contract.retry import RetryLevel
 from tai42_contract.secrets import SECRET_PLACEHOLDER
-from tai42_contract.tools import ClientToolError, RetryLevel
+from tai42_contract.tools import ClientToolError
 from tests.tools._answer_cases import BLOCK, FAILED, NO_FILE, RATE_LIMITED, RUNS, TIMED_OUT, nested, nested_lists
 
 from tai42_skeleton.app.instance import app

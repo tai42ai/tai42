@@ -11,8 +11,8 @@ from tai42_contract.backend.callback import CallbackSchema
 from tai42_contract.backend.scheduling import ScheduleCreate
 from tai42_contract.conversations import ApiConversationRouteCreate
 from tai42_contract.hooks import HookRegister
+from tai42_contract.retry import RetryLevel
 from tai42_contract.sessions import AgentTemplateBody
-from tai42_contract.tools import RetryLevel
 
 _HOOK: dict[str, Any] = {"name": "on-event", "topic": "events", "target_kind": "tool", "target_name": "relay"}
 _SCHEDULE: dict[str, Any] = {"target_kind": "tool", "target_name": "relay"}

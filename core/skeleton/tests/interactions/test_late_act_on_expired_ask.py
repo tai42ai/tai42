@@ -12,8 +12,8 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, Intera
 import tai42_skeleton.routers.interactions as router
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER, EXPIRY_ANSWERED_BY
-from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import interactions as ops
+from tai42_skeleton.operations.errors import ConflictError
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._interaction_doors import wire_door_client, wire_door_settings

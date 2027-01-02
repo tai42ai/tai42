@@ -34,8 +34,9 @@ class GraphRefusedError(ChannelDeliveryError):
     """Meta answered a Graph call with a refusal.
 
     ``code`` is Meta's ``error.code``, ``None`` where the answer carries none; ``vendor_text`` is
-    Meta's own message, or the answer's text where it carries none; ``refuses_credential`` is whether
-    the refusal is of the access token itself.
+    Meta's own message, else the error's fields, else the start of the answer's text; it can quote what was
+    sent, so it is no part of the error's own text; ``refuses_credential`` is whether the refusal is of the access
+    token itself.
     """
 
     def __init__(
@@ -63,6 +64,7 @@ async def send_request(
     url: str,
     payload: dict[str, object] | None = None,
     *,
+    asked: str,
     access_token: SecretStr | None,
     method: str = "post",
     params: dict[str, str] | None = None,
@@ -70,6 +72,7 @@ async def send_request(
     """Send one already-built request to a graph ``url`` and return its 2xx response.
 
     The single auth + transport + error-classification seam shared by every Graph call.
+    ``asked`` names the call in the error's text (``"the read receipt"``).
     ``access_token`` is the call's Bearer token; ``None`` sends no ``Authorization`` header.
     ``method`` is ``"post"`` (JSON ``payload`` body), ``"get"`` (query ``params``, no
     body) or ``"delete"`` (no body). Raises ``ChannelDeliveryError`` on a transport failure
@@ -90,17 +93,17 @@ async def send_request(
     except httpx.HTTPError as exc:
         # A transport fault may have landed Meta-side; a re-send is accepted —
         # both sends carry the same reply correlation.
-        raise ChannelDeliveryError(f"WhatsApp send failed in transport: {exc!r}", retryable=True) from exc
+        raise ChannelDeliveryError(f"WhatsApp: {asked} failed in transport: {exc!r}", retryable=True) from exc
     if response.status_code not in (200, 201):
-        body = parse_json(response)  # parsed once: the detail and the classification share it
+        body = parse_json(response)
         error = _error_object(body)
         code = error.get("code")
-        detail = _error_detail(response, error)
+        said = error_fields_text(error, _ERROR_FIELDS)
         retryable, retry_after = _retry_policy(response, code)
         raise GraphRefusedError(
-            f"WhatsApp rejected the send: HTTP {response.status_code}: {detail}",
+            f"WhatsApp rejected {asked}: HTTP {response.status_code}{f': {said}' if said else ''}",
             code=code,
-            vendor_text=error.get("message") or detail,
+            vendor_text=error.get("message") or said or response.text[:500],
             retryable=retryable,
             retry_after=retry_after,
         )
@@ -115,31 +118,28 @@ def parse_json(response: httpx.Response) -> Any:
         return None
 
 
-# Meta's Graph ``error`` object fields, in the vendor's documented order — every
-# one the operator's diagnostic needs, none dropped.
-_ERROR_FIELDS = (
-    "code",
-    "error_subcode",
-    "type",
-    "message",
-    "error_user_title",
-    "error_user_msg",
-    "error_data",
-    "fbtrace_id",
-)
+# The fields of Meta's Graph ``error`` object that tell the fault, in the vendor's documented order.
+# ``message``, ``error_user_msg`` and ``error_data`` are left out: each can quote what was sent.
+_ERROR_FIELDS = ("code", "error_subcode", "type", "error_user_title", "fbtrace_id")
+# The same of an error a webhook reports.
+_REPORTED_ERROR_FIELDS = ("code", "title")
+
+
+def reported_errors(errors: Any) -> list[dict[str, Any]] | None:
+    """The code and title of each error a webhook reports, without the texts that can quote a message."""
+    if not isinstance(errors, list):
+        return None
+    return [
+        {name: error[name] for name in _REPORTED_ERROR_FIELDS if name in error}
+        for error in errors
+        if isinstance(error, dict)
+    ]
 
 
 def _error_object(payload: Any) -> dict[str, Any]:
     """Meta's ``error`` object of a parsed refusal body, empty where it carries none."""
     error = payload.get("error") if isinstance(payload, dict) else None
     return error if isinstance(error, dict) else {}
-
-
-def _error_detail(response: httpx.Response, error: dict[str, Any]) -> str:
-    """Meta's documented fields of ``error``, or the raw response text, cut to 500 characters, where it is empty."""
-    if not error:
-        return response.text[:500]
-    return error_fields_text(error, _ERROR_FIELDS)
 
 
 def _retry_after(response: httpx.Response) -> float | None:

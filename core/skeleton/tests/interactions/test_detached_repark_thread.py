@@ -15,19 +15,18 @@ from typing import Any
 import pytest
 from tai42_contract.conversations import channel_door
 from tai42_contract.interactions import (
-    DeliveryAddress,
     SuspendedInteraction,
     reset_resume_continuation_tool,
     set_resume_continuation_tool,
 )
 from tai42_contract.states import StateContext
-from tai42_contract.tools import tool_call_frame
+from tai42_contract.tools import DeliveryAddress, tool_call_frame
 
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions.continuation import drive_and_deliver
+from tai42_skeleton.interactions.helper import ask
 
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import make_wired, record_frame_binds

@@ -7,7 +7,8 @@ from typing import Final, Literal
 
 from tai42_kit.db import component_binding, component_store_configured, database_password_env
 
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.db.not_configured import not_configured_message
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.publications.host_names import is_ip_literal
 from tai42_skeleton.publications.settings import PUBLICATIONS_DOMAIN_SETTING, publications_settings

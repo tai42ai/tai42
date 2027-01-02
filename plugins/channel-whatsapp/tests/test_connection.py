@@ -143,7 +143,7 @@ async def test_a_given_identity_is_answered_without_a_read(stub_app: _StubApp):
 async def test_a_call_carries_the_numbers_token(fake_httpx: FakeHttpx, number: SendingNumber):
     fake_httpx.responses.append(queued_response(200, json={}))
 
-    await graph_call(number, _URL, {"a": 1})
+    await graph_call(number, _URL, {"a": 1}, asked="the thing")
 
     (call,) = fake_httpx.calls
     assert (call["url"], call["json"]) == (_URL, {"a": 1})
@@ -157,7 +157,7 @@ async def test_a_refused_token_is_written_on_its_connection(
     fake_httpx.responses.append(_refusal(401, code))
 
     with pytest.raises(GraphRefusedError, match=f"HTTP 401: code={code}"):
-        await graph_call(number, _URL, {})
+        await graph_call(number, _URL, {}, asked="the thing")
     assert stub_app.connectors.error_writes == [(CONNECTION_ID, "Meta says no")]
 
 
@@ -177,7 +177,7 @@ async def test_any_other_failure_writes_nothing(
     fake_httpx.responses.append(answer)
 
     with pytest.raises(ChannelDeliveryError):
-        await graph_call(number, _URL, {})
+        await graph_call(number, _URL, {}, asked="the thing")
     assert stub_app.connectors.error_writes == []
 
 
@@ -196,6 +196,6 @@ async def test_the_answer_stays_the_refusal_where_the_connection_takes_no_write(
     fake_httpx.responses.append(_refusal(401, 190))
 
     with caplog.at_level(logging.WARNING), pytest.raises(GraphRefusedError, match="code=190"):
-        await graph_call(number, _URL, {})
+        await graph_call(number, _URL, {}, asked="the thing")
     assert stub_app.connectors.error_writes == []
     assert f"credential of connection {CONNECTION_ID} could not be written" in caplog.text

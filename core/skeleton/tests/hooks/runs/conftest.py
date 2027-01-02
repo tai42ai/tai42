@@ -28,10 +28,10 @@ from prometheus_client import REGISTRY
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams, HookSubject
 from tai42_contract.interactions import ParkedEntry, ToolHandOver, VisitAct, VisitOutcome
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import (
-    RetryLevel,
     ToolInvocation,
     current_tool_invocation,
     reset_current_tool_invocation,

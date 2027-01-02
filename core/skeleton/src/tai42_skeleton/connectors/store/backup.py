@@ -27,14 +27,12 @@ from typing import Any, Literal
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.connectors.models import ConnectionFacts
 from tai42_contract.connectors.store import StoredConnection
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
-from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.connectors.store import client_store
 from tai42_skeleton.connectors.store.client_store import StoredClientRow
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.reads import skeleton_reading
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 
 def _empty_report() -> BackupSectionReport:
@@ -59,11 +57,7 @@ async def export_connector_categories() -> dict[str, Any]:
 
     ``created_at`` is carried so the original creation time survives a round-trip.
     """
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        read_connection(pool) as conn,
-        conn.cursor() as cur,
-    ):
+    async with skeleton_reading(None) as conn, conn.cursor() as cur:
         await cur.execute(
             "SELECT id, display_name, sort_order, created_at FROM connector_category ORDER BY sort_order, id"
         )
@@ -91,11 +85,7 @@ async def import_connector_categories(
     report = _empty_report()
     categories = payload.get("categories") or []
 
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.cursor() as cur,
-    ):
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         # Current keys drive the created-vs-updated report counts only, not the write.
         await cur.execute("SELECT id FROM connector_category")
         existing_categories = {row[0] for row in await cur.fetchall()}

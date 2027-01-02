@@ -168,6 +168,7 @@ async def handle_data_exchange(payload: dict[str, Any]) -> dict[str, Any]:
     partial = partial_values(data, properties)
     # The person's values each failure answer floors from, once the form's date bounds are read.
     shown: dict[str, Any] | None = None
+    event: FormReactionEvent | None = None
     try:
         if askless_sidecar is not None:
             form = _with_sent_date_bounds(form, askless_sidecar.date_bounds, data)
@@ -190,8 +191,8 @@ async def handle_data_exchange(payload: dict[str, Any]) -> dict[str, Any]:
         return await _translate_update(event, update, screen, token, form, partial, data, every_screen=every_screen)
     except FormReactionError as exc:
         # The reaction door refused or failed; its reason fills the could-not-update line.
-        _log_reaction_failure(token, exc)
-        return await _error_response(token, form, screen, data, exc.reason, answer=shown)
+        _log_reaction_failure(token, event, exc)
+        reason = exc.reason
     except ChannelInputError:
         # A date bound carrier the request lacks or echoes in a shape the send never gave it, or a reaction
         # result this channel cannot render (e.g. an option second line past Meta's cap), is the same
@@ -201,17 +202,23 @@ async def handle_data_exchange(payload: dict[str, Any]) -> dict[str, Any]:
             "whatsapp flow request for %s carried a malformed date bound or an update WhatsApp cannot render",
             token.name,
         )
-        return await _error_response(token, form, screen, data, "", answer=shown)
+        reason = ""
     except Exception:
         logger.exception("whatsapp flow request for %s failed; surfacing the vendor error", token.name)
-        return await _error_response(token, form, screen, data, "", answer=shown)
+        reason = ""
+    # Read outside the handlers: a failed read would carry the refusal, whose text can quote a typed value.
+    return await _error_response(token, form, screen, data, reason, answer=shown)
 
 
-def _log_reaction_failure(token: FlowToken, exc: FormReactionError) -> None:
-    # The reaction logged its handler's failure itself.
+def _log_reaction_failure(token: FlowToken, event: FormReactionEvent | None, exc: FormReactionError) -> None:
+    # The reaction logged its handler's failure itself. Any other refusal's sentence can quote what the person
+    # typed, so its kind alone is logged, beside the event it refused.
     if not isinstance(exc, FormReactionHandlerError):
         logger.error(
-            "whatsapp flow request for %s: the reaction failed; surfacing the vendor error", token.name, exc_info=exc
+            "whatsapp flow request for %s: the reaction to %s failed: %s; surfacing the vendor error",
+            token.name,
+            None if event is None else event.model_dump(mode="json"),
+            type(exc).__name__,
         )
 
 

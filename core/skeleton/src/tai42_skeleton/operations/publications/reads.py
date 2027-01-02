@@ -8,7 +8,8 @@ from tai42_contract.publications import PUBLICATION_KIND, PublishedFiles
 from tai42_contract.versioning.errors import DocumentNotFoundError, DocumentVersionNotFoundError
 
 from tai42_skeleton.access_control.management import principal_display_names
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, operation
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.publications.app import live_app_version
 from tai42_skeleton.operations.publications.views import (
@@ -21,7 +22,7 @@ from tai42_skeleton.operations.publications.views import (
     version_views,
 )
 from tai42_skeleton.operations.sessions.template_reads import version_number
-from tai42_skeleton.ownership import records_in_reach
+from tai42_skeleton.ownership.check import records_in_reach
 from tai42_skeleton.publications.app_lanes import LaneStateWord, lane_state_word
 from tai42_skeleton.publications.bodies import APP_KIND
 from tai42_skeleton.publications.previews import may_publish_not_live

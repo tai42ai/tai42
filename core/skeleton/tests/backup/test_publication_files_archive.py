@@ -17,7 +17,7 @@ from tai42_skeleton.backup.publication_files_archive import (
     publication_files_archive,
 )
 from tai42_skeleton.backup.registry import BackupMode
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.limits.defaults import PersonSettingsDefaults
 
 from .._fakes.memory_storage import InMemoryBytesStorage, InMemoryTextStorage

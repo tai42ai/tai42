@@ -57,7 +57,8 @@ from tai42_skeleton.app.transport_stream import (
     take_off_library_gate,
 )
 from tai42_skeleton.config import ConfigManagerFactory
-from tai42_skeleton.jq_library import StoredJqLibrary, library_sources
+from tai42_skeleton.jq_library.holder import StoredJqLibrary
+from tai42_skeleton.jq_library.sources import library_sources
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
 from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware
@@ -581,7 +582,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         locale: str | None = None,
         form_tag: str | None = None,
     ) -> str:
-        from tai42_skeleton.conversations import accept
+        from tai42_skeleton.conversations.turn.intake import accept
 
         return await accept(
             channel,
@@ -603,14 +604,14 @@ class TaiMCP(TaiMCPLifecycleMixin):
     async def _conversation_accept_reaction(
         self, channel: str, our_identity: str, client_address: str, cap_key: str, reaction: "MessageReactionIn"
     ) -> None:
-        from tai42_skeleton.conversations import accept_reaction
+        from tai42_skeleton.conversations.turn.event_door import accept_reaction
 
         await accept_reaction(channel, our_identity, client_address, cap_key, reaction)
 
     async def _conversation_record_delivery_status(
         self, channel: str, provider_message_id: str, status: "DeliveryReceipt", *, errors: Any = None
     ) -> None:
-        from tai42_skeleton.conversations import record_delivery_status
+        from tai42_skeleton.conversations.delivery import record_delivery_status
 
         await record_delivery_status(channel, provider_message_id, status, errors=errors)
 
@@ -623,7 +624,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         content: "AnswerPart",
         send: "Callable[[], Awaitable[SendOutcome]]",
     ) -> "SendOutcome":
-        from tai42_skeleton.conversations import send_recorded
+        from tai42_skeleton.conversations.sends import send_recorded
 
         return await send_recorded(
             channel=channel,
@@ -634,7 +635,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         )
 
     async def _conversation_pending_messages(self, *, after: str) -> "list[PendingMessage]":
-        from tai42_skeleton.conversations import pending_messages
+        from tai42_skeleton.conversations.pending import pending_messages
 
         return await pending_messages(after=after)
 
@@ -642,7 +643,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         from tai42_contract.ownership import OwnershipAct, RecordDisabledError, RecordOutOfReachError
 
         from tai42_skeleton.conversations.send_media import send_route
-        from tai42_skeleton.ownership import check_principal_act
+        from tai42_skeleton.ownership.check import check_principal_act
 
         route = await send_route(channel, our_identity)
         if route is None:
@@ -727,7 +728,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         # ``list_active_version_and_body`` accessor — a concrete-only method — resolves
         # through this reference. The ``app.versioning.store`` facet re-narrows to
         # the protocol for the contract surface.
-        from tai42_skeleton.versioning import versioned_store
+        from tai42_skeleton.versioning.store import versioned_store
 
         return versioned_store()
 
@@ -743,7 +744,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
 
     @property
     def _preset_store(self) -> "PresetStore":
-        from tai42_skeleton.presets import preset_store
+        from tai42_skeleton.presets.store import preset_store
 
         # Wire the engine's collision predicate so ``create_preset`` raises
         # ``PresetNameConflictError`` BEFORE any store write when a name collides
@@ -752,7 +753,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
 
     @property
     def _tool_meta_store(self) -> "ToolMetaStore":
-        from tai42_skeleton.tool_meta import tool_meta_store
+        from tai42_skeleton.tool_meta.store import tool_meta_store
 
         return tool_meta_store()
 
@@ -769,7 +770,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         output_map: TemplatedText | str | None = None,
         conversions: "list[ConversionLine] | None" = None,
     ) -> "Tool":
-        from tai42_skeleton.presets import preset_bind
+        from tai42_skeleton.presets.bind import preset_bind
 
         # The concrete app IS a structural ``TaiApp`` (asserted by the conformance
         # test); the cast bridges pyright's nominal facet-return-type variance.

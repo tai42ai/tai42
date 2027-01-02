@@ -54,7 +54,7 @@ from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.monitoring import registry as monitoring_registry
 from tai42_skeleton.storage.ownership import stored_ids_starting_with
 from tai42_skeleton.storage.stored_files import StoredFileUses
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.mcp_surface import clean_server
@@ -588,7 +588,7 @@ def test_fleet_broadcast_error_masks_a_transport_cause():
 
 def _writer_restarting_roll() -> Any:
     """A roll that restarted serve-b and arms the writer's own exit: its reload failed, its state unknown."""
-    from tai42_skeleton.app.bus import WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
     from tai42_skeleton.config.recycle_policy import RecycleDecision, RecycleReason, ReportedKeys
     from tai42_skeleton.config.recycle_roll import RollOutcome

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import traceback
+
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelInputError, MessageReaction
 from tai42_kit.clients.testing import queued_response
@@ -48,20 +50,19 @@ async def test_a_reaction_goes_out_from_the_number_it_names(stub_app, fake_httpx
     assert call["url"] == f"https://graph.facebook.com/v23.0/{_OTHER_PHONE_NUMBER_ID}/messages"
 
 
-async def test_an_invalid_value_is_an_input_error_in_metas_words(fake_httpx: FakeHttpx):
-    message, details = "(#131009) Parameter value is not valid", "One or more parameter values are invalid."
+async def test_an_invalid_value_is_an_input_error_with_metas_code(fake_httpx: FakeHttpx):
     error = {
         "code": 131009,
-        "message": message,
-        "error_data": {"messaging_product": "whatsapp", "details": details},
+        "message": "(#131009) typed-by-a-person is not valid",
+        "error_data": {"messaging_product": "whatsapp", "details": "typed-by-a-person"},
     }
     fake_httpx.responses.append(queued_response(400, json={"error": error}))
 
     with pytest.raises(ChannelInputError) as raised:
         await WhatsAppChannel().react_to_message(_reaction())
 
-    assert message in str(raised.value)
-    assert details in str(raised.value)
+    assert str(raised.value) == "WhatsApp rejected the reaction message: HTTP 400: code=131009"
+    assert "typed-by-a-person" not in "".join(traceback.format_exception(raised.value))
 
 
 @pytest.mark.parametrize(

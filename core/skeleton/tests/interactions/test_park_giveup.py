@@ -26,7 +26,6 @@ from tai42_contract.interactions import (
     AnswerFormat,
     ChainedResume,
     DeferredBinding,
-    DeliveryAddress,
     InteractionRequest,
     ResumeBuffered,
     RunDoor,
@@ -35,7 +34,7 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateAttach, StateBinding, StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import get_run_delivery, get_run_delivery_id
+from tai42_contract.tools import DeliveryAddress, get_run_delivery, get_run_delivery_id
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 from tai42_kit.interactions.park_index import DriveInProgressError, Waiter
 

@@ -11,9 +11,9 @@ import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleOwnership, StoredSchedule
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.ownership import RecordFrame
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import StateContext
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
-from tai42_contract.tools import RetryLevel
 
 from tai42_kit.backend.stored_schedules import schedule_store
 from tai42_kit.backend.testing import (

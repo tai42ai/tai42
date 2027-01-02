@@ -10,7 +10,7 @@ from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleR
 
 import tai42_skeleton.hooks.cache as hooks_cache
 import tai42_skeleton.states.db as states_db
-import tai42_skeleton.states.store as states_store
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .owned_records import FixtureRecord, registered_records
 from .schedule_store import register_fake_schedule_store
@@ -62,6 +62,6 @@ def serve_states(
         return waiting
 
     monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
-    monkeypatch.setattr(states_store.PostgresStatesStore, "outbox_outstanding_on_targets", outstanding)
-    monkeypatch.setattr(states_store.PostgresStatesStore, "count_records_for_targets", counts)
-    monkeypatch.setattr(states_store.PostgresStatesStore, "outbox_calls_waiting_on", calls)
+    monkeypatch.setattr(PostgresStatesStore, "outbox_outstanding_on_targets", outstanding)
+    monkeypatch.setattr(PostgresStatesStore, "count_records_for_targets", counts)
+    monkeypatch.setattr(PostgresStatesStore, "outbox_calls_waiting_on", calls)

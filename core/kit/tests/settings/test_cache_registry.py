@@ -12,7 +12,7 @@ import pytest
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from tai42_kit.clients.base import advance_client_epoch, current_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch, current_client_epoch
 from tai42_kit.settings import ReloadClass, TaiBaseSettings, cache_registry
 from tai42_kit.settings.cache_registry import (
     _EPOCH_STAMP_ATTR,

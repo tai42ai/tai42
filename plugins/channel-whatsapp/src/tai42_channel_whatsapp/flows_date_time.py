@@ -190,8 +190,9 @@ def split_values(schema: dict[str, Any], values: dict[str, Any]) -> dict[str, An
         zone = schema["properties"][date][DATE_TIME_KEY]["timeZone"]
         try:
             instant = datetime.fromisoformat(value)
-        except (TypeError, ValueError) as exc:
-            raise ChannelInputError(f"form property {name!r}: {value!r} is not a date and time") from exc
+        except (TypeError, ValueError):
+            # The parser's own error quotes the value.
+            raise ChannelInputError(f"form property {name!r}: the value is not a date and time") from None
         clock = instant.astimezone(ZoneInfo(zone))
         out[date] = clock.date().isoformat()
         out[time] = clock.strftime("%H:%M:%S" if clock.second else "%H:%M")

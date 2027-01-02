@@ -21,7 +21,7 @@ from tai42_contract.template import TemplatedText
 from tai42_skeleton.access_control import feature_reach
 from tai42_skeleton.app import attach_validators
 from tai42_skeleton.operations import record_reach
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.template.stored_uses import TextHolder
 from tai42_skeleton.tools.programs_attach_guard import BindingHolder
 

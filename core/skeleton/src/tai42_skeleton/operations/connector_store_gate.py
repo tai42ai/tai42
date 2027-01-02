@@ -9,7 +9,8 @@ from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.connectors.oauth.crypto import ConnectorKeyConfigError
 from tai42_skeleton.connectors.store.client_store import ConnectorStoreNotConfiguredError
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.db.not_configured import not_configured_message
 from tai42_skeleton.operations.errors import NotSupportedError
 
 _NOT_CONFIGURED_CODE = "connectors-not-configured"

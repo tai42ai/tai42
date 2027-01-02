@@ -30,10 +30,11 @@ from tai42_kit.utils.state_context import state_context
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions.answer_check import check_answer
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.question_format import QuestionArguments, question_format, stored_question
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 
 from .._deployment_settings import set_public_base_url
 from .._interactions_store import configure_interactions_store, wire_ask_client, wire_ask_settings

@@ -440,8 +440,8 @@ async def stored_routes() -> tuple[dict[str, ConversationRoute], int]:
 
     A deployment without the routes capability holds none.
     """
-    from tai42_skeleton.conversations import get_conversations_manager
-    from tai42_skeleton.operations import NotSupportedError
+    from tai42_skeleton.conversations.cache import get_conversations_manager
+    from tai42_skeleton.operations.errors import NotSupportedError
 
     try:
         return await get_conversations_manager().list_routes()

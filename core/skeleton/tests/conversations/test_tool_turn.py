@@ -17,8 +17,8 @@ from tai42_contract.access_control import acting_principal
 from tai42_contract.conversations import ROUTE_KIND, AnswerPart, ConversationRoute, OverlapPolicy
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 from tai42_contract.media_formats import ConversionLine, MediaConversionRecord
+from tai42_contract.retry import RetryLevel
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import RetryLevel
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils import render as door_contract_module
 from tests._fakes.reply_texts import reply_texts_in

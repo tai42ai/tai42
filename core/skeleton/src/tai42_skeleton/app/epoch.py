@@ -25,7 +25,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from tai42_kit.clients import current_client_epoch
+from tai42_kit.client_epoch import current_client_epoch
 from tai42_kit.settings import unbind_respawn_class_env
 
 from tai42_skeleton.app.applied_env import clear_applied_env

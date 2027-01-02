@@ -17,8 +17,8 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError, ConflictError
 from tai42_skeleton.operations import tool_extensions as ops
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 from tai42_skeleton.operations.response_models.tool_extensions import ToolExtensionCombosModified, ToolExtensionsView
 
 from .._coroutine_running import run_within

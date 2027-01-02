@@ -104,8 +104,13 @@ from tai42_skeleton.hooks.payload_parser import parse_any_payload
 from tai42_skeleton.hooks.runs.models import DispatchKey, ReplayClaim
 from tai42_skeleton.hooks.trigger_links import TriggerLinkError, assert_link_dispatchable, resolve_trigger_token
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object, request_with_body, validate_body
+from tai42_skeleton.operations.adapter import (
+    read_json_object,
+    register_operation_route,
+    request_with_body,
+    validate_body,
+)
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.hooks import delete_topic_verifier as _delete_topic_verifier_op
 from tai42_skeleton.operations.hooks import discard_hook_run as _discard_hook_run_op
 from tai42_skeleton.operations.hooks import list_hook_runs as _list_hook_runs_op

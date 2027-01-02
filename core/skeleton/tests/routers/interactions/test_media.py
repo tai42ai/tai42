@@ -17,8 +17,9 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.conversations import media_meta as meta_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.interactions import ask, served_media
 from tai42_skeleton.interactions import helper as helper_module
+from tai42_skeleton.interactions import served_media
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.media import read_media
 from tai42_skeleton.routers import interactions as router
 

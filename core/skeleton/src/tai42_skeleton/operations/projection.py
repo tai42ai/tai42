@@ -44,6 +44,7 @@ from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.writer_exit import WriterExitScope, writer_exit_scope
 from tai42_skeleton.manifest.curated_operation import CuratedOperation, KeptOut
 from tai42_skeleton.operations.registry import OperationRegistry, operation_registry
+from tai42_skeleton.tools.tool_errors import refusals_as_tool_errors
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -114,9 +115,6 @@ def _make_tool(op: OperationMetadata) -> Callable[..., Awaitable[object]]:
     import inspect
 
     from fastmcp.exceptions import ToolError
-
-    # Imported here: the tools package's init reaches the connector resolver, which imports this package.
-    from tai42_skeleton.tools.tool_errors import refusals_as_tool_errors
 
     func = op.func
 

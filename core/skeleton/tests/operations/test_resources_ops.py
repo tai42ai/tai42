@@ -19,14 +19,10 @@ from tests._fakes.served_routes import routes_serving_every_operation_of
 
 import tai42_skeleton.operations.resources as resources_ops
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
-from tai42_skeleton.operations import (
-    BadRequestError,
-    NotFoundError,
-    NotSupportedError,
-    OperationRegistry,
-    operation_metadata_of,
-)
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.operations.resources import get_resource_by_id
 
 from .._fakes.content_fixtures import (

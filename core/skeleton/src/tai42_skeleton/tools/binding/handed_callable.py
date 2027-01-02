@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from fastmcp.tools.function_tool import FunctionTool
-from tai42_contract.tools import FailureState, failure_state, note_failure_state
+from tai42_contract.retry import FailureState, failure_state, note_failure_state
 
 from tai42_skeleton.tools.binding.schema import _declaring_function, _resolved_signature
 

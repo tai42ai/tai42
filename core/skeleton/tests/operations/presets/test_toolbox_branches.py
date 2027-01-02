@@ -10,9 +10,9 @@ from tai42_contract.sessions import AGENT_TEMPLATE_KIND
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError, ConflictError
-from tai42_skeleton.operations import presets as preset_ops
-from tai42_skeleton.operations.presets.ownership import preset_in_flight
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError
+from tai42_skeleton.operations.presets.delete import delete_preset
+from tai42_skeleton.operations.presets.ownership import preset_in_flight, share_preset
 from tai42_skeleton.tools.binding.errors import UnreachedToolError
 from tai42_skeleton.tools.stage_frames import record_frame
 
@@ -52,7 +52,7 @@ async def _shared(name: str, base_tool: str, fixed_kwargs: dict[str, Any]) -> No
     """Alice's preset ``name``, shared with bob."""
     with bound_caller_identity("alice"):
         await _create(name, base_tool, fixed_kwargs=fixed_kwargs)
-        await preset_ops.share_preset(name, ["bob"])
+        await share_preset(name, ["bob"])
 
 
 def _next(tool: str, arguments: str) -> dict[str, Any]:
@@ -92,7 +92,7 @@ def test_a_preset_over_a_tool_with_a_fixed_output_shape_holds_the_tools_its_argu
         assert held.tools == {"model_call", "model_call_output_schema", "second"}
         with bound_caller_identity("alice"):
             with pytest.raises(ConflictError, match="preset 'asks' composes 'second'"):
-                await preset_ops.delete_preset(name="second")
+                await delete_preset(name="second")
             with pytest.raises(BadRequestError, match=r"^composed tool 'gone' at .* is not a registered tool$"):
                 await _create("lost", "model_call_output_schema", fixed_kwargs={"tools": ["gone"]})
 

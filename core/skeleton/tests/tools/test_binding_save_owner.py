@@ -36,7 +36,7 @@ from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksM
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.presets import definition
 from tai42_skeleton.schedules.definition import check_schedule_definition
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.tools.binding_save import (
     binding_save,
     restored_binding,

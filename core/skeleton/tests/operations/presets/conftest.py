@@ -20,8 +20,9 @@ from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import caller_view as caller_view_module
-from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations import schedules as schedules_ops
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.ownership import share_preset
 
 from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.live_principals import every_owner_live
@@ -72,7 +73,7 @@ def ownership_gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
 async def _create(name: str, base_tool: str = "weather", **over: Any) -> None:
     # ``description`` is required non-empty on create, so the helper seeds a default
     # one; a test that exercises the description gate overrides it.
-    await preset_ops.create_preset(
+    await create_preset(
         name=name,
         base_tool=base_tool,
         description=over.get("description", "d"),
@@ -91,7 +92,7 @@ async def _preset(owner: str, name: str, *holds: str, share_with: list[str] | No
         else:
             await _create(name, "echo", fixed_kwargs={"text": name}, extensions=[["exta"]])
         if share_with is not None:
-            await preset_ops.share_preset(name, share_with)
+            await share_preset(name, share_with)
 
 
 async def stored_by_a_sibling(name: str, extensions: list[list[ExtensionElement]] | None = None) -> None:

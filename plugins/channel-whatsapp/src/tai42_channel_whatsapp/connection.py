@@ -130,6 +130,7 @@ async def graph_call(
     url: str,
     payload: dict[str, object] | None = None,
     *,
+    asked: str,
     method: str = "post",
     params: dict[str, str] | None = None,
 ) -> httpx.Response:
@@ -139,7 +140,9 @@ async def graph_call(
     refusal whether or not that write lands.
     """
     try:
-        return await send_request(url, payload, access_token=number.access_token, method=method, params=params)
+        return await send_request(
+            url, payload, asked=asked, access_token=number.access_token, method=method, params=params
+        )
     except GraphRefusedError as refusal:
         if refusal.refuses_credential:
             await _write_refusal(number.connection_id, refusal)

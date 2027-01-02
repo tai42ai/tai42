@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotFoundError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from tai42_skeleton.operations.publications.publish import go_live, publish_version
 from tai42_skeleton.operations.publications.settings_write import save_publication_settings
 from tai42_skeleton.operations.publications.views import PublishedVersionView

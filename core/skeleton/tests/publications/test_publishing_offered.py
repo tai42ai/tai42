@@ -12,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.operations import NotSupportedError
+from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.operations.projection import _make_tool
 from tai42_skeleton.operations.publications.publishing import PublishingView
 from tai42_skeleton.operations.registry import OperationMetadata, operation_registry

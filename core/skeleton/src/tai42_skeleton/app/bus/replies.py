@@ -125,9 +125,13 @@ class WorkerBusRepliesMixin:
         mid_resync: set[str],
         op_id: str,
         op: dict[str, Any],
+        *,
+        caller_went_on: bool,
     ) -> dict[str, WorkerResult]:
         apply_deadline = asyncio.get_running_loop().time() + self._settings.apply_timeout
-        collection = await self._collect_replies(r, pubsub, link, expected, op_id, op, apply_deadline)
+        collection = await self._collect_replies(
+            r, pubsub, link, expected, op_id, op, apply_deadline, caller_went_on=caller_went_on
+        )
         return await self._finalize_verdicts(r, expected, gaps, mid_resync, collection)
 
     async def _collect_replies(
@@ -139,6 +143,8 @@ class WorkerBusRepliesMixin:
         op_id: str,
         op: dict[str, Any],
         apply_deadline: float,
+        *,
+        caller_went_on: bool,
     ) -> _Collection:
         """Gather terminal/ack replies until every expected worker is answered or gone, or the apply deadline.
 
@@ -157,8 +163,9 @@ class WorkerBusRepliesMixin:
         still arrive. Either is recorded on the collection, logged, and named on every worker
         left without a terminal reply, since a reply sent across it is lost.
 
-        The first life read that leaves workers awaited writes one WARNING: which workers, for
-        which op, and the time left to the deadline.
+        Where the publisher went on at the send (``caller_went_on``), the first life read that
+        leaves workers awaited writes one WARNING: which workers, for which op, and the time left
+        to the deadline. Where the publisher awaits the report, no line is written.
         """
         op_name = op["op"]
         collection = _Collection()
@@ -175,10 +182,11 @@ class WorkerBusRepliesMixin:
                 await self._read_gone_lives(r, expected, op_name, collection)
                 next_life_read = loop.time() + interval
                 awaited = collection.outstanding(expected)
-                if awaited and not wait_told:
+                if caller_went_on and awaited and not wait_told:
                     wait_told = True
                     logger.warning(
-                        "worker bus: still waiting for %s to confirm %s — for at most %.0fs more",
+                        "worker bus: %s has not yet confirmed %s — the publisher went on without the answer; "
+                        "it is collected for at most %.0fs more",
                         sorted(awaited),
                         _op_and_what_it_names(op),
                         max(0.0, apply_deadline - loop.time()),

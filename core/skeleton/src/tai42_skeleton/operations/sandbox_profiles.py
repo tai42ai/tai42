@@ -21,7 +21,8 @@ from tai42_contract.sandbox_profiles import SANDBOX_PROFILE_KIND, ProfileView, S
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.unset import without_unset
 
-from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotSupportedError, operation
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotSupportedError
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
     USE_ERRORS,
@@ -37,7 +38,9 @@ from tai42_skeleton.operations.response_models.sandbox import (
     SandboxProfileEdit,
     SandboxProfileListView,
 )
-from tai42_skeleton.ownership import check_act, check_share_with, owned_create, owners_write, records_in_reach
+from tai42_skeleton.ownership.check import check_act, check_share_with, records_in_reach
+from tai42_skeleton.ownership.owner_write import owners_write
+from tai42_skeleton.ownership.standing import owned_create
 from tai42_skeleton.sandbox_profiles.ownership import rewrite_profile_ownership, stored_profile
 from tai42_skeleton.sandbox_profiles.store import create_profile, delete_profile, edit_profile, list_profiles
 from tai42_skeleton.sessions.network_tier import ceiling_refusal

@@ -107,7 +107,9 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
 
         ``sent`` is resolved the moment the op's frame is on the wire, after which only the
         replies are collected: a caller that must not wait for them awaits it and leaves the rest
-        of this call to a task of its own. It is left pending where no frame goes out.
+        of this call to a task of its own. It is left pending where no frame goes out. The
+        collection of a publish given ``sent`` says in the log, at its first life read that leaves
+        workers awaited, which workers have not yet confirmed.
 
         An op whose type declares ``awaited_mid_resync`` also awaits each fresh ``resyncing``
         worker (see :meth:`_classify_workers`).
@@ -183,7 +185,9 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
                 await r.publish(self._settings.channel, json.dumps(wire))
                 if sent is not None:
                     sent.set_result(None)
-                collected = await self._collect(r, pubsub, link, expected, gaps, mid_resync, op_id, op)
+                collected = await self._collect(
+                    r, pubsub, link, expected, gaps, mid_resync, op_id, op, caller_went_on=sent is not None
+                )
             finally:
                 await self._leave_reply_channel(pubsub, reply_channel, op_name)
         return list(collected.values())

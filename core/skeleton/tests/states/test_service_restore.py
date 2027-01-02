@@ -9,7 +9,8 @@ import pytest
 from tai42_contract.states.errors import SubjectRefusedError
 from tai42_contract.states.models import StateContext, StateDeclaration, SubjectCandidates, WriteOrigin
 
-from tai42_skeleton.states.service import StatesService, state_context
+from tai42_skeleton.states.context import state_context
+from tai42_skeleton.states.service.service import StatesService
 
 from .fake_service_store import fake_store_of, serve_only_the_known_person
 

@@ -21,7 +21,8 @@ from tai42_contract.interactions import (
     CallerAskNoLanding,
     SuspendedInteraction,
 )
-from tai42_contract.tools import FailureState, get_run_delivery_id, note_failure_state, raised_state
+from tai42_contract.retry import FailureState, note_failure_state, raised_state
+from tai42_contract.tools import get_run_delivery_id
 from tai42_kit.interactions.park_index import DriveLease
 from tai42_kit.llm.loop import LoopThread, ModelLoop, build_model_loop
 from tai42_kit.llm.model_requests import CutOffToolCallError

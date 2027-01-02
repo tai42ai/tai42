@@ -40,9 +40,10 @@ from tai42_kit.states.apply import apply_ops as apply_path_ops
 from tai42_kit.states.apply import partition_guarded
 
 from tai42_skeleton.routers.conversations.submissions import API_CONVERSATIONS_MESSAGES_DOOR
-from tai42_skeleton.states.service import StatesService, state_context
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.context import state_context
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.states.store.declarations import DeclarationScalars
+from tai42_skeleton.states.store.store import PostgresStatesStore
 from tai42_skeleton.tools.attribution import run_attribution
 from tai42_skeleton.tools.builtin import states as builtin_states
 

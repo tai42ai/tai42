@@ -459,7 +459,8 @@ async def test_a_hold_that_only_waits_or_reads_closes_no_door(monkeypatch: pytes
     tool call dispatches."""
     from tai42_contract.manifest import ApiToolsConfig
 
-    from tai42_skeleton.operations import OperationRegistry, operation
+    from tai42_skeleton.operations.decorator import operation
+    from tai42_skeleton.operations.registry import OperationRegistry
 
     registry = OperationRegistry()
 

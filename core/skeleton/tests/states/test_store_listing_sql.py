@@ -8,7 +8,8 @@ from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.states.models import CompletedOrigin, StateSubject
 
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
-from tai42_skeleton.states.store import PostgresStatesStore, make_cursor
+from tai42_skeleton.states.store.cursors import make_cursor
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
 

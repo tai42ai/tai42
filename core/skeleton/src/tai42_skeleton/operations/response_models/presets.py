@@ -10,9 +10,9 @@ from __future__ import annotations
 from typing import Any
 
 from pydantic import BaseModel, Field, RootModel
-from tai42_contract.app.responses import FanoutSummary
 from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import PresetInputMap, PresetOutputMap, PresetOwnership
+from tai42_contract.responses import FanoutSummary
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.versioning.models import DocumentVersion

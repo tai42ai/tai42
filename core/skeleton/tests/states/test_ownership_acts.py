@@ -9,7 +9,8 @@ from tai42_contract.ownership import OwnerRewrite, RecordOutOfReachError
 from tai42_contract.states.models import StateDeclaration, StateTemplateDocument
 from tai42_contract.states.ownership import STATE_KIND, STATE_TEMPLATE_KIND, StateOwnership, StateTemplateOwnership
 
-from tai42_skeleton.jq_library import removal, template_file_id
+from tai42_skeleton.jq_library import removal
+from tai42_skeleton.jq_library.places import template_file_id
 from tai42_skeleton.states import ownership
 from tai42_skeleton.states.ownership import (
     rewrite_state_ownership,
@@ -17,8 +18,8 @@ from tai42_skeleton.states.ownership import (
     state_registration,
     state_template_registration,
 )
-from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .._fakes.removed_library_files import RemovedLibraryFiles
 from .conftest import FakeStatesPg

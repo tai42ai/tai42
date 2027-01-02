@@ -13,18 +13,19 @@ from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance, tool_referees
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import ConflictError
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.holders import account_end_holders
 from tai42_skeleton.operations.live_config import live_judged_config
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.delete import delete_preset
+from tai42_skeleton.operations.presets.read import preset_referees
+from tai42_skeleton.operations.presets.rename import rename_preset
 from tai42_skeleton.ownership.end_rows import RemovedNames
 from tai42_skeleton.publications.bodies import empty_body
 from tai42_skeleton.publications.store import publication_store
 
 from .._fakes.mcp_surface import presets_and_tools_removed_after
 from .._fakes.owned_records import FixtureRecord, registered_records
-from .._fakes.publications_pg import FakePublicationsPg
-from ..tool_meta.conftest import FakeToolMetaPg
 
 _MANIFEST = Manifest.model_validate(
     {"tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["echo"]}]}
@@ -70,21 +71,17 @@ async def test_with_no_database_no_publication_holds_anything(
     assert await referee(frozenset({"echo", "lab"})) == {}
 
 
-@pytest.fixture
-def presets_pg(publications_pg: FakePublicationsPg, _offline_tool_meta_store: FakeToolMetaPg) -> None:
-    """The publications' Postgres with the tool overlay's tables in the same database, as a preset's writes need."""
-    publications_pg.tool_meta = _offline_tool_meta_store
-
-
 async def _rename(name: str) -> None:
-    await preset_ops.rename_preset(name=name, new_name="renamed")
+    await rename_preset(name=name, new_name="renamed")
 
 
 async def _delete(name: str) -> None:
-    await preset_ops.delete_preset(name=name)
+    await delete_preset(name=name)
 
 
-@pytest.mark.usefixtures("presets_pg", "ownership_gate_off", "admin_caller", presets_and_tools_removed_after.__name__)
+@pytest.mark.usefixtures(
+    "publications_pg", "ownership_gate_off", "admin_caller", presets_and_tools_removed_after.__name__
+)
 @pytest.mark.parametrize(("action", "act"), [("rename", _rename), ("delete", _delete)])
 def test_a_listed_preset_is_refused_its_rename_and_its_delete_and_the_preview_lists_the_publication(
     monkeypatch: pytest.MonkeyPatch, action: Literal["rename", "delete"], act: Callable[[str], Awaitable[None]]
@@ -94,13 +91,13 @@ def test_a_listed_preset_is_refused_its_rename_and_its_delete_and_the_preview_li
     async def run() -> None:
         async with instance.app.app_context(_MANIFEST):
             for name in ("alerts", "unlisted"):
-                await preset_ops.create_preset(
+                await create_preset(
                     name=name, base_tool="echo", description="d", fixed_kwargs={}, extensions=[], output_schema=None
                 )
             await _publish("site", tools=["alerts"])
             registered_records(monkeypatch, {"publications": {"site": FixtureRecord(owner="deployment")}})
 
-            preview = await preset_ops.preset_referees(name="alerts", action=action)
+            preview = await preset_referees(name="alerts", action=action)
             assert preview["holders"] == [_holder("site", summary).model_dump()]
             with pytest.raises(ConflictError, match=summary):
                 await act("alerts")

@@ -14,7 +14,8 @@ import pytest
 from tai42_contract.presets import PresetBody, PresetInputSchemaSupport
 
 from tai42_skeleton.operations.errors import ForbiddenError
-from tai42_skeleton.operations.presets import _enforce_registration_tier, _input_schema_authoring_error, authoring
+from tai42_skeleton.operations.presets import authoring
+from tai42_skeleton.operations.presets.authoring import _enforce_registration_tier, _input_schema_authoring_error
 
 
 @dataclass

@@ -14,8 +14,9 @@ from tai42_skeleton.operations._paging import kind_name_position
 from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.team_things import TeamThingCursorView
-from tai42_skeleton.ownership import acting_owner, records_in_reach
+from tai42_skeleton.ownership.check import records_in_reach
 from tai42_skeleton.ownership.settings import ownership_view_settings
+from tai42_skeleton.ownership.standing import acting_owner
 
 # A route template's parameter, with the converter it declares.
 _PATH_PARAMETER = re.compile(r"\{[^{}:]+(?::([^{}]+))?\}")

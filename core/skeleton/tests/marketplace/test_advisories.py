@@ -278,7 +278,7 @@ async def test_a_stopped_poll_leaves_no_retired_settings_for_the_sweep_to_report
 ) -> None:
     # The retire stops the poll and then sweeps the retired settings generation: the
     # stopped loop's settings must not be reported as still held.
-    from tai42_kit.clients.base import advance_client_epoch
+    from tai42_kit.client_epoch import advance_client_epoch
     from tai42_kit.settings import reset_all_settings, sweep_stale_settings
 
     monkeypatch.setenv("MARKETPLACE_ADVISORIES_POLL", "true")

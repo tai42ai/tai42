@@ -19,9 +19,12 @@ from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_contract.connectors.providers import ConnectorDescriptor, OAuthSignIn
 from tai42_contract.errors import ErrorKind
 
+from tai42_skeleton.access_control.management import shown_principal_name
+from tai42_skeleton.connectors.custom import store as custom_store
 from tai42_skeleton.connectors.oauth import client_document, registration
 from tai42_skeleton.connectors.oauth.client import ClientAuthMethod, OAuthError
 from tai42_skeleton.connectors.oauth.discovery import OAuthDiscoveryError, discover, same_issuer
+from tai42_skeleton.connectors.providers.registry import CustomSource, list_connectors
 from tai42_skeleton.connectors.store import client_store
 
 ClientSource = Literal["manual", "document", "dynamic"]
@@ -218,13 +221,8 @@ async def _client_required(
     descriptor: ConnectorDescriptor, issuer: str, detail: str | None = None
 ) -> ConnectorClientRequiredError:
     """The refusal of a sign-in with no client, naming who sets one: a custom connector's owner by display name."""
-    # Imported here: the custom connectors' modules and the access control's reach this one.
-    from tai42_skeleton.access_control.management import shown_principal_name
-    from tai42_skeleton.connectors.custom.store import read_custom_connector
-    from tai42_skeleton.connectors.providers.registry import CustomSource, list_connectors
-
     custom = {each.descriptor.id for each in list_connectors() if isinstance(each.source, CustomSource)}
-    record = await read_custom_connector(descriptor.id) if descriptor.id in custom else None
+    record = await custom_store.read_custom_connector(descriptor.id) if descriptor.id in custom else None
     who = _INSTALLED_CLIENT_SETTER if record is None else await shown_principal_name(record.owner)
     return ConnectorClientRequiredError(descriptor.id, issuer=issuer, who=who, detail=detail)
 

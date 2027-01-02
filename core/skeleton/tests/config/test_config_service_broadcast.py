@@ -28,7 +28,7 @@ from tai42_skeleton.app.boot_rules import (
     WorkersNeedHooksStoreError,
     WorkersNeedSubMcpStoreError,
 )
-from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
+from tai42_skeleton.app.bus.models import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
 from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.config.service.serving_side import ServingSideChecks

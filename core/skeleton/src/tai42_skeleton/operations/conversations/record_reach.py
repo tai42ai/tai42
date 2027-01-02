@@ -20,7 +20,7 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import Bas
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.person_thread import person_routes
 from tai42_skeleton.conversations.turn.keys import _api_address_principal
-from tai42_skeleton.ownership import acting_owns, check_act, records_in_reach
+from tai42_skeleton.ownership.check import acting_owns, check_act, records_in_reach
 
 
 async def reads_route(route: ConversationRoute, addressed: Collection[str]) -> bool:

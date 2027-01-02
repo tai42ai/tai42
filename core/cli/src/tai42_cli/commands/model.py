@@ -16,7 +16,7 @@ from typing import Annotated, Any, Final
 
 import click
 import typer
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 
 from tai42_cli.client import ApiClient
 from tai42_cli.commands._common import (

@@ -7,13 +7,13 @@ from collections.abc import Collection
 from tai42_contract.ownership import OwnershipAct
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.ownership import records_in_reach, records_permitting_principal
+from tai42_skeleton.ownership.check import records_in_reach, records_permitting_principal
 
 
 async def names_in_reach(owned_kind: str, names: Collection[str]) -> set[str]:
     """The names among ``names`` whose ``owned_kind`` record the acting principal reads.
 
-    Decided by :func:`~tai42_skeleton.ownership.records_in_reach`; a name with no record is not read.
+    Decided by :func:`~tai42_skeleton.ownership.check.records_in_reach`; a name with no record is not read.
     """
     if not names:
         return set()

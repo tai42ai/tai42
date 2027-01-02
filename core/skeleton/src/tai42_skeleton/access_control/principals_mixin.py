@@ -6,11 +6,9 @@
 ``disabled`` writer, and a principal's create with its first policy, touch both tables in one
 transaction through the policy half's cursor-level writers.
 
-The mixin's reads and unguarded writes reach Postgres through the host store's
-:meth:`PrincipalsStoreMixin._pool`; every taker of the principal guard's key, shared or
-exclusive — the ``disabled`` writer, a principal's create with its first policy, the guarded
-mutations — through its :meth:`PrincipalsStoreMixin._guard_pool`, a pool of the guard's own role.
-The store resolves both through its own module (``client_ctx``, ``dedicated_pool``) at call time.
+Every taker of the principal guard's key, shared or exclusive — the ``disabled`` writer, a
+principal's create with its first policy, the guarded mutations — reaches Postgres through the
+host store's :meth:`PrincipalsStoreMixin._guard_pool`, a pool of the guard's own role.
 Policy rows are read and written through
 :mod:`tai42_skeleton.access_control.policy_rows`, which the store uses too, so this module
 never imports the store it is mixed into.
@@ -20,7 +18,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Collection, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -31,7 +29,6 @@ from psycopg_pool import AsyncConnectionPool
 from tai42_contract.access_control import DISABLED_CLAIM
 from tai42_contract.access_control.models import AccessPolicy, PrincipalKind
 from tai42_contract.accounts.errors import LastAdminError
-from tai42_kit.clients.impl.postgres import read_connection
 
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_CREATED_BY, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.policy_rows import (
@@ -39,6 +36,7 @@ from tai42_skeleton.access_control.policy_rows import (
     POLICY_SQL,
     insert_policy_body,
     policy_body_from_row,
+    policy_columns,
     refuse_empty_policy_edit,
     resolve_policy_restore,
     resolve_policy_update,
@@ -50,6 +48,8 @@ from tai42_skeleton.access_control.user import (
     refuse_reserved_principal_identity,
 )
 from tai42_skeleton.db.lock_keys import FIRST_PRINCIPAL_LOCK_KEY
+from tai42_skeleton.db.reads import skeleton_reading
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 # The refusal every guarded door raises when a change would leave no enabled admin principal.
 LAST_ADMIN_MESSAGE = "the last enabled admin principal cannot be demoted, disabled or deleted"
@@ -98,11 +98,13 @@ async def _enabled_admins_on_cursor(cur: Any, excluding: Collection[str]) -> lis
     list from drifting from the principals enforcement lets act as admin.
     """
     await cur.execute(
-        "SELECT pr.user_id, pr.kind, p.scopes, p.policy_data, p.condition "
-        "FROM access_control_principals pr "
-        "JOIN access_control_policies p ON p.user_id = pr.user_id "
-        "WHERE pr.disabled = FALSE AND pr.user_id <> ALL(%s) "
-        "ORDER BY pr.user_id",
+        sql.SQL(
+            "SELECT pr.user_id, pr.kind, {policy} "
+            "FROM access_control_principals pr "
+            "JOIN access_control_policies p ON p.user_id = pr.user_id "
+            "WHERE pr.disabled = FALSE AND pr.user_id <> ALL(%s) "
+            "ORDER BY pr.user_id"
+        ).format(policy=policy_columns("p")),
         (sorted(excluding),),
     )
     rows = await cur.fetchall()
@@ -396,10 +398,6 @@ class PrincipalsStoreMixin(ABC):
     """The principal CRUD methods of the access-control store."""
 
     @abstractmethod
-    def _pool(self) -> AbstractAsyncContextManager[AsyncConnectionPool[AsyncConnection[TupleRow]]]:
-        """The host store's app-pooled Postgres client, as an async context manager yielding its pool."""
-
-    @abstractmethod
     async def _guard_pool(self) -> AsyncConnectionPool[AsyncConnection[TupleRow]]:
         """The pool every taker of the principal guard's key leases, shared or exclusive.
 
@@ -466,14 +464,12 @@ class PrincipalsStoreMixin(ABC):
         """
         if not user_ids:
             return {}
-        async with (
-            self._pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
-                "SELECT pr.user_id, p.scopes, p.policy_data, p.condition FROM access_control_principals pr "
-                "LEFT JOIN access_control_policies p ON p.user_id = pr.user_id WHERE pr.user_id = ANY(%s)",
+                sql.SQL(
+                    "SELECT pr.user_id, {policy} FROM access_control_principals pr "
+                    "LEFT JOIN access_control_policies p ON p.user_id = pr.user_id WHERE pr.user_id = ANY(%s)"
+                ).format(policy=policy_columns("p")),
                 (list(user_ids),),
             )
             rows = await cur.fetchall()
@@ -481,11 +477,7 @@ class PrincipalsStoreMixin(ABC):
 
     async def get_principal(self, user_id: str) -> dict[str, Any] | None:
         """The principal row for ``user_id``, or ``None`` when none exists."""
-        async with (
-            self._pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 sql.SQL("SELECT {columns} FROM access_control_principals WHERE user_id = %s").format(
                     columns=_PRINCIPAL_COLUMNS
@@ -497,11 +489,7 @@ class PrincipalsStoreMixin(ABC):
 
     async def list_principals(self) -> list[dict[str, Any]]:
         """Every principal row, ordered by ``created_at`` then ``user_id``."""
-        async with (
-            self._pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 sql.SQL("SELECT {columns} FROM access_control_principals ORDER BY created_at, user_id").format(
                     columns=_PRINCIPAL_COLUMNS
@@ -515,21 +503,13 @@ class PrincipalsStoreMixin(ABC):
 
         It is once a principal other than the deployment's own exists.
         """
-        async with (
-            self._pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(_ADDED_PRINCIPAL_EXISTS_SQL, (DEPLOYMENT_KIND,))
             return await cur.fetchone() is not None
 
     async def update_principal_display_name(self, user_id: str, display_name: str) -> dict[str, Any] | None:
         """Update a principal's display name and return the row, or ``None`` when it is absent."""
-        async with (
-            self._pool() as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute(
                 sql.SQL(
                     "UPDATE access_control_principals SET display_name = %s WHERE user_id = %s RETURNING {columns}"
@@ -546,10 +526,6 @@ class PrincipalsStoreMixin(ABC):
         itself. The last-admin-guarded delete of BOTH the principal and its policy row is
         :meth:`PrincipalGuard.delete`.
         """
-        async with (
-            self._pool() as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute("DELETE FROM access_control_principals WHERE user_id = %s", (user_id,))
             return cur.rowcount > 0

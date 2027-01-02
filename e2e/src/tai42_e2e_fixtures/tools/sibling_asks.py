@@ -60,11 +60,11 @@ async def e2e_sibling_asks_park(
     from datetime import UTC, datetime, timedelta
     from typing import cast
 
-    from tai42_contract.interactions import get_park_completion
+    from tai42_contract.tools import get_park_completion
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
     from tai42_kit.utils.state_context import current_state_context
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     address = get_park_completion()
     door_context = current_state_context()

@@ -14,7 +14,7 @@ from typing import Any
 
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.operations import operation
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.response_models.extensions import ExtensionListing
 
 

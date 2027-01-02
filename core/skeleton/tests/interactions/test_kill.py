@@ -19,14 +19,9 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelSettlement, SendOutcome
-from tai42_contract.interactions import (
-    PARK_COMPLETION_FAILED,
-    AnswerFormat,
-    ChainedResume,
-    DeliveryAddress,
-    InteractionRequest,
-)
+from tai42_contract.interactions import PARK_COMPLETION_FAILED, AnswerFormat, ChainedResume, InteractionRequest
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_contract.tools import DeliveryAddress
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.interactions.park_drivers import ParkKillNotReadyError
 from tai42_kit.interactions.park_index import DriveInProgressError, Waiter
@@ -2163,17 +2158,15 @@ async def _park_own_ask_under_its_own_routing(wired) -> str:
         ChainedResume,
         SuspendedInteraction,
         reset_chained_resume,
-        reset_park_completion,
         reset_resume_continuation_tool,
         set_chained_resume,
-        set_park_completion,
         set_resume_continuation_tool,
     )
-    from tai42_contract.tools import tool_call_frame
+    from tai42_contract.tools import reset_park_completion, set_park_completion, tool_call_frame
 
     from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
     from tai42_skeleton.authz.identity import CallerIdentity
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     completion = set_park_completion("deliver_tool")
     run_face = set_resume_continuation_tool("resume_tool")
@@ -2289,8 +2282,8 @@ async def test_the_visit_cancel_runs_start_when_a_member_is_not_ready(wired, mon
 
 
 async def test_the_cancel_door_answers_200_then_404_when_a_member_is_not_ready(wired, monkeypatch, kill_handlers):
-    from tai42_skeleton.operations import NotFoundError
     from tai42_skeleton.operations import interactions as ops
+    from tai42_skeleton.operations.errors import NotFoundError
 
     monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(wired.fake))
     monkeypatch.setattr(ops, "interactions_settings", lambda: wired.settings)

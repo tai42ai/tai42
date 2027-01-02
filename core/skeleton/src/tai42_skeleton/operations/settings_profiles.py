@@ -31,8 +31,8 @@ from collections.abc import Iterable
 from typing import Any
 
 from pydantic import BaseModel
-from tai42_contract.app.responses import ProfileApplyResponse
 from tai42_contract.errors import UnavailableError
+from tai42_contract.responses import ProfileApplyResponse
 from tai42_contract.secrets import SecretText
 from tai42_contract.settings_profiles import PREVIOUS_PROFILE_NAME, RESERVED_PROFILE_PREFIX, SettingsProfileBody
 from tai42_contract.settings_profiles.errors import (
@@ -47,17 +47,17 @@ from tai42_skeleton.app.boot_rules import translate_config_invariants
 from tai42_skeleton.config.boundary import EnvKeyClasses, counting_diff_keys
 from tai42_skeleton.config.deployment_env import resolve_deployment_ownership
 from tai42_skeleton.config.service.service import ConfigService
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.operations import (
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.operations._broadcast import profile_apply_response
+from tai42_skeleton.operations.config import _stored_env
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
     UpstreamError,
-    operation,
 )
-from tai42_skeleton.operations._broadcast import profile_apply_response
-from tai42_skeleton.operations.config import _stored_env
 from tai42_skeleton.operations.reload_notes import CALLING_SESSION_ENDS, unpicking_a_used_tool_is_refused
 from tai42_skeleton.operations.response_models.config import (
     OkResult,

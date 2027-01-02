@@ -15,9 +15,8 @@ from tai42_contract.channels import OPTION_ID_MAX_CHARS
 from tai42_contract.conversations import validate_bounded_object
 from tai42_contract.interactions import MEDIA_ID_RE
 
-# A web route identity is a URL segment naming a configured route; longer than this
-# is not one.
-_MAX_IDENTITY_CHARS = 256
+from tai42_channel_web.identity import IDENTITY_REQUIREMENT, clean_identity
+
 # The longest single visitor message the door accepts. Well under the body cap, so
 # an over-long text is a precise 422 rather than an opaque 413.
 _MAX_TEXT_CHARS = 8000
@@ -32,28 +31,9 @@ _ANSWER_TYPES = (str, bool, int, float)
 # thing that makes a re-POST resolve to the turn the lost first attempt started.
 _CLIENT_MESSAGE_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
-
-_IDENTITY_REQUIREMENT = (
-    f"identity must be a non-blank, ':'-free web route identity of at most {_MAX_IDENTITY_CHARS} characters"
-)
-
 # The longest operator label a minted code may carry — bounded so an authed door
 # cannot store an unbounded string.
 _MAX_LABEL_CHARS = 256
-
-
-def _clean_identity(value: str) -> str | None:
-    """The bridge's canonical identity — trimmed to match the bridge.
-
-    An untrimmed one here would key a transcript nothing ever writes to. ``None``
-    when it is blank, over-long, or carries the ``:`` that separates a composite
-    recipient and qualifies the transcript key — an absent one is the caller's to
-    tell apart.
-    """
-    identity = value.strip()
-    if not identity or len(identity) > _MAX_IDENTITY_CHARS or ":" in identity:
-        return None
-    return identity
 
 
 class IdentityBody(BaseModel):
@@ -69,9 +49,9 @@ class IdentityBody(BaseModel):
     @field_validator("identity")
     @classmethod
     def _canonical_identity(cls, value: str) -> str:
-        identity = _clean_identity(value)
+        identity = clean_identity(value)
         if identity is None:
-            raise ValueError(_IDENTITY_REQUIREMENT)
+            raise ValueError(IDENTITY_REQUIREMENT)
         return identity
 
 

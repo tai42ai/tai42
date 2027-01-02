@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from fastmcp.tools import Tool
+    from tai42_contract.app.facets.routing import RouteAction
     from tai42_contract.backup import BackupSectionInfo, BackupSectionReport
     from tai42_contract.manifest import ExtensionElement
     from tai42_contract.media_formats import ConversionLine
@@ -33,8 +34,6 @@ if TYPE_CHECKING:
     from tai42_contract.template import TemplatedText
     from tai42_contract.tool_meta import ToolMetaStore
     from tai42_contract.versioning import ActiveVersion, VersionedStore
-
-    from tai42_skeleton.app.route_registry.route_action import RouteAction
 
 
 class VersioningFacet(_Facet):
@@ -103,7 +102,8 @@ class PresetsFacet(_Facet):
         so there is no request principal to fence here — ``enforce_tier`` is ``False`` while
         every content check stays on.
         """
-        from tai42_skeleton.operations.presets import _create_preset_core, _create_response
+        from tai42_skeleton.operations.presets.create import _create_preset_core
+        from tai42_skeleton.operations.presets.views import _create_response
         from tai42_skeleton.presets.store import stored_preset_ownership
 
         record, body, report, cross = await _create_preset_core(
@@ -158,7 +158,8 @@ class PresetsFacet(_Facet):
         authorizes its own callers and passes only the base tools it may author — while
         every content check stays on.
         """
-        from tai42_skeleton.operations.presets import _save_version_core, _save_version_response
+        from tai42_skeleton.operations.presets.versions import _save_version_core
+        from tai42_skeleton.operations.presets.views import _save_version_response
         from tai42_skeleton.presets.version_draft import VersionDraft
 
         row, report, notes = await _save_version_core(
@@ -258,7 +259,7 @@ class PresetsFacet(_Facet):
         """
         from tai42_kit.db import component_store_configured
 
-        from tai42_skeleton.db import SKELETON_COMPONENT
+        from tai42_skeleton.db.discovery import SKELETON_COMPONENT
         from tai42_skeleton.presets.store import stored_active_version
 
         if not component_store_configured(SKELETON_COMPONENT):
@@ -275,7 +276,7 @@ class PresetsFacet(_Facet):
         """
         from tai42_kit.db import component_store_configured
 
-        from tai42_skeleton.db import SKELETON_COMPONENT
+        from tai42_skeleton.db.discovery import SKELETON_COMPONENT
         from tai42_skeleton.presets.store import stored_preset_body
 
         if not component_store_configured(SKELETON_COMPONENT):

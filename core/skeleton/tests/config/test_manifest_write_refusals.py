@@ -13,7 +13,7 @@ from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.manifest.runtime import update_manifest
 
 from .._worker_bus import disable_bus

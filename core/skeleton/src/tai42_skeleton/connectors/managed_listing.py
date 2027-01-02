@@ -50,6 +50,7 @@ from tai42_skeleton.connectors.token_injection import managed_auth_of, prepare_m
 from tai42_skeleton.manifest.refusals import InvalidManifestError
 from tai42_skeleton.manifest.transport import detect_transport
 from tai42_skeleton.tool_meta.store import tool_meta_store
+from tai42_skeleton.tools.binding.branch import branch_names
 from tai42_skeleton.tools.mcp_start import outrun_budget_error
 from tai42_skeleton.tools.naming import as_served, connector_server_name, normalized_name
 
@@ -243,9 +244,6 @@ async def _keep(
     The catalog's overlay rows of each tool the new listing lacks, and of its branches, go first: a
     failure there keeps the old listing, so the next listing finds the tool lacking again.
     """
-    # Imported here: it loads the binding package, whose load reads this module.
-    from tai42_skeleton.tools.binding.branch import branch_names
-
     listed = {normalized_name(prefix, tool.name) for tool in tools}
     held = set() if replaced is None else {normalized_name(prefix, tool.name) for tool in replaced.tools}
     for name in sorted(held - listed):

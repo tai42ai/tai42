@@ -17,9 +17,10 @@ from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.route_registry.scan import _SpecApp as SpecApp
 from tai42_skeleton.app.route_registry.scan import load_api_routes
 from tai42_skeleton.cli.openapi import build_openapi_spec, version
-from tai42_skeleton.operations import OperationRegistry, operation, register_operation_route
-from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
 from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.registry import OperationRegistry
 
 
 class _Body(BaseModel):

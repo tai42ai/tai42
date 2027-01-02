@@ -9,7 +9,7 @@ from tai42_contract.ownership import OwnershipAct, RecordDisabledError, RecordOu
 from tai42_skeleton.access_control.management import principal_display_name
 from tai42_skeleton.connectors.oauth.crypto import decrypt
 from tai42_skeleton.operations.errors import ConflictError
-from tai42_skeleton.ownership import check_principal_act
+from tai42_skeleton.ownership.check import check_principal_act
 from tai42_skeleton.variables.store import StoredVariable, read_variables
 
 

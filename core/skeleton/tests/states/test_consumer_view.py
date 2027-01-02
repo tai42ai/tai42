@@ -14,7 +14,7 @@ from tai42_contract.states.ownership import StateOwnership
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.operations import states as states_ops
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_reach import CALLER, bound_caller

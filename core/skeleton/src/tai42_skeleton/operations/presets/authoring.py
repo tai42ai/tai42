@@ -20,10 +20,10 @@ from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
-from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.reference_graph import (
     RegistryReference,
     assert_blob_references_resolve,

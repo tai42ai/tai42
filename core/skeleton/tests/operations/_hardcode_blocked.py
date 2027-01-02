@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from tai42_contract.manifest import ApiToolsConfig
 
-from tai42_skeleton.operations import OperationRegistry
 from tai42_skeleton.operations.projection import curated_operation
-from tai42_skeleton.operations.registry import OperationMetadata
+from tai42_skeleton.operations.registry import OperationMetadata, OperationRegistry
 
 
 def hardcode_blocked(op: OperationMetadata, registry: OperationRegistry) -> bool:

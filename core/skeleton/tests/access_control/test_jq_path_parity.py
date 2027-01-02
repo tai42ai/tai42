@@ -21,11 +21,11 @@ from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
-from tai42_skeleton.authz import check
+from tai42_skeleton.authz.check import check
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.operations import OperationRegistry, operation
-from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.operations.registry import OperationRegistry
 
 from ..authz.conftest import _recorded_routes
 from .conftest import FakeAccessControlPg, FakeRedis, fake_app_bound, install_access_control_stores

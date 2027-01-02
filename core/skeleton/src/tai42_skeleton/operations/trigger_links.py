@@ -20,9 +20,9 @@ from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.hooks import trigger_links
 from tai42_skeleton.hooks.trigger_links import TRIGGER_LINK_KIND, TriggerLinkError, TriggerLinkRecord
-from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
-from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
     SharedRecordView,
@@ -36,7 +36,9 @@ from tai42_skeleton.operations.response_models.hooks import (
     TriggerLinkListView,
     TriggerLinkView,
 )
-from tai42_skeleton.ownership import creating_owner, owned_create, owners_write, records_in_reach
+from tai42_skeleton.ownership.check import records_in_reach
+from tai42_skeleton.ownership.owner_write import owners_write
+from tai42_skeleton.ownership.standing import creating_owner, owned_create
 
 
 class TriggerLinkCreate(BaseModel):

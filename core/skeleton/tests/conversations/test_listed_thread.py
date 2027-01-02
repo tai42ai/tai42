@@ -21,8 +21,8 @@ from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
 from tai42_skeleton.conversations.turn.errors import ThreadNotFoundError
 from tai42_skeleton.conversations.turn.event_door import submit_event
 from tai42_skeleton.conversations.turn.routing import resolve_thread_id
-from tai42_skeleton.operations import BadRequestError, NotFoundError
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.conversation_operations import resolve_operations_caller

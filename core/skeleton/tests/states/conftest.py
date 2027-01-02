@@ -45,7 +45,7 @@ import pytest
 from psycopg.errors import InFailedSqlTransaction, UniqueViolation
 from psycopg.types.json import Json, Jsonb
 from tai42_contract.app import tai42_app
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import park_until
@@ -54,9 +54,9 @@ import tai42_skeleton.states.store.connection as connection_module
 from tai42_skeleton.jq_library import evictions as evictions_module
 from tai42_skeleton.states.outbox import calls as calls_mod
 from tai42_skeleton.states.outbox.predicates import DUE, HELD, UNAPPLIED, outstanding_for, status_in, unapplied_for
-from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .._deployment_settings import turn_default_database_on
 from .._fakes.client_ctx import serve_fake_postgres

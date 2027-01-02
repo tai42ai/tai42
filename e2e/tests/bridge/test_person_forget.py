@@ -36,6 +36,7 @@ from typing import Any, cast
 
 import pytest
 import redis
+from tai42_skeleton.conversations.models import TERMINAL_STATUSES
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id
 
@@ -284,7 +285,7 @@ class _Linked:
         await wait_send_to(self.fake(channel), to=address, needle=UNLINKED_TEXT)
 
     async def items(self, thread_id: str) -> list[dict[str, Any]]:
-        """The thread's records once none is still sending; ``[]`` for a thread that reads the 404.
+        """The thread's records once each delivery status is terminal; ``[]`` for a thread that reads the 404.
 
         A route-keyed thread is read under its own route. A person thread is read under the twilio
         route, so its aggregate spans the routes the thread is listed on.
@@ -298,7 +299,7 @@ class _Linked:
                 return ([],)
             assert response.status_code == 200, response.text
             items = response.json()["data"]["items"]
-            return None if any(item["delivery_status"] == "sending" for item in items) else (items,)
+            return (items,) if all(item["delivery_status"] in TERMINAL_STATUSES for item in items) else None
 
         (items,) = await wait_for_async(settled, deadline=15.0, message=f"the records of {thread_id} never settled")
         return items

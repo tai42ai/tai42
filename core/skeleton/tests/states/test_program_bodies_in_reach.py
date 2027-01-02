@@ -26,7 +26,7 @@ from tai42_skeleton.app.build import build_app
 from tai42_skeleton.operations import caller_view as caller_view_module
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.states import db as states_db
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file

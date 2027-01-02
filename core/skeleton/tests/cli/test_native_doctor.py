@@ -32,8 +32,8 @@ from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.cli.native import doctor_checks
 from tai42_skeleton.cli.native.doctor_checks import Check
 from tai42_skeleton.config import ConfigManagerFactory
-from tai42_skeleton.db import MigrationChainDiscovery
 from tai42_skeleton.db.boot_gate import REMEDIATION
+from tai42_skeleton.db.discovery import MigrationChainDiscovery
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.environments.layout import BuildInput, server_dir, write_build_record
 from tai42_skeleton.marketplace.environments.swap import point_current

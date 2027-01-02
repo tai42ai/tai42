@@ -21,9 +21,9 @@ from pydantic import (
     field_validator,
 )
 from tai42_contract.presets import PresetSpec
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.states import StateSubject
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import RetryLevel, ToolRetry
 from tai42_kit.data_uri import data_uri_type, read_data_uri
 from tai42_kit.llm.settings import ContextOverflowOwn, ThreadRetentionOwn
 

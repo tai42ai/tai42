@@ -31,7 +31,8 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.access_control.backend import extract_credential_candidates
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.login import exchange_claim_token as _exchange_claim_token_op
 from tai42_skeleton.operations.login import login_methods as _login_methods_op
 from tai42_skeleton.operations.login import logout as _logout_op

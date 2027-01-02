@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from pydantic import BaseModel, JsonValue
-from tai42_contract.app.responses import ApplyResponse
 from tai42_contract.connectors.providers import ConnectorNoun
 from tai42_contract.plugins import PluginDelivery, RouteMethod
+from tai42_contract.responses import ApplyResponse
 
 from tai42_skeleton.marketplace.compat import CompatState, UpgradeOutcome
 from tai42_skeleton.operations.response_models.config import FleetRollReply

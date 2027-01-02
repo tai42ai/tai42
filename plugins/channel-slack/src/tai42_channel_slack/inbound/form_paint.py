@@ -7,6 +7,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from tai42_contract.interactions import FormReactionError, FormReactionHandlerError
+
 from tai42_channel_slack.client import update_modal_view
 from tai42_channel_slack.connection import SlackBot
 from tai42_channel_slack.correlation import (
@@ -77,6 +79,20 @@ async def update_failed_line(view: ViewRecord, *, reason: str = "", about: str |
     """The line over a form that could not be updated, ``about`` the field whose change failed."""
     replies = await conversation_replies(view.workspace_id, view.conversation)
     return ViewLine(field=None, text=replies.text("form_update_failed", reason=reason), about=about, painted=None)
+
+
+async def reaction_failed_line(view: ViewRecord, failure: Exception, *, act: str, about: str | None = None) -> ViewLine:
+    """The update-failed line of a reaction that raised ``failure``, logged as ``act``.
+
+    A handler's failure is logged by the reaction itself. Any other refusal is logged by its kind alone: its
+    sentence can quote what the person typed.
+    """
+    if not isinstance(failure, FormReactionError):
+        logger.error("slack interactive: %s failed", act, exc_info=failure)
+        return await update_failed_line(view, about=about)
+    if not isinstance(failure, FormReactionHandlerError):
+        logger.error("slack interactive: %s failed: %s", act, type(failure).__name__)
+    return await update_failed_line(view, reason=failure.reason, about=about)
 
 
 async def redrawn(

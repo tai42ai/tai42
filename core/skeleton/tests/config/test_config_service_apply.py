@@ -22,7 +22,7 @@ from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError
 from tai42_skeleton.app import epoch as epoch_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import BackendNeedsBusError
-from tai42_skeleton.app.bus import OpOutcome
+from tai42_skeleton.app.bus.models import OpOutcome
 from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.secret_seal import ResolvedSecretError
 from tai42_skeleton.config.service.serving_side import ServingSideChecks

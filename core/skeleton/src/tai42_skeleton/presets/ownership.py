@@ -17,7 +17,9 @@ from tai42_contract.presets.errors import PresetNotFoundError
 
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
-from tai42_skeleton.ownership import check_act, owned_create, owners_write, records_in_reach
+from tai42_skeleton.ownership.check import check_act, records_in_reach
+from tai42_skeleton.ownership.owner_write import owners_write
+from tai42_skeleton.ownership.standing import owned_create
 
 
 @asynccontextmanager

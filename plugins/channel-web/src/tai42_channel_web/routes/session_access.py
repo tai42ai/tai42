@@ -23,7 +23,7 @@ from tai42_channel_web.session import (
     session_token,
     set_session_cookie,
 )
-from tai42_channel_web.settings import WebSettings, web_redis_settings
+from tai42_channel_web.settings import WebSettings, store_configured
 from tai42_channel_web.store.registrations import (
     SessionRecordError,
     SessionRegistration,
@@ -49,18 +49,12 @@ _CROSS_ORIGIN = "cross-origin request refused"
 _CROSS_ORIGIN_CODE = "origin_mismatch"
 
 
-def _store_configured() -> bool:
-    """Whether a store is configured.
-
-    Without one a session cannot be registered, so every door but the asset door refuses
-    with 501.
-    """
-    return bool(web_redis_settings().redis_url)
-
-
 def _store_off() -> JSONResponse | None:
-    """That 501 as the API doors answer it, or ``None`` when a store IS configured."""
-    if _store_configured():
+    """The API doors' 501 where no store is configured, or ``None`` when one IS.
+
+    Without one a session cannot be registered, so every door but the asset door refuses.
+    """
+    if store_configured():
         return None
     return _error(_STORE_OFF, 501, _STORE_OFF_CODE)
 

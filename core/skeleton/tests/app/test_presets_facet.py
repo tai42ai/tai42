@@ -18,7 +18,7 @@ from tai42_contract.presets.errors import PresetNotFoundError
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.routers import presets as router
 
 from .._fakes.mcp_surface import presets_and_tools_removed_after

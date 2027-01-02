@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import ConflictError
+from tai42_skeleton.operations.errors import ConflictError
 
 
 def refuse_conflicted(name: str) -> None:

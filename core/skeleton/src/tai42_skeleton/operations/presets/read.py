@@ -12,9 +12,15 @@ from tai42_contract.versioning.models import DocumentVersion
 from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, ValidationRejectedError, operation
-from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    OperationFailedError,
+    ValidationRejectedError,
+)
 from tai42_skeleton.operations.holders import (
     delete_holders,
     holders_preview,

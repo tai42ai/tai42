@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Protocol, runtime_checkable
 
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states.models import ApplyResult, StateBatchWrite, UnitCommitResult
-from tai42_contract.tools.retry import RetryLevel
 
 
 class StateUnitClosedError(RuntimeError):

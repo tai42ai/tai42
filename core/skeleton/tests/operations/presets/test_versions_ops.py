@@ -10,12 +10,18 @@ import pytest
 from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import PresetBody
 from tai42_contract.presets.errors import PresetNotFoundError
-from tai42_kit.utils.data import JqProgramError, run_jq_first
+from tai42_kit.utils.data import JqProgramError
+from tai42_kit.utils.data.jq_util import run_jq_first
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import bind_internal_identity
-from tai42_skeleton.operations import NotFoundError
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.delete import delete_preset
+from tai42_skeleton.operations.presets.read import get_version, list_versions
+from tai42_skeleton.operations.presets.rename import rename_preset
+from tai42_skeleton.operations.presets.validate import validate_preset
+from tai42_skeleton.operations.presets.versions import rollback_preset, save_version, set_preset_version_tags
 
 from ..._fakes.binding_save_seam import admit_every_state
 from ..._fakes.caller_identity import bound_caller_identity
@@ -34,8 +40,8 @@ def test_save_version_schema_error_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("s", fixed_kwargs={"units": "v"})
-            with pytest.raises(preset_ops.BadRequestError, match="object schema"):
-                await preset_ops.save_version(
+            with pytest.raises(BadRequestError, match="object schema"):
+                await save_version(
                     name="s",
                     output_schema={"type": "string"},
                 )
@@ -53,7 +59,7 @@ def test_save_version_store_not_found_404(versioning_pg, monkeypatch) -> None:
 
             monkeypatch.setattr(type(instance.app.presets.store), "save_version", boom)
             with pytest.raises(NotFoundError, match="not found"):
-                await preset_ops.save_version(
+                await save_version(
                     name="s",
                     fixed_kwargs={"units": "z"},
                 )
@@ -68,7 +74,7 @@ def test_rollback_target_schema_error_400(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("r", fixed_kwargs={"units": "v"})
-            await preset_ops.save_version(
+            await save_version(
                 name="r",
                 fixed_kwargs={"units": "w"},
             )
@@ -84,8 +90,8 @@ def test_rollback_target_schema_error_400(versioning_pg, monkeypatch) -> None:
                 return SimpleNamespace(body=poisoned_body)
 
             monkeypatch.setattr(type(instance.app.presets.store), "get_version", poisoned)
-            with pytest.raises(preset_ops.BadRequestError, match="object schema"):
-                await preset_ops.rollback_preset(name="r", version=1)
+            with pytest.raises(BadRequestError, match="object schema"):
+                await rollback_preset(name="r", version=1)
 
     asyncio.run(run())
 
@@ -105,8 +111,8 @@ def test_rollback_target_bind_error_400(versioning_pg, monkeypatch) -> None:
                 return SimpleNamespace(body=poisoned_body)
 
             monkeypatch.setattr(type(instance.app.presets.store), "get_version", poisoned)
-            with pytest.raises(preset_ops.BadRequestError, match="cannot bind"):
-                await preset_ops.rollback_preset(name="rb", version=1)
+            with pytest.raises(BadRequestError, match="cannot bind"):
+                await rollback_preset(name="rb", version=1)
 
     asyncio.run(run())
 
@@ -117,8 +123,8 @@ def test_rollback_target_bind_error_400(versioning_pg, monkeypatch) -> None:
 def test_set_version_tags_non_int_version_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            with pytest.raises(preset_ops.BadRequestError, match="version must be an integer"):
-                await preset_ops.set_preset_version_tags(name="x", version="abc", tags=[])
+            with pytest.raises(BadRequestError, match="version must be an integer"):
+                await set_preset_version_tags(name="x", version="abc", tags=[])
 
     asyncio.run(run())
 
@@ -128,10 +134,8 @@ def test_set_version_tags_store_less_501(monkeypatch) -> None:
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            with pytest.raises(
-                preset_ops.NotSupportedError, match="versioned-document store is not configured"
-            ) as exc_info:
-                await preset_ops.set_preset_version_tags(name="x", version="1", tags=[])
+            with pytest.raises(NotSupportedError, match="versioned-document store is not configured") as exc_info:
+                await set_preset_version_tags(name="x", version="1", tags=[])
             assert exc_info.value.extra["code"] == "versioning-not-configured"
 
     asyncio.run(run())
@@ -151,8 +155,8 @@ def test_save_version_rejected_by_write_validator_400(versioning_pg) -> None:
             instance.app.presets.register_write_validator("weather", validator)
             await _create("w", fixed_kwargs={"units": "v"})
             issues.append("save rejected")
-            with pytest.raises(preset_ops.BadRequestError) as exc_info:
-                await preset_ops.save_version(
+            with pytest.raises(BadRequestError) as exc_info:
+                await save_version(
                     name="w",
                     fixed_kwargs={"units": "z"},
                 )
@@ -173,7 +177,7 @@ def test_save_version_write_validator_sees_the_state_binding(versioning_pg, monk
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             binding = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".x"))])
-            await preset_ops.create_preset(
+            await create_preset(
                 name="wv",
                 base_tool="weather",
                 description="d",
@@ -190,7 +194,7 @@ def test_save_version_write_validator_sees_the_state_binding(versioning_pg, monk
                 return []
 
             instance.app.presets.register_write_validator("weather", validator)
-            await preset_ops.save_version(
+            await save_version(
                 name="wv",
                 fixed_kwargs={"units": "z"},
             )
@@ -211,13 +215,13 @@ def test_rollback_rejected_by_write_validator_400(versioning_pg) -> None:
 
             instance.app.presets.register_write_validator("weather", validator)
             await _create("w", fixed_kwargs={"units": "v"})
-            await preset_ops.save_version(
+            await save_version(
                 name="w",
                 fixed_kwargs={"units": "z"},
             )
             issues.append("rollback rejected")
-            with pytest.raises(preset_ops.BadRequestError) as exc_info:
-                await preset_ops.rollback_preset(name="w", version=1)
+            with pytest.raises(BadRequestError) as exc_info:
+                await rollback_preset(name="w", version=1)
             assert exc_info.value.message == "rollback rejected"
 
     asyncio.run(run())
@@ -227,8 +231,8 @@ def test_save_version_refuses_an_empty_combo_by_the_body_rule(versioning_pg) -> 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("s", fixed_kwargs={"units": "v"})
-            with pytest.raises(preset_ops.BadRequestError) as caught:
-                await preset_ops.save_version(
+            with pytest.raises(BadRequestError) as caught:
+                await save_version(
                     name="s",
                     extensions=[["exta"], []],
                 )
@@ -245,8 +249,8 @@ def test_save_version_refuses_an_explicit_blank_description_by_the_body_rule(ver
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("s", fixed_kwargs={"units": "v"})
-            with pytest.raises(preset_ops.BadRequestError) as caught:
-                await preset_ops.save_version(
+            with pytest.raises(BadRequestError) as caught:
+                await save_version(
                     name="s",
                     description="",
                 )
@@ -262,7 +266,7 @@ def test_rollback_refuses_a_stored_version_with_a_blank_description_by_the_body_
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("r", fixed_kwargs={"units": "v"})
-            await preset_ops.save_version(
+            await save_version(
                 name="r",
                 fixed_kwargs={"units": "w"},
             )
@@ -274,8 +278,8 @@ def test_rollback_refuses_a_stored_version_with_a_blank_description_by_the_body_
                 return SimpleNamespace(body={**row.body, "description": ""})
 
             monkeypatch.setattr(type(instance.app.presets.store), "get_version", blank)
-            with pytest.raises(preset_ops.BadRequestError) as caught:
-                await preset_ops.rollback_preset(name="r", version=1)
+            with pytest.raises(BadRequestError) as caught:
+                await rollback_preset(name="r", version=1)
             assert caught.value.message == "a preset description must not be empty"
             assert (await instance.app.presets.store.get_preset("r")).active_version == 2
 
@@ -292,13 +296,13 @@ def test_every_write_door_names_the_preset_to_its_write_validator(versioning_pg)
                 return []
 
             instance.app.presets.register_write_validator("weather", validator)
-            await preset_ops.validate_preset(name="w", base_tool="weather", fixed_kwargs={"units": "draft"})
+            await validate_preset(name="w", base_tool="weather", fixed_kwargs={"units": "draft"})
             await _create("w", fixed_kwargs={"units": "v"})
-            await preset_ops.save_version(
+            await save_version(
                 name="w",
                 fixed_kwargs={"units": "z"},
             )
-            await preset_ops.rollback_preset(name="w", version=1)
+            await rollback_preset(name="w", version=1)
             assert seen == [("w", "draft"), ("w", "v"), ("w", "z"), ("w", "v")]
 
     asyncio.run(run())
@@ -315,9 +319,9 @@ def test_the_write_validator_judges_in_the_view_of_the_preset_s_owner(versioning
             instance.app.presets.register_write_validator("weather", validator)
             with bound_caller_identity("alice"):
                 await _create("w", fixed_kwargs={"units": "v"})
-                await preset_ops.save_version(name="w", fixed_kwargs={"units": "z"})
+                await save_version(name="w", fixed_kwargs={"units": "z"})
             async with bind_internal_identity():
-                await preset_ops.save_version(name="w", fixed_kwargs={"units": "y"})
+                await save_version(name="w", fixed_kwargs={"units": "y"})
             with bound_caller_identity("bob"), pytest.raises(JqProgramError, match="whose/0 is not defined"):
                 await _create("b", fixed_kwargs={"units": "v"})
 
@@ -330,13 +334,13 @@ def test_an_unknown_fixed_name_beside_an_input_schema_is_a_400_at_every_write(ve
             authored = {"input_schema": {"type": "object"}, "input_map": "{city: .city}"}
             named = "fixed_kwargs names no argument of base tool 'weather': nope"
             draft = {"name": "w", "base_tool": "weather", "description": "d", "fixed_kwargs": {"nope": 1}}
-            verdict = await preset_ops.validate_preset(**draft, **authored)
+            verdict = await validate_preset(**draft, **authored)
             assert named in str(verdict)
-            with pytest.raises(preset_ops.BadRequestError, match=named):
-                await preset_ops.create_preset(**draft, extensions=[], output_schema=None, **authored)
+            with pytest.raises(BadRequestError, match=named):
+                await create_preset(**draft, extensions=[], output_schema=None, **authored)
             await _create("w")
-            with pytest.raises(preset_ops.BadRequestError, match=named):
-                await preset_ops.save_version(name="w", fixed_kwargs={"nope": 1}, **authored)
+            with pytest.raises(BadRequestError, match=named):
+                await save_version(name="w", fixed_kwargs={"nope": 1}, **authored)
 
     asyncio.run(run())
 
@@ -348,8 +352,8 @@ async def _leave_a_display_row_of_an_earlier_preset() -> None:
     """Leave the row of ``p_exta`` behind: the save drops the branch, so the delete has no branch to clear it for."""
     await _create("p", extensions=[["exta"]])
     await instance.app.tool_meta.store.merge_meta("p_exta", patch={"display_name": "Old label", "hidden": True})
-    await preset_ops.save_version(name="p", extensions=[])
-    await preset_ops.delete_preset(name="p")
+    await save_version(name="p", extensions=[])
+    await delete_preset(name="p")
     assert await instance.app.tool_meta.store.get_meta("p_exta") is not None
 
 
@@ -361,7 +365,7 @@ def test_a_save_that_adds_a_branch_starts_it_with_no_display_row_of_an_earlier_p
             await _create("p")
             await meta.merge_meta("p", patch={"display_name": "Mine"})
 
-            await preset_ops.save_version(name="p", extensions=[["exta"]])
+            await save_version(name="p", extensions=[["exta"]])
 
             assert await meta.get_meta("p_exta") is None
             assert await instance.app.tools.has_tool("p_exta")
@@ -379,10 +383,10 @@ def test_a_rollback_that_adds_a_branch_starts_it_with_no_display_row_of_an_earli
             await _leave_a_display_row_of_an_earlier_preset()
             # The version with the branch was written under another name, so no write of ``p`` cleared the row.
             await _create("o", extensions=[["exta"]])
-            await preset_ops.save_version(name="o", extensions=[])
-            await preset_ops.rename_preset(name="o", new_name="p")
+            await save_version(name="o", extensions=[])
+            await rename_preset(name="o", new_name="p")
 
-            await preset_ops.rollback_preset(name="p", version=1)
+            await rollback_preset(name="p", version=1)
 
             assert await instance.app.tool_meta.store.get_meta("p_exta") is None
             assert await instance.app.tools.has_tool("p_exta")
@@ -401,13 +405,13 @@ def test_the_conversions_are_carried_replaced_cleared_and_rolled_back(versioning
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("p", conversions=[_PDF_TO_TEXT])
-            await preset_ops.save_version(name="p", description="new")
+            await save_version(name="p", description="new")
             assert await _active_conversions("p") == [_PDF_TO_TEXT]
-            await preset_ops.save_version(name="p", conversions=[_CSV_TO_TEXT])
+            await save_version(name="p", conversions=[_CSV_TO_TEXT])
             assert await _active_conversions("p") == [_CSV_TO_TEXT]
-            await preset_ops.save_version(name="p", conversions=[])
+            await save_version(name="p", conversions=[])
             assert await _active_conversions("p") == []
-            await preset_ops.rollback_preset(name="p", version=1)
+            await rollback_preset(name="p", version=1)
             assert await _active_conversions("p") == [_PDF_TO_TEXT]
 
     asyncio.run(run())
@@ -417,10 +421,10 @@ def test_every_version_read_gives_the_conversions_as_a_list(versioning_pg) -> No
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("p")
-            saved = await preset_ops.save_version(name="p", conversions=[_PDF_TO_TEXT])
+            saved = await save_version(name="p", conversions=[_PDF_TO_TEXT])
             assert saved["body"]["conversions"] == [_PDF_TO_TEXT.model_dump()]
-            assert (await preset_ops.get_version(name="p", version="1"))["body"]["conversions"] == []
-            rows = {row["version"]: row["body"]["conversions"] for row in await preset_ops.list_versions(name="p")}
+            assert (await get_version(name="p", version="1"))["body"]["conversions"] == []
+            rows = {row["version"]: row["body"]["conversions"] for row in await list_versions(name="p")}
             assert rows == {1: [], 2: [_PDF_TO_TEXT.model_dump()]}
 
     asyncio.run(run())
@@ -430,11 +434,11 @@ def test_a_save_and_a_rollback_refuse_two_lines_of_one_from_format(versioning_pg
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("p")
-            with pytest.raises(preset_ops.BadRequestError) as caught:
-                await preset_ops.save_version(name="p", conversions=_PDF_TWICE)
+            with pytest.raises(BadRequestError) as caught:
+                await save_version(name="p", conversions=_PDF_TWICE)
             assert caught.value.message == _TWICE_REFUSED
 
-            await preset_ops.save_version(name="p", description="new")
+            await save_version(name="p", description="new")
             real_get_version = instance.app.presets.store.get_version
 
             async def twice(self, name, version):
@@ -442,8 +446,8 @@ def test_a_save_and_a_rollback_refuse_two_lines_of_one_from_format(versioning_pg
                 return SimpleNamespace(body={**row.body, "conversions": [line.model_dump() for line in _PDF_TWICE]})
 
             monkeypatch.setattr(type(instance.app.presets.store), "get_version", twice)
-            with pytest.raises(preset_ops.BadRequestError) as caught:
-                await preset_ops.rollback_preset(name="p", version=1)
+            with pytest.raises(BadRequestError) as caught:
+                await rollback_preset(name="p", version=1)
             assert caught.value.message == _TWICE_REFUSED
             assert (await instance.app.presets.store.get_preset("p")).active_version == 2
 

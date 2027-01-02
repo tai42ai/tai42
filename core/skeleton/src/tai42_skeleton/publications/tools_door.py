@@ -23,7 +23,7 @@ from tai42_skeleton.operations.adapter import read_json_object
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError, PermissionDeniedError
 from tai42_skeleton.publications.doors import PUBLISHED_TOOLS_DOOR
 from tai42_skeleton.states.api_context import live_door_scope
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError, typed_answer
 

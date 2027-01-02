@@ -8,9 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.sandbox.models import PreparedEnvironmentPackages
 from tai42_contract.sessions.stored_folder import StoredFolder
-from tai42_contract.tools.retry import RetryLevel, ToolRetry
 
 #: The versioned-document store's kind of a template.
 AGENT_TEMPLATE_DOCUMENT_KIND: Final = "agent"

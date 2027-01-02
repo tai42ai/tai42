@@ -25,7 +25,7 @@ from tests._lifecycle_handlers import keep_lifecycle_handlers
 from tai42_skeleton.app import epoch_build
 from tai42_skeleton.app.applied_env import apply_stored_env
 from tai42_skeleton.app.build import register_cli_process_state
-from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.bus.models import WorkerKind
 from tai42_skeleton.app.epoch_build import build_and_discard_epoch
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.config.deployment_env import (

@@ -77,7 +77,7 @@ async def list_flows(number: SendingNumber) -> list[FlowSummary]:
     flows: list[FlowSummary] = []
     params: dict[str, str] | None = None
     for _ in range(_MAX_FLOW_LIST_PAGES):
-        response = await graph_call(number, url, method="get", params=params)
+        response = await graph_call(number, url, asked="the flow list", method="get", params=params)
         page, after = _flow_list_page(parse_json(response))
         flows.extend(page)
         if after is None:
@@ -115,7 +115,7 @@ async def create_flow(
     payload: dict[str, object] = {"name": name, "categories": ["OTHER"], "flow_json": json.dumps(flow_json)}
     if endpoint_uri is not None:
         payload["endpoint_uri"] = endpoint_uri
-    response = await graph_call(number, url, payload)
+    response = await graph_call(number, url, payload, asked="the flow create")
     body = response.json()
     flow_id = body.get("id")
     if not flow_id:
@@ -132,13 +132,13 @@ async def set_business_public_key(phone_number_id: str, public_key_pem: str, *, 
     nowhere. Raises ``ChannelDeliveryError`` on the ``send_request`` failure modes.
     """
     url = f"{whatsapp_settings().api_base_url}/{phone_number_id}/whatsapp_business_encryption"
-    await send_request(url, {"business_public_key": public_key_pem}, access_token=access_token)
+    await send_request(url, {"business_public_key": public_key_pem}, asked="the forms key", access_token=access_token)
 
 
 async def publish_flow(number: SendingNumber, flow_id: str) -> None:
     """Publish a draft Flow so it can be sent; POST ``{api}/{flow_id}/publish``."""
     url = f"{whatsapp_settings().api_base_url}/{flow_id}/publish"
-    await graph_call(number, url, {})
+    await graph_call(number, url, {}, asked="the flow publish")
 
 
 async def delete_flow(number: SendingNumber, flow_id: str) -> None:
@@ -150,4 +150,4 @@ async def delete_flow(number: SendingNumber, flow_id: str) -> None:
     every builder; the caller decides what the failure means for its step.
     """
     url = f"{whatsapp_settings().api_base_url}/{flow_id}"
-    await graph_call(number, url, method="delete")
+    await graph_call(number, url, asked="the flow delete", method="delete")

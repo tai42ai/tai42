@@ -8,8 +8,9 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton.operations import ValidationRejectedError, state_templates
+from tai42_skeleton.operations import state_templates
 from tai42_skeleton.operations import states as ops
+from tai42_skeleton.operations.errors import ValidationRejectedError
 
 _SENT = "secret-value"
 

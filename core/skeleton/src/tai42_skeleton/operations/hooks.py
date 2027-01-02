@@ -60,10 +60,10 @@ from tai42_contract.hooks import (
 )
 from tai42_contract.interactions.door_contract import PARKED_VARIABLE_ANNOTATION, RESUME_EXPR_RETURNS
 from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
-from tai42_contract.tools import RetryLevel, ToolRetry
 from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.hooks.cache import get_hooks_manager
@@ -73,12 +73,12 @@ from tai42_skeleton.hooks.runs.metrics import hook_run_metrics
 from tai42_skeleton.hooks.runs.models import HookRun, HookRunsCursor
 from tai42_skeleton.hooks.runs.spawn import spawn_attempt
 from tai42_skeleton.hooks.trigger_auth import webhook_trigger_auth
-from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
 from tai42_skeleton.operations._paging import PageCursor, page_limit, page_size_field, read_cursor
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.definition_door import definition_door
-from tai42_skeleton.operations.errors import ConflictError, OperationFailedError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, OperationFailedError
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
     SharedRecordView,
@@ -105,7 +105,8 @@ from tai42_skeleton.operations.response_models.hooks import (
     TopicVerifierView,
 )
 from tai42_skeleton.operations.response_models.shared import StringListResponse
-from tai42_skeleton.ownership import owners_write, records_in_reach
+from tai42_skeleton.ownership.check import records_in_reach
+from tai42_skeleton.ownership.owner_write import owners_write
 from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 logger = logging.getLogger(__name__)

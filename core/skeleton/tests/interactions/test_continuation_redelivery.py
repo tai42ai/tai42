@@ -22,7 +22,6 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_SUCCEEDED,
     AnswerFormat,
     ChainedResume,
-    DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
     ParkRunTakenDownError,
@@ -32,6 +31,7 @@ from tai42_contract.interactions import (
     SuspendedInteraction,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_contract.tools import DeliveryAddress
 from tai42_kit.interactions.park_index import DriveInProgressError, Waiter
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 

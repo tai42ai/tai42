@@ -43,7 +43,6 @@ from tai42_contract.errors import CompletionOwedError, OperationError
 from tai42_contract.template import TemplatedText
 from tests._route_door import TEST_ROUTES_DOOR
 
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import policy_version, principal_lifecycle
 from tai42_skeleton.access_control.owed_completions import (
     EnforcementNotRefreshedError,
@@ -53,17 +52,17 @@ from tai42_skeleton.access_control.owed_completions import (
 from tai42_skeleton.access_control.principal_lifecycle import SkeletonAccountsAdminServices
 from tai42_skeleton.access_control.role_surface import seed_default_roles
 from tai42_skeleton.app.route_registry.scan import _SpecApp
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations import member_actions as member_actions_ops
+from tai42_skeleton.operations import members as members_ops
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
     ValidationRejectedError,
-    operation_metadata_of,
-    register_operation_route,
 )
-from tai42_skeleton.operations import member_actions as member_actions_ops
-from tai42_skeleton.operations import members as members_ops
 from tai42_skeleton.operations.member_actions import (
     _decode_action_key,
     _decode_handle,
@@ -71,6 +70,7 @@ from tai42_skeleton.operations.member_actions import (
     _encode_handle,
 )
 from tai42_skeleton.ownership.owed_completion import PrincipalEndNotCompleteError, PrincipalEndNotToldError
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.resolved_caller import resolve_caller_as_admin, resolve_caller_as_editor
@@ -378,7 +378,7 @@ async def test_invoke_maps_the_providers_contract_error_to_status_never_500(
 
 
 async def test_invoke_unknown_action_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_skeleton.operations import NotFoundError
+    from tai42_skeleton.operations.errors import NotFoundError
 
     resolve_caller_as_admin(monkeypatch, member_actions_ops)
     record_active_auth_provider("neutral", _NeutralActionsProvider(_empty()))

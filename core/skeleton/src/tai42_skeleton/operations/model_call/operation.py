@@ -21,11 +21,12 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_contract.errors import UnavailableError
 from tai42_contract.interactions import get_chained_resume
 from tai42_contract.presets import PresetSpec
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import RetryLevel, ToolRetry
 from tai42_kit.utils.state_context import current_state_context
 
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
@@ -33,7 +34,6 @@ from tai42_skeleton.operations import (
     OperationFailedError,
     UpstreamError,
     ValidationRejectedError,
-    operation,
 )
 from tai42_skeleton.operations.model_call.arguments import read_arguments
 from tai42_skeleton.operations.model_call.composed_tools import composed_tools

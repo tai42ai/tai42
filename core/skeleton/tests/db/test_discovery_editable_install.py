@@ -112,12 +112,12 @@ def editable_probe(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
 
 
 def test_editable_install_chain_is_discovered_by_migrate(monkeypatch: pytest.MonkeyPatch, editable_probe: Path) -> None:
-    from tai42_skeleton.db import installed_plugin_entries
+    from tai42_skeleton.db.discovery import discover_plugin_chains
 
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     reset_all_settings()
 
-    entries = {entry.component: entry for entry in installed_plugin_entries()}
+    entries = {entry.component: entry for entry in discover_plugin_chains().entries}
 
     assert _DIST in entries, sorted(entries)
     assert Path(str(entries[_DIST].migrations_dir)) == editable_probe / "migrations"
@@ -144,10 +144,10 @@ async def test_editable_install_chain_is_checked_by_the_boot_gate(
 def test_editable_install_without_a_packaged_spec_contributes_nothing(
     monkeypatch: pytest.MonkeyPatch, editable_probe: Path
 ) -> None:
-    from tai42_skeleton.db import installed_plugin_entries
+    from tai42_skeleton.db.discovery import discover_plugin_chains
 
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     reset_all_settings()
     (editable_probe / "tai-plugin.yml").unlink()
 
-    assert _DIST not in {entry.component for entry in installed_plugin_entries()}
+    assert _DIST not in {entry.component for entry in discover_plugin_chains().entries}

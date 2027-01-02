@@ -101,7 +101,7 @@ async def test_deleting_every_code_leaves_the_gate_closed(fake_redis: FakeRedis)
 
 
 async def test_list_escapes_a_glob_metachar_identity(fake_redis: FakeRedis):
-    # ``_clean_identity`` admits Redis glob metacharacters; an unescaped ``*`` in the
+    # ``clean_identity`` admits Redis glob metacharacters; an unescaped ``*`` in the
     # SCAN pattern would match every sibling identity's keys. The escape keeps the
     # segment literal, so a ``*`` identity matches only its OWN codes.
     _, star_code = await mint_entry_code("*", None, None)

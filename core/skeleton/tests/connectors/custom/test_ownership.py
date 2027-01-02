@@ -53,7 +53,7 @@ async def run(process_app_bound: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncI
         return {"op": "connector_changed"}
 
     monkeypatch.setattr(fleet, "broadcast", told)
-    async with real_connector_run(monkeypatch, "the record and its client written together") as run:
+    async with real_connector_run("the record and its client written together") as run:
         yield run
 
 
