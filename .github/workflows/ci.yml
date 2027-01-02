@@ -382,7 +382,7 @@ jobs:
       # (extra dev + CI extras, or the PEP 735 dev group by default) applies.
       - run: uv sync --locked --package ${{ matrix.package }} ${{ matrix.sync_extra }}
       - name: Lint
-        uses: tai42ai/tai42-lint/.github/actions/lint@v0.1.0
+        uses: tai42ai/tai42-lint/.github/actions/lint@v0.2.0
         with:
           run: python
           directory: ${{ matrix.dir }}
@@ -732,7 +732,7 @@ jobs:
         working-directory: ${{ matrix.dir }}
         run: pnpm install --frozen-lockfile
       - name: Lint
-        uses: tai42ai/tai42-lint/.github/actions/lint@v0.1.0
+        uses: tai42ai/tai42-lint/.github/actions/lint@v0.2.0
         with:
           run: typescript
           directory: ${{ matrix.dir }}
@@ -784,7 +784,7 @@ jobs:
         # The package's `prepare` script builds it as the workspace installs.
         run: pnpm install --frozen-lockfile
       - name: Lint the e2e workspace
-        uses: tai42ai/tai42-lint/.github/actions/lint@v0.1.0
+        uses: tai42ai/tai42-lint/.github/actions/lint@v0.2.0
         with:
           run: typescript
           directory: e2e
@@ -821,17 +821,17 @@ jobs:
         working-directory: scripts/release-please
         run: node --test
       - name: Lint the root's Python
-        uses: tai42ai/tai42-lint/.github/actions/lint@v0.1.0
+        uses: tai42ai/tai42-lint/.github/actions/lint@v0.2.0
         with:
           run: python
       - name: Lint the repository
         if: ${{ !cancelled() }}
-        uses: tai42ai/tai42-lint/.github/actions/lint@v0.1.0
+        uses: tai42ai/tai42-lint/.github/actions/lint@v0.2.0
         with:
           run: repo
       - name: Lint release-please's scripts
         if: ${{ !cancelled() }}
-        uses: tai42ai/tai42-lint/.github/actions/lint@v0.1.0
+        uses: tai42ai/tai42-lint/.github/actions/lint@v0.2.0
         with:
           run: typescript
           directory: scripts/release-please
@@ -902,7 +902,7 @@ jobs:
       - name: Install the root's lint tools
         run: npm ci
       - name: Lint the root's JavaScript
-        uses: tai42ai/tai42-lint/.github/actions/lint@v0.1.0
+        uses: tai42ai/tai42-lint/.github/actions/lint@v0.2.0
         with:
           run: typescript
 
