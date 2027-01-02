@@ -34,7 +34,7 @@ dependencies = [
     # JSON-over-HTTPS and there is no official Python SDK.
     "httpx>=0.28",
     # Request/Response types of the inbound route handler (imported directly).
-    "starlette>=0.40",
+    "starlette>=1.11.2",
     # SecretStr for the webhook secret / manager bot token and the settings base/config.
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",

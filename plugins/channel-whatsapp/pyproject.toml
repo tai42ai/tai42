@@ -34,7 +34,7 @@ dependencies = [
     # Imported directly (transport error types).
     "httpx>=0.28",
     # The inbound and provisioning routes import it directly (Request/Response handler types).
-    "starlette>=0.40",
+    "starlette>=1.11.2",
     # SecretStr for the credentials and the settings base/config.
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",

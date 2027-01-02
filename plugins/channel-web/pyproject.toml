@@ -31,7 +31,7 @@ dependencies = [
     "tai42-kit[redis]>=45.0,<46",
     # Imported directly: the routes, the stream and the visitor session use its request, response,
     # upload and error types.
-    "starlette>=0.40",
+    "starlette>=1.11.2",
     # BaseModel/field_validator for the request body and the settings base/config.
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",
