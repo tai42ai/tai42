@@ -258,11 +258,10 @@ jobs:
             | {include: .}' <<<"$backends")
           # Members carrying a self-contained pnpm toolchain, gated on the same
           # per-member booleans as the python matrix.
-          # frontend table: name|dir|dist — dist is the committed bundle the
-          # freshness check diffs after a rebuild.
+          # frontend table: name|dir|dist — dist names the committed bundles, apart by
+          # spaces, that the freshness check diffs after a rebuild.
           read -r -d '' FRONTEND <<'EOF' || true
-          channel-web|plugins/channel-web|src/tai42_channel_web/public
-          channel-web|plugins/channel-web|src/tai42_channel_web/studio
+          channel-web|plugins/channel-web|src/tai42_channel_web/public/ src/tai42_channel_web/studio/
           EOF
           frontends='[]'
           while IFS='|' read -r name dir dist; do
@@ -755,8 +754,8 @@ jobs:
           (
             export GIT_INDEX_FILE="$scratch/index"
             git read-tree HEAD
-            git add --all --force -- ${{ matrix.dist }}/
-            git diff --cached --exit-code -- ${{ matrix.dist }}/
+            git add --all --force -- ${{ matrix.dist }}
+            git diff --cached --exit-code -- ${{ matrix.dist }}
           )
 
   # Gate for the npm package the browser suites share. Its tests run Playwright itself
