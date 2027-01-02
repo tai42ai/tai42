@@ -42,6 +42,31 @@ async def test_status_failed_records_failed_loudly_with_the_providers_errors(
     assert any("delivery failure" in record.message for record in caplog.records)
 
 
+_REPORTED = {
+    "code": 131009,
+    "title": "Parameter value is not valid",
+    "message": "typed-by-a-person is not valid",
+    "error_data": {"details": "typed-by-a-person"},
+}
+
+
+@pytest.mark.parametrize("wamid", ["wamid.OUT", None], ids=["a failed message", "a status with no id"])
+async def test_a_reported_failure_names_the_fault_and_not_the_message(
+    handler, stub_app, caplog: pytest.LogCaptureFixture, wamid: str | None
+):
+    payload = status_payload(state="failed")
+    payload["entry"][0]["changes"][0]["value"]["statuses"][0].update(id=wamid, errors=[_REPORTED])
+
+    with caplog.at_level("DEBUG"):
+        result = await handler(signed_request(payload))
+
+    assert result.status_code == 200
+    told = {"code": 131009, "title": "Parameter value is not valid"}
+    assert repr(told) in caplog.text
+    assert "typed-by-a-person" not in caplog.text
+    assert [call["errors"] for call in stub_app.conversations.status_calls] == ([[told]] if wamid else [])
+
+
 async def test_status_sent_is_ignored(handler, stub_app):
     # ``sent`` means Meta's servers accepted the message, not that it reached the device.
     result = await handler(signed_request(status_payload(wamid="wamid.OUT", state="sent")))

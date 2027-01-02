@@ -26,17 +26,17 @@ from tai42_skeleton.connectors.custom.save import GivenCredential, discovered_cr
 from tai42_skeleton.connectors.custom.validation import check_server_url
 from tai42_skeleton.connectors.oauth.client_document import automatic_client_at
 from tai42_skeleton.connectors.providers.registry import written_connector
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations.connector_discovery import discover_or_refuse, probe_or_refuse
+from tai42_skeleton.operations.connector_store_gate import require_connector_store
+from tai42_skeleton.operations.connector_views import connectors_view, one_connector_view, record_connector_view
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
     NotSupportedError,
-    operation,
 )
-from tai42_skeleton.operations.connector_discovery import discover_or_refuse, probe_or_refuse
-from tai42_skeleton.operations.connector_store_gate import require_connector_store
-from tai42_skeleton.operations.connector_views import connectors_view, one_connector_view, record_connector_view
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS, ShareRequest, ShareWith, share_record
 from tai42_skeleton.operations.presets.versions import LEFT_OUT
 from tai42_skeleton.operations.response_models.connectors import (

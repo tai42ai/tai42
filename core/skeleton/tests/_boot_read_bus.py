@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.bus.models import WorkerKind
 
 
 @contextmanager

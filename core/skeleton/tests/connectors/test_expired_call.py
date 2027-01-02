@@ -8,7 +8,7 @@ from typing import Any
 
 import mcp.types
 import pytest
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 from tai42_kit.loop_bound import release_loop_bound_resources
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod

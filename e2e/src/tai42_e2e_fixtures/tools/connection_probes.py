@@ -42,8 +42,8 @@ async def e2e_lapse_connection(connection_id: str) -> dict:
     from dataclasses import replace
     from datetime import UTC, datetime, timedelta
 
-    from tai42_skeleton.connectors.store import token_store
     from tai42_skeleton.connectors.store.persistence import load_connection
+    from tai42_skeleton.connectors.store.redis_pg import token_store
 
     connection = await load_connection(connection_id)
     lapsed = replace(connection, session_expires_at=datetime.now(UTC) - timedelta(seconds=1))

@@ -23,7 +23,8 @@ from tai42_kit.utils.uncancellable_wait import finish_after_failure, finish_thro
 
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.storage_provider import require_storage_provider
-from tai42_skeleton.ownership import check_act, check_principal_act, owners_upsert, records_in_reach
+from tai42_skeleton.ownership.check import check_act, check_principal_act, records_in_reach
+from tai42_skeleton.ownership.owner_write import owners_upsert
 from tai42_skeleton.ownership.standing import owned_writes
 from tai42_skeleton.ownership.transfer_settle import settle_transfers_on
 from tai42_skeleton.storage.configuration_hold import refuse_held_edit, refuse_held_lowering

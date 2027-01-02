@@ -20,7 +20,7 @@ from tai42_contract.states.ownership import StateTemplateOwnership
 from tai42_kit.utils.data.jq_library_provider import bound_view
 
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 if TYPE_CHECKING:
     from tai42_skeleton.states.service.templates import TemplateWrite

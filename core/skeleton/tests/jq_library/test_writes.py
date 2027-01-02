@@ -25,10 +25,10 @@ import tai42_skeleton.operations.state_templates as template_ops
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup.jq_library_section import register_jq_library_backup_section
 from tai42_skeleton.backup.registry import BackupRegistry, import_mode
-from tai42_skeleton.jq_library import library_sources
 from tai42_skeleton.jq_library.holder import library_of
-from tai42_skeleton.operations import ValidationRejectedError
+from tai42_skeleton.jq_library.sources import library_sources
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.operations.errors import ValidationRejectedError
 from tai42_skeleton.operations.jq_library import put_jq_library_files, share_jq_library_file
 from tai42_skeleton.template import NoStorageProviderError
 

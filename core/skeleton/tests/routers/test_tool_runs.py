@@ -26,8 +26,8 @@ from fastmcp.tools import Tool
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import RunTerminalFailed
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import StateContext
-from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
@@ -45,7 +45,7 @@ from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers import tool_runs as router
 from tai42_skeleton.routers import tools as tools_router
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
-from tai42_skeleton.tools.binding import ToolBinding
+from tai42_skeleton.tools.binding.facet import ToolBinding
 
 from .._fakes.caller_identity import bound_caller_identity, bound_request_caller_id, caller_identity, executing_as
 from .._fakes.client_ctx import client_ctx_raising

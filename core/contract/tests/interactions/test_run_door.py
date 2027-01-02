@@ -14,7 +14,6 @@ from tai42_contract.interactions import (
     CallerAskLanding,
     ChainedResume,
     DeferredBinding,
-    DeliveryAddress,
     RunDoor,
     RunFollowUp,
     chained_door,
@@ -32,7 +31,7 @@ from tai42_contract.interactions.run_door_view import current_run_door
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.states import SettledAttach, StateContext, StateSubject
 from tai42_contract.states.context import current_state_context, state_context
-from tai42_contract.tools import RunDelivery, run_delivery
+from tai42_contract.tools import DeliveryAddress, RunDelivery, run_delivery
 
 _ADDRESS = DeliveryAddress(tool="tell", context={"at": "there"})
 _ABOUT = StateContext(door="chat", candidates=None, thread="th", actor="alice")

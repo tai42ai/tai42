@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
-from tai42_kit.utils.data import run_jq_first
+from tai42_kit.utils.data.jq_util import run_jq_first
 
 from tai42_skeleton.access_control.path_canon import canonicalize_path, under_prefix
 from tai42_skeleton.access_control.role_gate import role_reach

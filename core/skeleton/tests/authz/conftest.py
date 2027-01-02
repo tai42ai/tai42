@@ -8,13 +8,13 @@ from contextlib import contextmanager
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response
+from tai42_contract.app.facets.routing import RouteAction
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.access_control.role_surface import EDITOR_JQ
 from tai42_skeleton.app.route_registry.registry import route_registry
-from tai42_skeleton.app.route_registry.route_action import RouteAction
 
 from .._fakes.access_control_gate import set_access_control
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores

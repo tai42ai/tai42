@@ -33904,7 +33904,7 @@
         "type": "object"
       },
       "WorkerListingRow": {
-        "description": "One worker on the fleet listing: the census row plus a server-computed ``stale`` flag.\n\n``stale`` is derived from the SAME bus-owned freshness predicate the ready+fresh expected set\nuses (:func:`~tai42_skeleton.app.bus.presence_fresh` on the row's captured PTTL against the\nserving bus's TTL) — a client never hardcodes a threshold. ``last_op`` is ``null`` until the\nworker has applied one.",
+        "description": "One worker on the fleet listing: the census row plus a server-computed ``stale`` flag.\n\n``stale`` is derived from the SAME bus-owned freshness predicate the ready+fresh expected set\nuses (:func:`~tai42_skeleton.app.bus.models.presence_fresh` on the row's captured PTTL against the\nserving bus's TTL) — a client never hardcodes a threshold. ``last_op`` is ``null`` until the\nworker has applied one.",
         "properties": {
           "beat_at": {
             "title": "Beat At",
@@ -34104,7 +34104,7 @@
   "info": {
     "description": "The operator HTTP surface served under /api/*. The platform's core routes. Plugin routes are published by each plugin.",
     "title": "tai42-skeleton API",
-    "version": "71.0.0"
+    "version": "72.0.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -40284,7 +40284,7 @@
     },
     "/api/config/settings-schema": {
       "get": {
-        "description": "Return every registered settings group with per-field current values.\n\nEach group carries the settings class' field metadata plus a ``value`` per\nfield, resolved as the answering process resolves it. Each layer reads a field under every\nname that sets it: its accepted names, the JSON name of a nested group it is in, and its\ndelimited names. A field the deployment sets on any worker of the fleet, under any such\nname, keeps the deployment's value (its value in this process's env, then the shared\n``TAI_DEFAULT_*`` namespace, then the field default — a stored copy never applies); a\nworker whose deployment does not set it runs that fallback. Every other field resolves from\nthe stored env, then the shared ``TAI_DEFAULT_*`` namespace (process env, then the store),\nthen the field default.\nNested-group reference fields (``env_var == \"\"``) are non-editable and report\n``value: null``. Secret fields report their real value — this authed surface\nround-trips values through the editor; masking is display-side only, never on the wire.\n\nEach field also carries ``value_source`` naming which layer supplied its\nresolved ``value`` so a UI can badge provenance: ``\"deployment\"`` (the field is\nset by the deployment env; it is locked, and a save that sets it is refused),\n``\"stored\"`` (the stored env), ``\"default_namespace\"`` (a ``TAI_DEFAULT_*``\nfallback, from process env or the store), ``\"field_default\"`` (the bare field\ndefault), or ``null`` for a non-editable nested-group reference.\n\nOnly IMPORTED settings classes appear: in a running skeleton the kit,\nskeleton, and manifest-loaded plugin modules — the intended scope.",
+        "description": "Return every registered settings group with per-field current values.\n\nThe groups come in the alphabetical order of their names, without regard to case; groups of one\nname, in the order of their qualified names.\n\nEach group carries the settings class' field metadata plus a ``value`` per\nfield, resolved as the answering process resolves it. Each layer reads a field under every\nname that sets it: its accepted names, the JSON name of a nested group it is in, and its\ndelimited names. A field the deployment sets on any worker of the fleet, under any such\nname, keeps the deployment's value (its value in this process's env, then the shared\n``TAI_DEFAULT_*`` namespace, then the field default — a stored copy never applies); a\nworker whose deployment does not set it runs that fallback. Every other field resolves from\nthe stored env, then the shared ``TAI_DEFAULT_*`` namespace (process env, then the store),\nthen the field default.\nNested-group reference fields (``env_var == \"\"``) are non-editable and report\n``value: null``. Secret fields report their real value — this authed surface\nround-trips values through the editor; masking is display-side only, never on the wire.\n\nEach field also carries ``value_source`` naming which layer supplied its\nresolved ``value`` so a UI can badge provenance: ``\"deployment\"`` (the field is\nset by the deployment env; it is locked, and a save that sets it is refused),\n``\"stored\"`` (the stored env), ``\"default_namespace\"`` (a ``TAI_DEFAULT_*``\nfallback, from process env or the store), ``\"field_default\"`` (the bare field\ndefault), or ``null`` for a non-editable nested-group reference.\n\nOnly IMPORTED settings classes appear: in a running skeleton the kit,\nskeleton, and manifest-loaded plugin modules — the intended scope.",
         "operationId": "get_api_config_settings_schema",
         "responses": {
           "200": {

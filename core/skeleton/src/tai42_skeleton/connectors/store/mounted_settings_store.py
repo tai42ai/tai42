@@ -14,12 +14,9 @@ from psycopg import sql
 from psycopg.types.json import Json
 from pydantic import Field
 from tai42_contract.manifest import ExtensionsConfigMixin, MCPServerOwnSettings
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import component_store_settings
 
-from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.db.reads import skeleton_reading
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 
 class MountedServerSettings(MCPServerOwnSettings, ExtensionsConfigMixin):
@@ -33,10 +30,6 @@ class MountedServerSettings(MCPServerOwnSettings, ExtensionsConfigMixin):
     sub_service: str | None
     include: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
-
-
-def _pool() -> Any:
-    return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
 
 
 async def read_mounted_settings(
@@ -96,7 +89,7 @@ async def write_mounted_settings_on(conn: Any, settings: MountedServerSettings) 
 
 async def write_mounted_settings(settings: MountedServerSettings) -> None:
     """:func:`write_mounted_settings_on` a connection of its own."""
-    async with _pool() as pool, pool.connection() as conn, conn.transaction():
+    async with skeleton_transaction() as conn:
         await write_mounted_settings_on(conn, settings)
 
 
@@ -107,5 +100,5 @@ async def delete_mounted_settings_on(conn: Any, connector_ids: Sequence[str]) ->
 
 async def delete_mounted_settings(connector_ids: Sequence[str]) -> None:
     """:func:`delete_mounted_settings_on` a connection of its own."""
-    async with _pool() as pool, pool.connection() as conn, conn.transaction():
+    async with skeleton_transaction() as conn:
         await delete_mounted_settings_on(conn, connector_ids)

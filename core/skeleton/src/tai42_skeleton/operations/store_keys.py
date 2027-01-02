@@ -7,7 +7,7 @@ from typing import Final
 from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
 from tai42_skeleton.marketplace.skill_files import INSTALLED_SKILLS_DIR_ID
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.storage.own_door_places import OwnDoorPlace
 
 _OWN_DOOR_PLACES: Final = (

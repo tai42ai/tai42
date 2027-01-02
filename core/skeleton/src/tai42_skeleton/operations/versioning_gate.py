@@ -6,7 +6,8 @@ from typing import Final
 
 from tai42_kit.db import component_store_configured
 
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.db.not_configured import not_configured_message
 from tai42_skeleton.operations.errors import NotSupportedError
 
 #: The refusal's machine-readable code.

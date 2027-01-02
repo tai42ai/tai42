@@ -5,7 +5,8 @@ from collections.abc import Callable, Coroutine
 from contextlib import AbstractAsyncContextManager
 from typing import ClassVar
 
-from tai42_kit.clients import PooledClient, advance_client_epoch, client_ctx, current_client_epoch, drain_epoch
+from tai42_kit.client_epoch import advance_client_epoch, current_client_epoch
+from tai42_kit.clients import PooledClient, client_ctx, drain_epoch
 from tai42_kit.clients.base import _shutdown_all_clients
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 

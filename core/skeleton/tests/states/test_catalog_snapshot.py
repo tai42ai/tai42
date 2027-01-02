@@ -18,10 +18,10 @@ from tai42_contract.states.errors import ValueValidationError
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateSubject, StateTemplateDocument, WriteOrigin
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until_blocking
 
-from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import catalog as catalog_mod
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .._fakes.states_gate import set_states_service_gate
 from .conftest import FakeStatesPg

@@ -17,10 +17,10 @@ from tai42_contract.publications import PublicationOwnership, PublicationSetting
 from tai42_contract.versioning import VersionedStoreTransaction
 from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_contract.versioning.models import ActiveVersion, DocumentRecord, DocumentVersion
-from tai42_kit.clients.impl.postgres import read_connection
 from tai42_kit.model_refusals import refusals_text
 
-from tai42_skeleton.db.owned_rows import owned_rows_pool
+from tai42_skeleton.db.owned_rows import require_owned_rows
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.publications.bodies import APP_KIND, read_body, stored_body
 from tai42_skeleton.publications.places import store_place
@@ -29,13 +29,13 @@ from tai42_skeleton.publications.settings_store import (
     PublicationSettingsStore,
     publication_settings_store,
 )
-from tai42_skeleton.versioning import PostgresVersionedStore, versioned_store
 from tai42_skeleton.versioning.restore_checks import (
     BodyReader,
     RestoreChecker,
     register_body_reader,
     register_restore_check,
 )
+from tai42_skeleton.versioning.store import PostgresVersionedStore, versioned_store
 
 PUBLICATION_DOCUMENT_KIND: Final = "publication"
 
@@ -86,7 +86,8 @@ def _record_of(document: DocumentRecord, body: PublicationVersionBody) -> Public
 
 
 async def _rows(query: QueryNoTemplate, params: tuple[object, ...]) -> list[Any]:
-    async with owned_rows_pool("publication store") as pool, read_connection(pool) as conn, conn.cursor() as cur:
+    require_owned_rows("publication store")
+    async with skeleton_reading(None) as conn, conn.cursor() as cur:
         await cur.execute(query, params)
         return await cur.fetchall()
 

@@ -26,7 +26,7 @@ from tai42_contract.connectors.types import CustomConnectorRecord
 from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.app.lifecycle import mcp_probe, mcp_reload
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.connectors import command_requests, fleet, managed_listing, mounted_servers, token_injection

@@ -23,8 +23,10 @@ from tests._fakes.addressing_channels import AddressingChannel
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels.inbound import InboundAnswerOutcome, InboundBridge, handle_inbound_answer
 from tai42_skeleton.hooks import manager_reach
-from tai42_skeleton.interactions import InteractionStore, ask, callback_claim
+from tai42_skeleton.interactions import callback_claim
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.hooks_manager import RecordingHooksManager

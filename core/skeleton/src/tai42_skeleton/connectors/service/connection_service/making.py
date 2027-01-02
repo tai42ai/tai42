@@ -22,8 +22,8 @@ from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.oauth.discovery import same_issuer
 from tai42_skeleton.connectors.providers.registry import ConnectorEntry
 from tai42_skeleton.connectors.runtime.locks import clear_refresh_cooldown, connection_lock
-from tai42_skeleton.connectors.store import token_store
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_record_with_blob
+from tai42_skeleton.connectors.store.redis_pg import token_store
 
 from .letting_go import revoke_grant, vendor_revocation_of
 from .persist import (

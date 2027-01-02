@@ -16,8 +16,8 @@ from tai42_contract.states.models import CompletedOrigin, StateSubject
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
-from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.states.store.migrations import RecordMigration
+from tai42_skeleton.states.store.store import PostgresStatesStore
 from tai42_skeleton.states.store.writes import ProjectedWrite
 
 from .._env_gated_tiers import require_real_pg

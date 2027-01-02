@@ -17,7 +17,7 @@ import pytest
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 from tai42_contract.states import StateContext, SubjectCandidates
 
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions.store import InteractionStore
 
 _IID = "m1"
 _CANDIDATES = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA"})

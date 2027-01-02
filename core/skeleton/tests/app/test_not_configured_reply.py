@@ -14,14 +14,11 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tai42_skeleton.app.error_envelope import install_error_handlers
 from tai42_skeleton.app.route_registry.scan import _SpecApp as SpecApp
 from tai42_skeleton.marketplace.compat import CorePluginBootError
-from tai42_skeleton.operations import (
-    OperationRegistry,
-    operation,
-    operation_metadata_of,
-    register_operation_route,
-)
 from tai42_skeleton.operations._broadcast import FleetBroadcastError, FleetResult
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
 from tai42_skeleton.operations.presets import authoring
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.plugins.registry import StudioPluginError
 
 from .lifecycle._doubles import _Mixin

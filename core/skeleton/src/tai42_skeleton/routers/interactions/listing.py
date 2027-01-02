@@ -6,8 +6,8 @@ from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_page_window, read_query_int
+from tai42_skeleton.operations.adapter import read_page_window, read_query_int, register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.interactions import list_interactions as _list_interactions_op
 from tai42_skeleton.operations.interactions import list_pending_interactions as _list_pending_interactions_op
 from tai42_skeleton.routers.interactions.family_door import API_INTERACTIONS_DOOR

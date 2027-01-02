@@ -11,9 +11,9 @@ from tai42_contract.sessions import AGENT_TEMPLATE_KIND
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError, ConflictError
-from tai42_skeleton.operations import presets as preset_ops
-from tai42_skeleton.operations.presets.ownership import preset_in_flight
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError
+from tai42_skeleton.operations.presets.delete import delete_preset
+from tai42_skeleton.operations.presets.ownership import preset_in_flight, share_preset
 from tai42_skeleton.operations.reference_graph import StoredPresets, kwargs_references
 from tai42_skeleton.sessions.template_reach import template_holding
 from tai42_skeleton.tools.binding.errors import UnreachedToolError
@@ -68,7 +68,7 @@ def test_a_presets_branch_composes_what_its_base_reads_through_a_rebind_too() ->
         await instance.app.preset_manager.reload("planner")
         assert await _composed("planner_exta", _REFS) == [("weather", None)]
         with bound_caller_identity("alice"):
-            await preset_ops.delete_preset(name="planner")
+            await delete_preset(name="planner")
         assert instance.app.tools.tool_refs_extractor("planner_exta") is None
 
     _in_app(body)
@@ -79,7 +79,7 @@ async def _shared_pair() -> None:
     await _preset("alice", "second")
     with bound_caller_identity("alice"):
         await _create("pair", "echo_andthen", fixed_kwargs={"then": "second"})
-        await preset_ops.share_preset("pair", ["bob"])
+        await share_preset("pair", ["bob"])
 
 
 def test_a_shared_preset_over_a_branch_runs_its_owner_s_private_second_tool_for_a_sharee() -> None:
@@ -123,9 +123,9 @@ def test_a_preset_over_a_branch_holds_its_second_tool_against_a_delete() -> None
         assert await (await StoredPresets.read()).compositions_of("second") == {"pair": ["second"]}
         with bound_caller_identity("alice"):
             with pytest.raises(ConflictError, match="preset 'pair' composes 'second'"):
-                await preset_ops.delete_preset(name="second")
-            await preset_ops.delete_preset(name="pair")
-            await preset_ops.delete_preset(name="second")
+                await delete_preset(name="second")
+            await delete_preset(name="pair")
+            await delete_preset(name="second")
 
     _in_app(body)
 

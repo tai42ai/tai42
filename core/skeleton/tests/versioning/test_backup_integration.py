@@ -19,11 +19,9 @@ from typing import Any, Literal
 
 import pytest
 from psycopg import AsyncCursor
-from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents
 from tai42_skeleton.versioning.store import PostgresVersionedStore
@@ -42,11 +40,8 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresVersionedStore, str, str]]:
+async def real_store() -> AsyncIterator[tuple[PostgresVersionedStore, str, str]]:
     require_real_pg("the two-table FK + json")
-    # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory fake;
-    # seeding needs the REAL durable store, so restore the genuine pooled seam.
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     reset_all_settings()
     await apply_platform_chains()
     token = uuid.uuid4().hex[:12]

@@ -27,8 +27,9 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_contract.template import TemplatedText
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object, validate_body
+from tai42_skeleton.operations.adapter import read_json_object, register_operation_route, validate_body
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.templates import clear_templates_cache as _clear_templates_cache_op
 from tai42_skeleton.operations.templates import delete_template as _delete_template_op
 from tai42_skeleton.operations.templates import delete_template_dir as _delete_template_dir_op

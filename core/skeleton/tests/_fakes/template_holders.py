@@ -13,7 +13,7 @@ from tai42_contract.errors import UnavailableError
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import OperationFailedError
+from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 from tai42_skeleton.tools import holder_kinds
 

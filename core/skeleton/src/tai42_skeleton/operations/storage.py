@@ -50,15 +50,15 @@ from tai42_contract.tools import TemplateRef
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus.ops import EvictTemplate
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations._broadcast import broadcast_after_change
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
     OperationFailedError,
-    operation,
 )
-from tai42_skeleton.operations._broadcast import broadcast_after_change
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
     USE_ERRORS,

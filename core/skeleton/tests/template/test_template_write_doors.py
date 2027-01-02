@@ -27,7 +27,7 @@ from tai42_contract.template import TemplatedText, TemplateNotFoundError
 import tai42_skeleton.operations.storage as storage_ops
 import tai42_skeleton.operations.templates as templates_ops
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+from tai42_skeleton.app.bus.models import LocalApplyResult, OpOutcome
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.backup.sections import register_core_sections

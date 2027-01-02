@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 from pydantic import TypeAdapter
-from tai42_contract.tools import RetryLevel, ToolRetry
+from tai42_contract.retry import RetryLevel, ToolRetry
 
 _FIELD_WORDS: Final[str] = TypeAdapter(ToolRetry).json_schema()["description"]
 

@@ -8,9 +8,10 @@ from typing import Any, Final
 from psycopg import sql
 from psycopg.rows import dict_row
 from tai42_contract.sandbox_profiles import SandboxProfile
-from tai42_kit.clients.impl.postgres import read_connection
 
-from tai42_skeleton.db.owned_rows import owned_rows_pool, ownership_column, read_owned_rows, remove_owned_rows
+from tai42_skeleton.db.owned_rows import ownership_column, read_owned_rows, remove_owned_rows, require_owned_rows
+from tai42_skeleton.db.reads import skeleton_reading
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 _STORE: Final = "sandbox profile store"
 
@@ -41,12 +42,13 @@ def _record(row: Mapping[str, Any]) -> SandboxProfile:
 
 async def list_profiles() -> list[SandboxProfile]:
     """Every sandbox profile, in name order; a deployment with no skeleton database holds none."""
-    return [_record(row) for row in await read_owned_rows(_STORE, _LIST)]
+    return [_record(row) for row in await read_owned_rows(_LIST)]
 
 
 async def read_profile(name: str) -> SandboxProfile | None:
     """The sandbox profile ``name``, or ``None`` where none stands."""
-    async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor(row_factory=dict_row) as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_reading(None) as conn, conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(_READ, (name,))
         row = await cur.fetchone()
     return None if row is None else _record(row)
@@ -64,7 +66,8 @@ def _row(profile: SandboxProfile) -> dict[str, Any]:
 
 async def create_profile(profile: SandboxProfile) -> SandboxProfile | None:
     """Store ``profile`` as a new row, its dates the store's; ``None``, nothing written, where its name stands."""
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor(row_factory=dict_row) as cur:
         return await _write(cur, _CREATE, _row(profile))
 
 
@@ -77,7 +80,8 @@ async def edit_profile(name: str, values: Mapping[str, Any]) -> SandboxProfile |
             for column in changed
         ]
     )
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor(row_factory=dict_row) as cur:
         return await _write(
             cur,
             sql.SQL(
@@ -89,20 +93,23 @@ async def edit_profile(name: str, values: Mapping[str, Any]) -> SandboxProfile |
 
 async def replace_profile(profile: SandboxProfile) -> None:
     """Write ``profile`` whole under its name, over the row that stands there, whose ``created_at`` it keeps."""
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor(row_factory=dict_row) as cur:
         await _write(cur, _REPLACE, _row(profile))
 
 
 async def delete_profile(name: str) -> bool:
     """Delete the profile ``name``; returns whether one stood."""
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor() as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await cur.execute("DELETE FROM sandbox_profiles WHERE name = %s", (name,))
         return cur.rowcount > 0
 
 
 async def write_profile_ownership(profile: SandboxProfile) -> bool:
     """Store ``profile``'s ownership fields and nothing else of it; returns whether the profile stands."""
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor() as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await cur.execute(
             "UPDATE sandbox_profiles SET ownership = %s WHERE name = %s", (ownership_column(profile), profile.name)
         )
@@ -111,7 +118,7 @@ async def write_profile_ownership(profile: SandboxProfile) -> bool:
 
 async def remove_profiles_of(owner: str, names: Sequence[str]) -> list[str]:
     """Delete each of ``names`` that is ``owner``'s; returns the names no sandbox profile stands under after it."""
-    return await remove_owned_rows(_STORE, "sandbox_profiles", owner, names)
+    return await remove_owned_rows("sandbox_profiles", owner, names)
 
 
 __all__ = [

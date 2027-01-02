@@ -21,7 +21,6 @@ from tai42_kit.utils.data.jq_errors import (
     JqNoOutputError,
     JqProgramError,
 )
-from tai42_kit.utils.data.jq_util import current_user, current_user_of_record, run_jq_bounded, run_jq_first
 from tai42_kit.utils.data.json_schema_util import json_schema_to_pydantic_model
 from tai42_kit.utils.data.mcp_output_util import (
     extract_tool_error,
@@ -58,8 +57,6 @@ __all__ = [
     "SecretArgument",
     "accepts_secrets",
     "build_url",
-    "current_user",
-    "current_user_of_record",
     "dump_manifest",
     "escape_json_pointer_token",
     "extract_tool_error",
@@ -73,8 +70,6 @@ __all__ = [
     "parse_env_marker",
     "parse_manifest_expanded",
     "render_form_text",
-    "run_jq_bounded",
-    "run_jq_first",
     "scalar_leaves",
     "scan_env_marker_refs",
     "snake_to_pascal",

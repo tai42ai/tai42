@@ -19,8 +19,8 @@ from tai42_kit.utils.data import JqBudgetExceededError
 
 from tai42_skeleton.operations.errors import ValidationRejectedError
 from tai42_skeleton.operations.states_door import states_door
-from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import reconcile as reconcile_mod
+from tai42_skeleton.states.service.service import StatesService
 
 from .._fakes.stored_programs import install_stored_programs
 from .._textless_errors import textless_errors

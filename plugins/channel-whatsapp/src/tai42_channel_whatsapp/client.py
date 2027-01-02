@@ -23,7 +23,6 @@ from __future__ import annotations
 import re
 from typing import Any, NamedTuple
 
-from pydantic import ValidationError
 from tai42_contract.channels import (
     ChannelDeliveryError,
     ChannelInputError,
@@ -32,14 +31,14 @@ from tai42_contract.channels import (
 )
 from tai42_contract.interactions.models import MediaItem, MediaKind
 
-from tai42_channel_whatsapp.channel.template_params import (
+from tai42_channel_whatsapp.connection import SendingNumber, graph_call
+from tai42_channel_whatsapp.graph import GraphRefusedError
+from tai42_channel_whatsapp.settings import whatsapp_settings
+from tai42_channel_whatsapp.template_params import (
     QuickReplyButtonParam,
     TemplateButtonParam,
     parse_template_parameters,
 )
-from tai42_channel_whatsapp.connection import SendingNumber, graph_call
-from tai42_channel_whatsapp.graph import GraphRefusedError
-from tai42_channel_whatsapp.settings import whatsapp_settings
 
 # Meta's ``error.code`` for a request with an invalid parameter value.
 _INVALID_VALUE_CODE = 131009
@@ -90,7 +89,12 @@ async def _post(number: SendingNumber, to: str, payload: dict[str, object]) -> S
     """
     url = f"{whatsapp_settings().api_base_url}/{number.phone_number_id}/messages"
     addressee, echoed = ("recipient", "user_id") if is_vendor_id(to) else ("to", "wa_id")
-    response = await graph_call(number, url, {"messaging_product": "whatsapp", addressee: to, **payload})
+    response = await graph_call(
+        number,
+        url,
+        {"messaging_product": "whatsapp", addressee: to, **payload},
+        asked=f"the {payload['type']} message",
+    )
     body = response.json()
     messages = body.get("messages") or []
     if not messages or not messages[0].get("id"):
@@ -110,7 +114,12 @@ async def _post_receipt(number: SendingNumber, wamid: str, extra: dict[str, obje
     :func:`_post`, which demands a message id, does not serve here.
     """
     url = f"{whatsapp_settings().api_base_url}/{number.phone_number_id}/messages"
-    await graph_call(number, url, {"messaging_product": "whatsapp", "status": "read", "message_id": wamid, **extra})
+    await graph_call(
+        number,
+        url,
+        {"messaging_product": "whatsapp", "status": "read", "message_id": wamid, **extra},
+        asked="the read receipt",
+    )
 
 
 async def mark_read(number: SendingNumber, wamid: str) -> None:
@@ -323,7 +332,7 @@ def _template_header_component(header: MediaItem) -> dict[str, Any]:
     """The template ``header`` component for a media header argument, per the template-message API.
 
     A single parameter typed by the header's kind — an ``image``, ``video`` or ``document``, the
-    kinds :class:`~tai42_channel_whatsapp.channel.template_params.WhatsAppTemplateParameters`
+    kinds :class:`~tai42_channel_whatsapp.template_params.WhatsAppTemplateParameters`
     admits — carrying the media link (a ``document`` may add a ``filename``).
     """
     kind = header.kind.value
@@ -358,7 +367,7 @@ async def send_template(number: SendingNumber, to: str, template: ChannelTemplat
     """Send a pre-approved template message; return its :class:`SentMessage`.
 
     The template's opaque ``parameters`` are parsed into this channel's own
-    :class:`~tai42_channel_whatsapp.channel.template_params.WhatsAppTemplateParameters` (raising
+    :class:`~tai42_channel_whatsapp.template_params.WhatsAppTemplateParameters` (raising
     ``ChannelInputError`` on a shape this channel could not map) and mapped onto the Cloud API
     template-message ``components`` array: a ``header`` component for ``header_media``
     (image/video/document), a ``body`` component whose ordered ``text`` parameters fill the body
@@ -368,8 +377,8 @@ async def send_template(number: SendingNumber, to: str, template: ChannelTemplat
     """
     try:
         params = parse_template_parameters(template.parameters)
-    except (ValidationError, ValueError) as exc:
-        raise ChannelInputError(f"WhatsApp template parameters are not renderable: {exc}") from exc
+    except ValueError as exc:
+        raise ChannelInputError(f"WhatsApp template {template.name!r} parameters are not renderable: {exc}") from exc
     components: list[dict[str, Any]] = []
     if params.header_media is not None:
         components.append(_template_header_component(params.header_media))

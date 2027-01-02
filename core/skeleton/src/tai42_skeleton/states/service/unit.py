@@ -43,14 +43,14 @@ from contextvars import ContextVar
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states.errors import InvalidPathError, StateNotFoundError
 from tai42_contract.states.models import ApplyResult, StateSubject, UnitCommitResult
 from tai42_contract.states.unit import StateUnitClosedError, StateUnitSaveFailedError
-from tai42_contract.tools import RetryLevel
 from tai42_kit.states.apply import apply_ops as apply_path_ops
 from tai42_kit.states.apply import guard_skip_rows, partition_guarded, validate_ops
 from tai42_kit.states.record_validation import validate_document
-from tai42_kit.utils.data import current_user
+from tai42_kit.utils.data.jq_util import current_user
 from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.states.outbox import enqueue

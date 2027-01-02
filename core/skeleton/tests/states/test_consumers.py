@@ -26,8 +26,8 @@ import tai42_skeleton.states.db as states_db
 from tai42_skeleton.app.facets.tools import ToolsFacet
 from tai42_skeleton.jq_library.callers import library_file_callers, template_file_callers
 from tai42_skeleton.states import consumers
-from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.delete_referees import ToolDeleteRefereeRegistry
 

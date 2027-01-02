@@ -159,6 +159,30 @@ async def test_type_confused_envelope_is_not_5xx(handler, stub_app, fake_redis: 
     assert stub_app.conversations.status_calls == []
 
 
+async def test_an_item_that_is_no_object_is_logged_by_its_place_and_kind_without_its_content(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
+):
+    typed = "typed-by-a-person"
+    value = {"messages": [typed, [typed]], "statuses": [typed]}
+    payload = {
+        "object": "whatsapp_business_account",
+        "entry": [typed, {"id": "B", "changes": [[typed], {"field": "messages", "value": value}]}],
+    }
+
+    with caplog.at_level("WARNING"):
+        result = await handler(signed_request(payload))
+
+    assert result.status_code == 200
+    assert caplog.messages == [
+        "whatsapp entry[0] is not an object but str; skipping",
+        "whatsapp changes[0] of the account B is not an object but list; skipping",
+        "whatsapp statuses[0] is not an object but str; skipping",
+        "whatsapp messages[0] is not an object but str; skipping",
+        "whatsapp messages[1] is not an object but list; skipping",
+    ]
+    assert typed not in "".join(repr(vars(record)) for record in caplog.records)
+
+
 async def test_dict_payload_with_non_list_entry_is_acked(handler, stub_app):
     # A well-signed object payload whose "entry" is not a list carries nothing to
     # act on — 200-acked, no effect.

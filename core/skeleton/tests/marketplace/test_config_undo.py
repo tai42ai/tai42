@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton.app.bus import OpOutcome
+from tai42_skeleton.app.bus.models import OpOutcome
 from tai42_skeleton.app.discarded_build import mark_discarded_build
 from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.marketplace.env_apply import EnvWrite

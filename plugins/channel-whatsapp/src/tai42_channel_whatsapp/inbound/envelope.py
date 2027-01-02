@@ -33,20 +33,26 @@ def iter_values(payload: Any) -> Iterator[WebhookValue]:
     entries = payload.get("entry")
     if not isinstance(entries, list):
         return
-    for entry in entries:
+    for entry_index, entry in enumerate(entries):
         if not isinstance(entry, dict):
-            logger.warning("whatsapp entry is not an object; skipping: %r", entry)
+            logger.warning("whatsapp entry[%d] is not an object but %s; skipping", entry_index, type(entry).__name__)
             continue
         changes = entry.get("changes")
         if not isinstance(changes, list):
             continue
-        for change in changes:
+        account_id = _text(entry.get("id"))
+        for change_index, change in enumerate(changes):
             if not isinstance(change, dict):
-                logger.warning("whatsapp change is not an object; skipping: %r", change)
+                logger.warning(
+                    "whatsapp changes[%d] of the account %s is not an object but %s; skipping",
+                    change_index,
+                    account_id,
+                    type(change).__name__,
+                )
                 continue
             value = change.get("value")
             if isinstance(value, dict):
-                yield WebhookValue(_text(entry.get("id")), _text(change.get("field")), value)
+                yield WebhookValue(account_id, _text(change.get("field")), value)
 
 
 def as_list(value: Any) -> list[Any]:

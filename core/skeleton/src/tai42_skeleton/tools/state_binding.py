@@ -37,8 +37,8 @@ from tai42_contract.states.errors import (
 )
 from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.presets import preset_owner
-from tai42_kit.utils.data import run_jq_first
 from tai42_kit.utils.data.jq_library_provider import bound_view
+from tai42_kit.utils.data.jq_util import run_jq_first
 
 from tai42_skeleton.ownership.standing import acting_owner
 from tai42_skeleton.states.service.unit import current_state_unit

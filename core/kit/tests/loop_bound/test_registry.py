@@ -5,7 +5,7 @@ import asyncio
 
 import pytest
 
-from tai42_kit.clients.base import advance_client_epoch, current_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch, current_client_epoch
 from tai42_kit.loop_bound import (
     LoopRegistryMap,
     ResourceRegistry,

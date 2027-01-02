@@ -73,7 +73,7 @@ def _pair(owner: str | None, from_format: str, to_format: str) -> dict[str, Any]
 
 async def _read(statement: sql.Composed, params: Mapping[str, Any]) -> list[MediaConversionRecord]:
     """The rows ``statement`` selects; a deployment with no skeleton database holds none."""
-    return [MediaConversionRecord.model_validate(row) for row in await read_owned_rows(_STORE, statement, params)]
+    return [MediaConversionRecord.model_validate(row) for row in await read_owned_rows(statement, params)]
 
 
 @asynccontextmanager

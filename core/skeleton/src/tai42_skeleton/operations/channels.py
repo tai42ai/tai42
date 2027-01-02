@@ -14,7 +14,7 @@ from tai42_contract.app import tai42_app
 
 from tai42_skeleton.channels.registry import declared_identity_hint
 from tai42_skeleton.conversations.route_writes import channel_connector_id
-from tai42_skeleton.operations import operation
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.response_models.channels import ChannelListing
 
 

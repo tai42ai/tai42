@@ -23,15 +23,16 @@ from typing import Any
 
 from pydantic import BaseModel
 from tai42_contract.app import tai42_app
-from tai42_contract.app.responses import FanoutSummary
 from tai42_contract.backup import BackupSectionReport
+from tai42_contract.responses import FanoutSummary
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.app.bus.ops import ClearTemplateCache
 from tai42_skeleton.backup.registry import BackupMode, import_mode, take_deferred_imports
-from tai42_skeleton.operations import BadRequestError, operation
 from tai42_skeleton.operations._broadcast import broadcast, fleet_fanout
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.response_models.backup import BackupImportResult, BackupSectionListing
 
 logger = logging.getLogger(__name__)

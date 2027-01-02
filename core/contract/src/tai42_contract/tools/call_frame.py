@@ -14,6 +14,14 @@ copy-on-fork discipline so a nested dispatch and a spawned branch inherit them:
   a receiver-less door). Every nested dispatch, parallel branch, and re-park of
   the run inherits the one identity and the one address.
 
+The address is a :class:`DeliveryAddress`: the tool a driver fires with the FINAL
+answer when a resumed run drives to a clean terminal (not a re-park), so a deferred
+response is delivered out of band, and an opaque routing context that tool reads to
+route the answer back. The ``context`` carries no route/consumer/thread meaning here
+and MUST be JSON-serializable, since a durable resume path round-trips it. The door
+binds it around the run with :func:`set_park_completion`; an address naming no tool
+(the default) means no completion delivery is wired.
+
 The frame has THREE forms:
 
 * PUSH (``continues_chain`` is ``None`` and ``name`` is not ``None``) — push
@@ -47,9 +55,83 @@ from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
-from tai42_contract.interactions.continuation import DeliveryAddress, get_park_completion
+from pydantic import BaseModel, model_validator
+
+# The keys the completion fire itself writes into its payload beside the bound context; a
+# context carrying one of them would be silently overwritten by the fire (or, for ``reply``,
+# reach the address tool as if it were the target's participant-facing text), so it is refused.
+_FIRE_PAYLOAD_KEYS: Final[frozenset[str]] = frozenset({"thread_id", "result", "completion_id", "status", "reply"})
+
+
+class DeliveryAddress(BaseModel, frozen=True, extra="forbid"):
+    """Where a run's deferred final answer is delivered.
+
+    The delivery tool and its opaque routing context; the conversation thread the run belongs to
+    is its door context's. Every field is required, so a stored address that lacks one fails to
+    decode loudly.
+    """
+
+    tool: str | None
+    context: dict[str, Any] | None
+
+    @model_validator(mode="after")
+    def _reserved_keys(self) -> DeliveryAddress:
+        clash = sorted(set(self.context or {}) & _FIRE_PAYLOAD_KEYS)
+        if clash:
+            raise ValueError(f"completion context may not carry the fire payload's own key(s) {clash}")
+        return self
+
+
+_NO_DELIVERY: Final[DeliveryAddress] = DeliveryAddress(tool=None, context=None)
+
+_park_completion: ContextVar[DeliveryAddress] = ContextVar("tai42_park_completion", default=_NO_DELIVERY)
+
+
+def get_park_completion() -> DeliveryAddress:
+    """The :class:`DeliveryAddress` a driver fires with a resumed run's FINAL answer.
+
+    An address naming no tool and no context when no completion delivery is bound
+    (the default, and any code outside a bound run).
+    """
+    return _park_completion.get()
+
+
+def set_park_completion(tool: str | None = None, context: Mapping[str, Any] | None = None) -> Token[DeliveryAddress]:
+    """Bind the current run's completion address and return the reset token.
+
+    ``context`` is an opaque value the delivery tool reads to route the answer. A driver calls
+    this around a run whose deferred final answer must be delivered out of band; ``context`` is
+    treated as fully opaque here and MUST be JSON-serializable. Pass the returned token to
+    :func:`reset_park_completion` to restore the previous value.
+
+    ``tool`` defaults to ``None``: a driver on a run-face that carries no out-of-band
+    delivery still binds a completion (typically to reset a prior binding for the nested
+    run), naming no delivery tool.
+
+    ADDRESS-TOOL CONTRACT: a ``tool`` bound here is an out-of-band delivery ADDRESS that
+    only the platform's delivery ladder may fire. Every such address tool asserts the
+    platform's delivery-fire context at entry — its first statement is
+    ``tai42_app.interactions.assert_delivery_authorized(completion_id)`` on the payload's
+    ``completion_id`` — so a caller naming it directly at the run-tool door or the MCP edge
+    is refused (:class:`~tai42_contract.interactions.ParkDeliveryUnauthorizedError`) before it delivers anything.
+
+    The fire payload carries the fire's own keys beside ``context`` (``thread_id``, ``result``,
+    ``completion_id``, ``status`` and, on a failed fire whose failure carries one, ``reply``);
+    a ``context`` carrying any of them is refused. An address tool bound for a door that shows
+    participant-facing text accepts an optional ``reply``.
+    """
+    address = DeliveryAddress(tool=tool, context=dict(context) if context is not None else None)
+    return _park_completion.set(address)
+
+
+def reset_park_completion(token: Token[DeliveryAddress]) -> None:
+    """Restore the completion continuation to the value captured in ``token``.
+
+    ``token`` comes from the matching :func:`set_park_completion` call.
+    """
+    _park_completion.reset(token)
 
 
 @dataclass(frozen=True, eq=False)
@@ -185,12 +267,16 @@ def tool_call_frame(
 
 
 __all__ = [
+    "DeliveryAddress",
     "NestedDoorFrameError",
     "RunDelivery",
     "current_call_chain",
     "current_extras",
+    "get_park_completion",
     "get_run_delivery",
     "get_run_delivery_id",
+    "reset_park_completion",
     "run_delivery",
+    "set_park_completion",
     "tool_call_frame",
 ]

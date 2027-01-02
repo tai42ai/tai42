@@ -11,8 +11,14 @@ from tai42_contract.errors import UnavailableError
 from tai42_skeleton.channels.capabilities import message_reactor
 from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.conversations.sends import require_sender
-from tai42_skeleton.operations import BadRequestError, NotFoundError, UpstreamError, operation
-from tai42_skeleton.operations.errors import NotSupportedError, translate_channel_refusal
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
+    BadRequestError,
+    NotFoundError,
+    NotSupportedError,
+    UpstreamError,
+    translate_channel_refusal,
+)
 from tai42_skeleton.operations.response_models.conversations import MessageReactionAck
 
 from .backend import _record_not_found, _require_backend, _require_route, _route_record

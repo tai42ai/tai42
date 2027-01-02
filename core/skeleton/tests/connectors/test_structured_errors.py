@@ -12,7 +12,7 @@ from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ConnectorRef
 from tai42_contract.errors import ErrorKind
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
-from tai42_contract.tools import FailureState
+from tai42_contract.retry import FailureState
 
 from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorAuthExpiredError,

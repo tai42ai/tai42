@@ -32,8 +32,8 @@ from copy import deepcopy
 from typing import Any
 
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
-from tai42_kit.utils.data.argument_schema import ArgumentSchema, PlaceReading
 from tai42_kit.utils.data.env_markers import escape_json_pointer_token, is_env_marker, parse_env_marker
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema, PlaceReading
 
 #: The place of a sent value the stored kwargs do not hold; a stored ``None`` is a value.
 _NOT_STORED = object()
@@ -149,7 +149,7 @@ def redact_baked_secrets(fixed_kwargs: dict[str, Any], base_parameters: Mapping[
     ``list_versions``): the stored body and the bind / execute paths keep the real
     value — only the value handed to a read-scoped principal is masked. ``base_parameters``
     is the base tool's input JSON schema; a value it says is a secret
-    (:class:`~tai42_kit.utils.data.argument_schema.ArgumentSchema`) reads as the platform mask
+    (:class:`~tai42_kit.utils.data.json_schema_util.argument_schema.ArgumentSchema`) reads as the platform mask
     (:data:`~tai42_contract.secrets.SECRET_PLACEHOLDER`). One option of a union is enough: a value a
     caller could route to a secret option is never surfaced in the clear.
 

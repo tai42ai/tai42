@@ -32,18 +32,14 @@ from tai42_contract.interactions import (
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, in_virtual_time, poll_until
 
-from tai42_skeleton.interactions import (
-    InteractionStore,
-    InteractionTimeoutError,
-    ask,
-    callback_claim,
-    continuation_due,
-    continuation_frame,
-)
+from tai42_skeleton.interactions import callback_claim, continuation_due, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions.ask.delivery import DELIVERY_FAILED_EVENT_TOPIC
+from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.routers import interactions as router
 

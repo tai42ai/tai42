@@ -35,17 +35,13 @@ from tai42_skeleton.hooks.managers import redis_hooks_manager
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
-from tai42_skeleton.operations import (
-    BadRequestError,
-    NotFoundError,
-    OperationFailedError,
-    OperationRegistry,
-    operation_metadata_of,
-)
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import hooks as hooks_ops
 from tai42_skeleton.operations import trigger_links as trigger_link_ops
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, OperationFailedError
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.tools.programs_attach_guard import hook_holder
 
 from .._fakes.access_control_gate import set_access_control

@@ -322,7 +322,7 @@ async def list_role_versions(name: str) -> dict[str, Any]:
     require_admin(caller)
     from tai42_kit.db import component_store_configured
 
-    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
     if not component_store_configured(SKELETON_COMPONENT):
         return {"versions": [], "audit": []}

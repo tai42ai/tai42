@@ -20,7 +20,7 @@ from tai42_kit.states.schema_rules import validate_schema
 from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.operations.states_door import states_door
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .conftest import FakeStatesPg
 from .fake_service_store import _STATE, _template_doc, fake_store_of

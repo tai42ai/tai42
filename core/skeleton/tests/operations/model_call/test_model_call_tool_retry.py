@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.interactions import RunFailed, SuspendedInteraction
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call

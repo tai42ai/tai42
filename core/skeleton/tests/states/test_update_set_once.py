@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import DeferredBinding, DeliveryAddress, current_deferred_binding
+from tai42_contract.interactions import DeferredBinding, current_deferred_binding
 from tai42_contract.states import (
     AttachBody,
     StateBinding,
@@ -24,12 +24,13 @@ from tai42_contract.states import (
     SubjectCandidates,
 )
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import DeliveryAddress
 
-from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions.delivery_ladder import deliver_run_outcome
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.tools import state_binding
 from tai42_skeleton.tools.door_run import door_run
 from tai42_skeleton.tools.state_binding import apply_binding_updates, run_attaches

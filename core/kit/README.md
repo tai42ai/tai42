@@ -87,7 +87,7 @@ thread runs itself, one job at a time; the backend makes one per job or keeps on
 for job after job. A kept loop outlives client epochs, and nothing runs it between
 jobs: its keeper closes what the retired epochs left on it with
 `close_retired_epochs()` as a job ends, and is told of an epoch's retirement
-(`tai42_kit.clients.epoch_watch`) for the loops no job is running.
+(`tai42_kit.client_epoch`) for the loops no job is running.
 While a job runs, the loop is its thread's current event loop,
 and the thread has none after, as with `asyncio.Runner`. An exception raised into
 the loop by none of its tasks (a pool's time limit from a signal handler) cancels

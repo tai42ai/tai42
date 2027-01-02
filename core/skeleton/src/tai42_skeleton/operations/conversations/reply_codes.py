@@ -6,7 +6,8 @@ from tai42_contract.conversations import CONVERSATION_DOOR_RULE, conversation_do
 
 from tai42_skeleton.channels.registry import declared_reply_texts, resolve_channel
 from tai42_skeleton.conversations.reply_codes import PLATFORM_REPLY_TEXTS
-from tai42_skeleton.operations import BadRequestError, operation
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.reference_check import RegistryReference, assert_references_resolve
 from tai42_skeleton.operations.response_models.conversations import ConversationReplyCodes
 

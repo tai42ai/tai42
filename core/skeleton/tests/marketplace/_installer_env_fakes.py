@@ -16,7 +16,7 @@ from typing import Any, cast
 from tai42_contract.plugins import PluginSpec
 from tests._fakes.plugin_environment_dists import lay_server_requirement
 
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.config.boundary import refuse_dangling_env_markers
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.errors import OrphanEnvWriteError

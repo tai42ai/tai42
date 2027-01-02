@@ -20,12 +20,12 @@ from typing import Any, Literal
 import mcp.types
 from psycopg import AsyncConnection, AsyncCursor, sql
 from psycopg.types.json import Json
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import component_store_configured, component_store_settings
+from tai42_kit.db import component_store_configured
 
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.db.not_configured import not_configured_message
 from tai42_skeleton.db.reads import skeleton_reading
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 type RestoreListingOutcome = Literal["created", "updated", "skipped_existing"]
 
@@ -64,11 +64,6 @@ def _require_configured() -> None:
         raise ListingStoreNotConfiguredError(not_configured_message("managed entry listing store"))
 
 
-def _pool() -> Any:
-    _require_configured()
-    return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
-
-
 @asynccontextmanager
 async def _read_cursor(conn: AsyncConnection[Any] | None) -> AsyncIterator[AsyncCursor[Any]]:
     if conn is None:
@@ -83,7 +78,8 @@ async def _write_cursor(conn: AsyncConnection[Any] | None) -> AsyncIterator[Asyn
         async with conn.cursor() as cur:
             yield cur
         return
-    async with _pool() as pool, pool.connection() as own, own.transaction(), own.cursor() as cur:
+    _require_configured()
+    async with skeleton_transaction() as own, own.cursor() as cur:
         yield cur
 
 

@@ -46,7 +46,7 @@ from tai42_contract.connectors.models import ConnectionRecord, ConnectionState
 from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_contract.connectors.store import StoredConnection
 from tai42_contract.errors import ErrorKind
-from tai42_contract.tools import FailureState
+from tai42_contract.retry import FailureState
 
 from tai42_skeleton.connectors.oauth import authorization, discovery
 from tai42_skeleton.connectors.oauth import client as oauth_client
@@ -60,13 +60,14 @@ from tai42_skeleton.connectors.runtime.locks import (
     refresh_cooldown_active,
 )
 from tai42_skeleton.connectors.session_ttl import session_ttl
-from tai42_skeleton.connectors.store import client_store, token_store
+from tai42_skeleton.connectors.store import client_store
 from tai42_skeleton.connectors.store.persistence import (
     ConnectionNotFoundError,
     load_as_stored,
     sealed_connection,
     session_end,
 )
+from tai42_skeleton.connectors.store.redis_pg import token_store
 
 logger = logging.getLogger(__name__)
 

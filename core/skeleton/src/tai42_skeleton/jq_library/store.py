@@ -12,7 +12,8 @@ from typing import Any, Final
 from pydantic import Field
 from tai42_contract.states.ownership import JqLibraryFileOwnership
 
-from tai42_skeleton.db.owned_rows import owned_rows_pool, ownership_column, read_owned_rows, require_owned_rows
+from tai42_skeleton.db.owned_rows import ownership_column, read_owned_rows, require_owned_rows
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 _STORE: Final = "jq library file store"
 
@@ -30,7 +31,7 @@ def _file(row: Mapping[str, Any]) -> JqLibraryFile:
 
 async def list_library_files() -> list[JqLibraryFile]:
     """Every uploaded file, in key order; a deployment with no skeleton database holds none."""
-    rows = await read_owned_rows(_STORE, "SELECT key, ownership, source FROM jq_library_files ORDER BY key")
+    rows = await read_owned_rows("SELECT key, ownership, source FROM jq_library_files ORDER BY key")
     return [_file(row) for row in rows]
 
 
@@ -41,7 +42,8 @@ def require_library_store() -> None:
 
 async def write_library_files(written: Collection[JqLibraryFile], deleted: Collection[str]) -> None:
     """Delete the rows of the keys ``deleted`` and store each of ``written``, new or in place, in one transaction."""
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         if deleted:
             await cur.execute("DELETE FROM jq_library_files WHERE key = ANY(%s)", (list(deleted),))
         for file in written:
@@ -54,7 +56,8 @@ async def write_library_files(written: Collection[JqLibraryFile], deleted: Colle
 
 async def write_library_file_ownership(file: JqLibraryFile) -> bool:
     """Store ``file``'s ownership fields; returns whether the file stands."""
-    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor() as cur:
+    require_owned_rows(_STORE)
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await cur.execute(
             "UPDATE jq_library_files SET ownership = %s WHERE key = %s", (ownership_column(file), file.key)
         )

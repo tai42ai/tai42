@@ -20,25 +20,26 @@ import asyncio
 import copy
 import fnmatch
 import re
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Final, cast
 
 import pytest
 from psycopg.errors import UniqueViolation
 from redis.exceptions import WatchError
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider
-from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
+from tai42_kit.clients.impl.postgres import Json
 from tai42_kit.clients.impl.postgres_testing import Query, statement_text
-from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
 from .._deployment_settings import turn_default_database_on
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.skeleton_pg import serve_skeleton_pg
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._identity_provider import install_sole_identity_provider
@@ -348,6 +349,18 @@ def fake_app_bound() -> Iterator[_FakeApp]:
 
 # -- Fake Postgres for the access-control policy store -----------------------
 
+
+_TABLES: Final = (
+    "access_control_policies",
+    "access_control_routes",
+    "access_control_principals",
+    "owner_transfers",
+    "principal_ends",
+    "media_conversions",
+    "sessions",
+)
+#: The starts of the statements that take an advisory lock, which name no table.
+_LOCKS: Final = ("SELECT pg_advisory_xact_lock", "SELECT count(pg_advisory_xact_lock(")
 
 _POLICY_USER_UNIQUE = "access_control_policies_user_id_unique"
 
@@ -877,29 +890,15 @@ class FakeAccessControlPg:
 
 
 def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessControlPg) -> FakeAccessControlPg:
-    """Make ``fake`` the Postgres of the access-control store and of the ownership rows it models, each opening
-    replaced in its own module."""
+    """Serve ``fake`` as the access-control tables and the ownership rows it models, the principal guard's own pool
+    among them."""
     import tai42_skeleton.access_control.store as store_module
-    from tai42_skeleton.ownership import end_rows, team_thing_transfer, transfer_rows, transfer_settle
-
-    @asynccontextmanager
-    async def _reading(conn: None) -> AsyncIterator[Any]:
-        async with read_connection(cast("Any", fake)) as own:
-            yield own
-
-    @asynccontextmanager
-    async def _transaction() -> AsyncIterator[Any]:
-        async with fake.connection() as conn, conn.transaction():
-            yield conn
 
     async def _guard_pool(role: str) -> FakeAccessControlPg:
         assert role == store_module.PRINCIPAL_GUARD_ROLE
         return fake
 
-    monkeypatch.setattr(store_module, "skeleton_reading", _reading)
-    for module in (store_module, end_rows, transfer_rows, transfer_settle, team_thing_transfer):
-        monkeypatch.setattr(module, "skeleton_transaction", _transaction)
-    monkeypatch.setattr(store_module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
+    serve_skeleton_pg(monkeypatch, fake, *_TABLES, claims=_LOCKS)
     monkeypatch.setattr(store_module, "dedicated_pool", _guard_pool)
     return fake
 
@@ -1083,10 +1082,10 @@ def store_holding(monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture
 async def seeded_role_store(monkeypatch: pytest.MonkeyPatch, bound_app):
     """The in-memory versioned store holding the seeded default roles, the role caches reset."""
-    import tai42_skeleton.versioning as versioning_module
     from tai42_skeleton.access_control import role_grants as role_grants_module
     from tai42_skeleton.access_control.role_gate import reset_route_index
     from tai42_skeleton.access_control.role_surface import seed_default_roles
+    from tai42_skeleton.versioning import store as versioning_module
 
     from .._fakes.memory_versioned_store import MemoryVersionedStore
 

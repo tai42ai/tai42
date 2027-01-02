@@ -9,15 +9,17 @@ import contextvars
 
 import pytest
 
-from tai42_contract.interactions.continuation import DeliveryAddress, reset_park_completion, set_park_completion
 from tai42_contract.tools import (
+    DeliveryAddress,
     NestedDoorFrameError,
     RunDelivery,
     current_call_chain,
     current_extras,
     get_run_delivery,
     get_run_delivery_id,
+    reset_park_completion,
     run_delivery,
+    set_park_completion,
     tool_call_frame,
 )
 

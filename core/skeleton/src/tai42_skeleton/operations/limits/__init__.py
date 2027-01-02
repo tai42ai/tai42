@@ -9,10 +9,3 @@ of one, or no person for a service principal and the deployment's own. Every sea
 settings through ``effective_limits`` (``effective``); the counted limits' counts are registered
 by their owners (``usage``).
 """
-
-from __future__ import annotations
-
-from importlib import import_module
-
-# The limits operations register at import.
-import_module("tai42_skeleton.operations.limits.doors")

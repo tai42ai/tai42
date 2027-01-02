@@ -18,9 +18,10 @@ from tai42_contract.interactions import (
 from tai42_contract.secrets import SecretValue
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.origin import reset_interaction_origin, set_interaction_origin
+from tai42_skeleton.interactions.store import InteractionStore
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.client_ctx import client_ctx_recording

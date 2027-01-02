@@ -51,11 +51,12 @@ from tai42_skeleton.backup.publication_files_archive import (
 )
 from tai42_skeleton.backup.registry import BackupMode
 from tai42_skeleton.backup.settings import backup_settings
-from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import ParseRefusalError, parse_query, read_json_object
+from tai42_skeleton.operations.adapter import ParseRefusalError, parse_query, read_json_object, register_operation_route
 from tai42_skeleton.operations.backup import _DOCUMENT_VERSION, _registered_section_names
 from tai42_skeleton.operations.backup import import_backup as _import_backup_op
 from tai42_skeleton.operations.backup import list_sections as _list_sections_op
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 
 #: The backup family's door.

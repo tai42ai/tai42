@@ -22,7 +22,7 @@ from tai42_skeleton.config.secret_seal import ResolvedSecretError
 from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError, ConflictError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 from tai42_skeleton.operations.manifest import runtime as runtime_ops
 
 from .._fakes.bus import FakeBus

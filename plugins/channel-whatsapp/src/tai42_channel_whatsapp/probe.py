@@ -16,6 +16,7 @@ async def read_credential(connection: ResolvedConnection) -> str | None:
     try:
         await send_request(
             f"{whatsapp_settings().api_base_url}/{connection.account_identity}",
+            asked="the token's check",
             access_token=connection.credential.fields["access_token"],
             method="get",
             params={"fields": "id"},

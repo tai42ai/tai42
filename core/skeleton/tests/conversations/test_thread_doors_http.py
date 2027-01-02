@@ -26,8 +26,8 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.persons import ConversationPersonStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import route_thread_id
-from tai42_skeleton.operations import operation_metadata_of
 from tai42_skeleton.operations.conversations import get_conversation_thread_mode
+from tai42_skeleton.operations.decorator import operation_metadata_of
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.conversation_operations import resolve_operations_caller, serve_operations_manager

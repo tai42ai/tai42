@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pydantic import BaseModel
-from tai42_kit.utils.data.argument_schema import ArgumentSchema
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema
 
 NO_ARGUMENTS_SCHEMA = ArgumentSchema({"type": "object", "properties": {}})
 

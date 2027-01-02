@@ -29,11 +29,11 @@ from tai42_contract.app import (
     AppStorage,
     AppSubApp,
     AppToolMeta,
+    AppTools,
     AppVersioning,
     AppWebhookVerifiers,
     TaiApp,
 )
-from tai42_contract.tools import AppTools
 
 from tai42_skeleton.app.server import TaiMCP
 

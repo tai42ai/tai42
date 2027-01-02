@@ -18,8 +18,8 @@ from tai42_contract.extensions import ExtensionKind
 from tai42_contract.interactions import FormReactionClosedError, FormReactionHandlerError, FormReactionRequestError
 from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import PresetBody
+from tai42_contract.retry import RetryLevel
 from tai42_contract.storage import ObjectStat, Storage
-from tai42_contract.tools import RetryLevel
 from tai42_contract.versioning import ActiveVersion
 from tai42_kit.settings import reset_all_settings
 from tests._fakes.rebuild import empty_manifest

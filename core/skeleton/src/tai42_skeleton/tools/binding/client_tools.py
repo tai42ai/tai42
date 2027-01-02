@@ -23,12 +23,14 @@ from fastmcp.tools.base import Tool
 from fastmcp.tools.function_tool import FunctionTool
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.interactions import ParkSignal, RunTerminalFailed
-from tai42_contract.tools import ClientTool, ClientToolError, RetryLevel
+from tai42_contract.retry import RetryLevel
+from tai42_contract.tools import ClientTool, ClientToolError
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.llm.models import check_tool_name
 from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.unset import without_unset
 
+from tai42_skeleton.interactions.declined_submit import declined_submit_text
 from tai42_skeleton.operations.errors import ForbiddenError, PermissionDeniedError
 from tai42_skeleton.tools.binding.branch import _BranchBindingMixin
 from tai42_skeleton.tools.binding.client_result import handed_result
@@ -79,7 +81,11 @@ def _tool_failure_error(tool_name: str, exc: Exception) -> ClientToolError:
     if isinstance(exc, RunTerminalFailed):
         return ClientToolError(tool_name, failed_outcome_text(exc.outcome))
     if refusal_words(tool_name, exc) is None:
-        logger.warning("in-process tool %r failed: %s", tool_name, error_text(exc), exc_info=exc)
+        declined = declined_submit_text(exc)
+        if declined is None:
+            logger.warning("in-process tool %r failed: %s", tool_name, error_text(exc), exc_info=exc)
+        else:
+            logger.warning("in-process tool %r failed: %s", tool_name, declined)
     return ClientToolError(tool_name, tool_failure_words(tool_name, exc))
 
 

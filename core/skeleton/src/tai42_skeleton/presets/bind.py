@@ -63,8 +63,9 @@ from tai42_contract.presets import PresetOutputStage
 from tai42_contract.secrets import unwrap_secrets
 from tai42_contract.template import TemplatedText
 from tai42_kit.presets import PresetGoneError, preset_owner
-from tai42_kit.utils.data import JqProgramError, run_jq_first
+from tai42_kit.utils.data import JqProgramError
 from tai42_kit.utils.data.jq_library_provider import bound_view
+from tai42_kit.utils.data.jq_util import run_jq_first
 from tai42_kit.utils.data.json_schema_util import (
     JsonSchemaValidationError,
     validate_against_json_schema,

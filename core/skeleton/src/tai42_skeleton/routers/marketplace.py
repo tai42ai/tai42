@@ -50,7 +50,8 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.marketplace import marketplace_advisories as _marketplace_advisories_op
 from tai42_skeleton.operations.marketplace import marketplace_categories as _marketplace_categories_op
 from tai42_skeleton.operations.marketplace import marketplace_install as _marketplace_install_op

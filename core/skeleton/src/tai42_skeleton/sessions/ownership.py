@@ -13,14 +13,15 @@ from datetime import UTC
 from typing import Final, cast
 
 from psycopg import sql
-from psycopg.abc import QueryNoTemplate
+from psycopg.abc import Params, QueryNoTemplate
 from tai42_contract.ownership import ExistenceQuery, OwnedKindRegistration, OwnedRecord, OwnedRecordRow, OwnerRewrite
 from tai42_contract.sessions import SESSION_KIND, SessionRecord
 from tai42_kit.ownership import records_to_remove
 
 from tai42_skeleton.access_control.user import restricted_identity
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.sessions.expire_now import remove_session_now
-from tai42_skeleton.sessions.store import RECORD_COLUMNS, list_records, record_of, sessions_read
+from tai42_skeleton.sessions.store import RECORD_COLUMNS, list_records, record_of
 
 _NAMED_SQL: Final = sql.SQL("SELECT {columns} FROM sessions WHERE id = ANY(%s) ORDER BY id").format(
     columns=RECORD_COLUMNS
@@ -31,8 +32,8 @@ _OF_OWNERS_SQL: Final = sql.SQL(
 ).format(columns=RECORD_COLUMNS)
 
 
-async def _records(statement: QueryNoTemplate, params: object) -> list[tuple[str, SessionRecord]]:
-    async with sessions_read() as conn:
+async def _records(statement: QueryNoTemplate, params: Params) -> list[tuple[str, SessionRecord]]:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(statement, params)
         return [(record.id, record) for record in (record_of(row) for row in await cursor.fetchall())]
 

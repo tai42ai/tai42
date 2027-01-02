@@ -36,7 +36,7 @@ from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware
 from tai42_skeleton.operations import hooks as hooks_ops
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .._fakes.conversation_operations import serve_operations_manager
 from .._fakes.states_gate import set_states_service_gate

@@ -23,7 +23,6 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_SUCCEEDED,
     AnswerFormat,
     DeferredBinding,
-    DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
     RunFailed,
@@ -37,16 +36,17 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetOutputStage, PresetParkStages, preset_output_failed_outcome
-from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
+from tai42_contract.tools import DeliveryAddress, RunDelivery, run_delivery, tool_call_frame
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import ask, giveup_delivery
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
+from tai42_skeleton.interactions import giveup_delivery
 from tai42_skeleton.interactions.continuation_timing import continuation_due_timing
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.interactions.store import ContinuationDue
 from tai42_skeleton.tools.run_value import ToolResultEncodingError

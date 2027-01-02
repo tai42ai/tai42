@@ -12,9 +12,9 @@ import pytest
 from tai42_contract.agent_kinds import Acknowledged, EngineState, FinalMessage, MessageFinalEvent, SessionRuntime
 from tai42_contract.sessions import SessionInput, SessionOrigin, SessionOriginRecord
 from tai42_contract.states import StateAttach, StateBinding, StateContext, StateUpdate
-from tai42_kit.utils.data import run_jq_first
 from tai42_kit.utils.data.jq_library import NO_LIBRARY
 from tai42_kit.utils.data.jq_library_provider import pinned
+from tai42_kit.utils.data.jq_util import run_jq_first
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY

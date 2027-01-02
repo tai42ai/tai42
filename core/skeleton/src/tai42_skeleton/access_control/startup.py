@@ -123,7 +123,7 @@ async def seed_roles() -> None:
     """
     from tai42_kit.db import component_store_configured
 
-    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
     if not component_store_configured(SKELETON_COMPONENT):
         return
@@ -142,7 +142,7 @@ async def seed_deployment_principal() -> None:
     """
     from tai42_kit.db import component_store_configured
 
-    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
     if not component_store_configured(SKELETON_COMPONENT):
         return
@@ -163,7 +163,7 @@ async def check_route_rows_canonical() -> None:
     from tai42_kit.db import component_store_configured
 
     from tai42_skeleton.access_control import management
-    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
     if not component_store_configured(SKELETON_COMPONENT):
         return

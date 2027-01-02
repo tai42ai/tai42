@@ -12,8 +12,8 @@ from tai42_contract.connectors.store import (
     slot_of,
 )
 
-from tai42_skeleton.connectors.store import token_store
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, sealed_connection
+from tai42_skeleton.connectors.store.redis_pg import token_store
 
 from .letting_go import purge_lapsed_slot_holder
 

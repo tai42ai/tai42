@@ -10,8 +10,9 @@ from typing import Any
 
 import pytest
 from tai42_contract.interactions import SuspendedInteraction
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import StateContext
-from tai42_contract.tools import TOOL_META_PAUSES, RetryLevel
+from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
 

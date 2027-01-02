@@ -18,7 +18,8 @@ from typing import Any, cast
 
 import pytest
 
-from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerBus, WorkerKind, WorkerResult
+from tai42_skeleton.app.bus.models import FleetResult, OpOutcome, WorkerKind, WorkerResult
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.recycle import TIMED_OUT, RecycleError, RecycleReport, RecycleRow, RecycleStop
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, WriterExitScope, writer_exit_scope
 from tai42_skeleton.config.recycle_policy import recycle_decision

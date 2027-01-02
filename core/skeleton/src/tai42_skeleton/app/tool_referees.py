@@ -210,7 +210,7 @@ async def _connector_connections_referee(names: frozenset[str]) -> dict[str, lis
 
     from tai42_skeleton.connectors.custom.store import custom_connectors_ownership
     from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
-    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
     if not component_store_configured(SKELETON_COMPONENT):
         return {}
@@ -234,8 +234,8 @@ async def _shared_connection_referee(names: frozenset[str]) -> dict[str, list[Re
     from tai42_kit.db import component_store_configured
 
     from tai42_skeleton.connectors.providers.registry import get_connector
-    from tai42_skeleton.connectors.store import token_store
-    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.connectors.store.redis_pg import token_store
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
     if not component_store_configured(SKELETON_COMPONENT):
         return {}
@@ -279,7 +279,7 @@ async def _active_agents() -> list[tuple[str, AgentTemplateBody]]:
     """Each agent's name and active version, the only one that holds a name, in name order."""
     from tai42_kit.db import component_store_configured
 
-    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT
     from tai42_skeleton.sessions.template_store import agent_template_store
 
     if not component_store_configured(SKELETON_COMPONENT):
@@ -333,7 +333,7 @@ async def _settings_of_publications() -> list[tuple[str, PublicationSettings]]:
     """Each publication's name and settings, in name order; one with the defaults holds no name and may be absent."""
     from tai42_kit.db import component_store_configured
 
-    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT
     from tai42_skeleton.publications.settings_store import publication_settings_store
 
     if not component_store_configured(SKELETON_COMPONENT):
@@ -453,7 +453,7 @@ async def _states_referee(names: frozenset[str]) -> dict[str, list[ReferenceHold
     from tai42_skeleton.states.db import states_store_configured
     from tai42_skeleton.states.outbox.keys import target_key
     from tai42_skeleton.states.outbox.target_lines import save_under_target_line
-    from tai42_skeleton.states.store import PostgresStatesStore
+    from tai42_skeleton.states.store.store import PostgresStatesStore
 
     if not states_store_configured():
         return {}

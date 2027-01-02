@@ -37,7 +37,7 @@ from tai42_skeleton.operations.errors import BadRequestError, ConflictError, Not
 from tai42_skeleton.operations.sessions.session_files import WorkspaceRead, get_session_file
 from tai42_skeleton.operations.sessions.session_views import reached_session
 from tai42_skeleton.operations.storage_provider import require_storage_provider
-from tai42_skeleton.ownership import records_in_reach
+from tai42_skeleton.ownership.check import records_in_reach
 from tai42_skeleton.publications.bodies import APP_KIND
 from tai42_skeleton.publications.places import app_archive_key, version_file_key
 from tai42_skeleton.sessions.actor.inbox import INBOX

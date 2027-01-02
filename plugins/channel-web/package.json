@@ -19,14 +19,14 @@
     "test": "vitest run --coverage"
   },
   "dependencies": {
-    "@tai42/studio-sdk": "^55.0.0",
+    "@tai42/studio-sdk": "^55.1.1",
     "@tanstack/react-query": "^5.108.7",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@tai42/lint": "0.1.0",
+    "@tai42/lint": "0.2.0",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.15",

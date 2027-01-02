@@ -16,7 +16,7 @@ import jsonschema
 import pytest
 from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError
 
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.manifest import sections as section_ops
 
 from ..._exception_chain import exception_chain

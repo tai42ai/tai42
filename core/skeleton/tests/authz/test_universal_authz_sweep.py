@@ -219,7 +219,8 @@ def _default_projected_names() -> list[str]:
     actually projects (a new leaf op joins the sweep the moment it projects)."""
     from tai42_contract.manifest import ApiToolsConfig
 
-    from tai42_skeleton.operations import operation_registry, project_operations
+    from tai42_skeleton.operations.projection import project_operations
+    from tai42_skeleton.operations.registry import operation_registry
 
     return project_operations(
         SimpleNamespace(tools=ProjectedToolsRecorder()), ApiToolsConfig(enabled=True), registry=operation_registry

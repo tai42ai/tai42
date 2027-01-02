@@ -16,10 +16,10 @@ from tai42_contract.interactions import LocationElement, MediaItem
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.person_thread import newest_person_thread_record
 from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id
-from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations._authority import resolve_caller
 from tai42_skeleton.operations.adapter import validate_body
-from tai42_skeleton.operations.errors import NotSupportedError
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import ThreadMessageAck
 
 from .backend import _require_backend, _require_route, _thread_not_found

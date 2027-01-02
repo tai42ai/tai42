@@ -18,7 +18,7 @@ import asyncio
 import pytest
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.presets.read import get_preset, get_version, list_presets, list_versions
 
 from ..._fakes.projected_tools import projected_operation_tools
 from .conftest import _create, _manifest
@@ -41,13 +41,13 @@ def test_http_reads_return_the_reference_verbatim(versioning_pg) -> None:
             await _create("ref", base_tool="echo", fixed_kwargs={"text": _MARKER})
 
             # get one: the active body carries the marker, not the resolved value.
-            detail = await preset_ops.get_preset(name="ref")
+            detail = await get_preset(name="ref")
             assert detail["fixed_kwargs"] == {"text": _MARKER}
 
             # get a version + list versions: the immutable version body carries the marker.
-            version = await preset_ops.get_version(name="ref", version="1")
+            version = await get_version(name="ref", version="1")
             assert version["body"]["fixed_kwargs"] == {"text": _MARKER}
-            versions = await preset_ops.list_versions(name="ref")
+            versions = await list_versions(name="ref")
             assert [v["body"]["fixed_kwargs"] for v in versions] == [{"text": _MARKER}]
 
             # The resolved value never appears on any read surface.
@@ -62,7 +62,7 @@ def test_list_view_carries_no_kwargs_body(versioning_pg) -> None:
         async with instance.app.app_context(_manifest()):
             await _create("ref", base_tool="echo", fixed_kwargs={"text": _MARKER})
 
-            row = next(r for r in await preset_ops.list_presets() if r["name"] == "ref")
+            row = next(r for r in await list_presets() if r["name"] == "ref")
             # The list view is record metadata only — it never carries the baked
             # ``fixed_kwargs`` body, so neither the marker nor a resolved value rides it.
             assert "fixed_kwargs" not in row
@@ -75,7 +75,7 @@ def test_mcp_projected_reads_return_the_reference_verbatim(versioning_pg) -> Non
     async def run() -> None:
         from tai42_contract.manifest import ApiToolsConfig
 
-        from tai42_skeleton.operations import operation_registry
+        from tai42_skeleton.operations.registry import operation_registry
 
         async with instance.app.app_context(_manifest()):
             await _create("ref", base_tool="echo", fixed_kwargs={"text": _MARKER})

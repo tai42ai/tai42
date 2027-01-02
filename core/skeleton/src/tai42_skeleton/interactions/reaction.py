@@ -52,7 +52,6 @@ from tai42_contract.interactions import (
     FieldChangedEvent,
     FormOption,
     FormReactionClosedError,
-    FormReactionError,
     FormReactionEvent,
     FormReactionHandlerError,
     FormReactionRequestError,
@@ -80,6 +79,7 @@ from tai42_skeleton.conversations.drawn_replies import built_in_text, question_r
 from tai42_skeleton.interactions.answer_check import refused_fields_text as refused_form_text
 from tai42_skeleton.interactions.answer_check import schema_mismatch
 from tai42_skeleton.interactions.continuation_frame import continuation_frame
+from tai42_skeleton.interactions.declined_submit import SubmittedCheckRejectedError
 from tai42_skeleton.interactions.form_shapes import unsent_choices
 from tai42_skeleton.interactions.reaction_failed import ReactionFailureKind, tell_reaction_failed
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
@@ -88,20 +88,6 @@ from tai42_skeleton.interactions.store import InteractionStore
 logger = logging.getLogger(__name__)
 
 _EVENT_ADAPTER: TypeAdapter[FormReactionEvent] = TypeAdapter(FormReactionEvent)
-
-
-class SubmittedCheckRejectedError(FormReactionError):
-    """The form's ``submitted`` reaction returned per-field errors: the answer is refused and the form stays open.
-
-    Carries the handler's ``errors`` map (field name -> message) so the door can surface it. Distinct from
-    :class:`FormReactionHandlerError` (a handler that raised/timed out) — here the handler ran cleanly and
-    DECLINED the submission.
-    """
-
-    def __init__(self, errors: dict[str, Any]) -> None:
-        """Carry the handler's per-field ``errors`` (field name -> message) so the door can surface them."""
-        self.errors = errors
-        super().__init__(f"submission rejected by the form's submitted check: {errors}")
 
 
 class _ReactionDeadlineError(FormReactionHandlerError):
@@ -362,7 +348,7 @@ async def enforce_submitted_check(
     )
     errors = update.get("errors")
     if errors:
-        raise SubmittedCheckRejectedError(errors)
+        raise SubmittedCheckRejectedError(interaction_id, errors)
 
 
 async def react(

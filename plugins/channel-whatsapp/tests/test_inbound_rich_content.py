@@ -697,6 +697,26 @@ async def test_inbound_location_out_of_range_degrades_to_text_only(
     assert call["text"] == "location: 999.0, 2.5"
 
 
+@pytest.mark.parametrize("field", ["name", "address"])
+async def test_a_refused_location_is_logged_by_its_field_without_its_label(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture, field: str
+):
+    typed = "typed-by\na-person"
+    location = {"latitude": 1.5, "longitude": 2.5, field: typed}
+    message = {"id": _WAMID, "from": WA_ID, "type": "location", "location": location}
+    with caplog.at_level("WARNING"):
+        result = await handler(signed_request(_params_envelope(message)))
+
+    assert result.status_code == 200
+    (call,) = stub_app.conversations.accept_calls
+    assert call["location"] is None
+    assert call["text"] == typed
+    assert f"whatsapp inbound location {_WAMID} rejected ({field}: value_error); bridging as text only" in (
+        caplog.messages
+    )
+    assert "typed-by" not in "".join(repr(vars(record)) for record in caplog.records)
+
+
 async def test_inbound_contacts_bridge_names_as_text_and_cards_in_params(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):

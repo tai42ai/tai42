@@ -9,9 +9,9 @@ from __future__ import annotations
 import pytest
 from tai42_contract.states.models import CompletedOrigin
 
-from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.states.store.held_saves import HeldUnderLock
 from tai42_skeleton.states.store.migrations import RecordMigration
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
 from .guarded_writes import redeclare

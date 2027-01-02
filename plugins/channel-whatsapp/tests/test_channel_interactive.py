@@ -4,6 +4,9 @@ read+typing signal."""
 
 from __future__ import annotations
 
+import traceback
+from typing import Any
+
 import pytest
 from tai42_contract.channels import (
     ChannelDeliveryError,
@@ -14,7 +17,6 @@ from tai42_contract.interactions.models import MediaItem, MediaKind
 from tai42_kit.clients.testing import queued_response
 
 from tai42_channel_whatsapp import WhatsAppChannel
-from tai42_channel_whatsapp.channel.template_params import TEMPLATE_BUTTONS_MAX
 from tai42_channel_whatsapp.client import (
     mark_read,
     mark_read_typing,
@@ -29,6 +31,7 @@ from tai42_channel_whatsapp.client import (
     send_video,
 )
 from tai42_channel_whatsapp.connection import SendingNumber
+from tai42_channel_whatsapp.template_params import TEMPLATE_BUTTONS_MAX
 
 from .conftest import _MESSAGES_URL, ALLOWED_A, FakeHttpx, FakeRedis, _accepted
 
@@ -175,6 +178,49 @@ def test_validate_template_rejects_an_unknown_parameter_key():
         WhatsAppChannel().validate_template(
             ChannelTemplate(name="t", language="en_US", parameters={"not_a_whatsapp_field": 1})
         )
+
+
+_TYPED = "typed-by-a-person"
+
+
+@pytest.mark.parametrize(
+    ("parameters", "refusal"),
+    [
+        ({"body_parameters": [_TYPED, " "]}, "body_parameters: Value error, each body parameter must be non-blank"),
+        ({"body_parameters": _TYPED}, "body_parameters: Input should be a valid list"),
+        (
+            {"buttons": [{"kind": "url", "url_parameter": _TYPED * 300}]},
+            "buttons.0.url_parameter: Value error, url button parameter must be at most 4096 characters, got 5100",
+        ),
+        (
+            {"buttons": [{"kind": _TYPED}]},
+            "buttons.0: 'kind' must be one of the expected tags: 'quick_reply', 'url'",
+        ),
+        (
+            {"header_media": {"kind": "image", "url": f"ftp://{_TYPED}"}},
+            "header_media: Value error, image media url must be an absolute https URL or a data:image/* URI",
+        ),
+        ({"not_a_whatsapp_field": _TYPED}, "unknown field not_a_whatsapp_field"),
+    ],
+)
+async def test_refused_template_parameters_are_told_by_field_and_rule_without_the_value(
+    number: SendingNumber,
+    fake_redis: FakeRedis,
+    fake_httpx: FakeHttpx,
+    parameters: dict[str, Any],
+    refusal: str,
+):
+    template = ChannelTemplate(name="status_update", language="en_US", parameters=parameters)
+    with pytest.raises(ValueError, match="invalid WhatsApp template") as at_admission:
+        WhatsAppChannel().validate_template(template)
+    with pytest.raises(ChannelInputError) as at_send:
+        await send_template(number, ALLOWED_A, template)
+
+    assert str(at_admission.value) == f"invalid WhatsApp template parameters for 'status_update': {refusal}"
+    assert str(at_send.value) == f"WhatsApp template 'status_update' parameters are not renderable: {refusal}"
+    for refused in (at_admission.value, at_send.value):
+        assert _TYPED not in "".join(traceback.format_exception(refused))
+    assert fake_httpx.calls == []
 
 
 def test_validate_template_rejects_an_over_cap_button_list():

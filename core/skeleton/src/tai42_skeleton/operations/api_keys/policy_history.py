@@ -11,15 +11,15 @@ from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
     NotSupportedError,
-    operation,
 )
-from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.response_models.api_keys import PolicyRollbackResult
 from tai42_skeleton.operations.response_models.shared import DocumentVersionList
 
@@ -50,7 +50,7 @@ async def list_policy_versions(user_id: str) -> list[dict[str, Any]]:
     # an absent Postgres backend.
     from tai42_kit.db import component_store_configured
 
-    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
     if not component_store_configured(SKELETON_COMPONENT):
         return []
@@ -91,7 +91,7 @@ async def rollback_policy(user_id: str, version: int) -> dict[str, Any]:
     # backend.
     from tai42_kit.db import component_store_configured
 
-    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotFoundError(f"user {user_id!r} has no policy version {version}")

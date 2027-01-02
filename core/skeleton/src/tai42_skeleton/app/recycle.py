@@ -73,10 +73,9 @@ from typing import TYPE_CHECKING, NamedTuple
 from pydantic import BaseModel, Field
 from tai42_kit.utils.error_text import named_error_text
 
-from tai42_skeleton.app.bus import (
+from tai42_skeleton.app.bus.models import (
     TRANSPORT_ERRORS,
     OpOutcome,
-    WorkerBus,
     WorkerKind,
     WorkerResult,
     WorkerRow,
@@ -84,6 +83,7 @@ from tai42_skeleton.app.bus import (
     presence_fresh,
 )
 from tai42_skeleton.app.bus.ops import Recycle, ReloadConfig, recycle_leaving
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.recycle_lives import KindLives, old_life_gone, row_named
 from tai42_skeleton.config.recycle_policy import judge_row
 

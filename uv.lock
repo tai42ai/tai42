@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.13"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -867,14 +867,14 @@ wheels = [
 
 [[package]]
 name = "croniter"
-version = "6.2.4"
+version = "8.0.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "python-dateutil" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/37/57/2e2a65aee2a70483cb28e2b7e15a072d00a523207593b44400d4717bb100/croniter-6.2.4.tar.gz", hash = "sha256:fc124f751b1b04805c2a04b061898b436b45ab2320b045e1e052ea895de65189", size = 166267, upload-time = "2026-07-10T09:52:59.955Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6c/c7/5a95978dad202f9b403a7f7326c609f6502df4a4bfb0cbe99b4e846004ba/croniter-8.0.1.tar.gz", hash = "sha256:87c659e535f9b761726f2d8f116c73f954810d023ea37ba0e95d8b6d5a137b34", size = 165473, upload-time = "2026-12-20T19:50:50.78Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cd/ba/d678e5bd329646ca51d3c92addbc77804e86d21f4b6b6a027218e6abb010/croniter-6.2.4-py3-none-any.whl", hash = "sha256:8ef3d544107a5c05a150a2d78f8bf5a8eb9c5c4d93405a736b824109574e3f4d", size = 46677, upload-time = "2026-07-10T09:52:58.425Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/a4/0762e60c2ea29bb5bc1e10aad800c3d9c025c9456ccf26e3e7303c966ce2/croniter-8.0.1-py3-none-any.whl", hash = "sha256:cabb366b6f8b60d6951de25c0acfc66bb77055c38118de652f34d8c2093c6ae6", size = 75980, upload-time = "2026-12-20T19:50:49.187Z" },
 ]
 
 [[package]]
@@ -5286,14 +5286,14 @@ wheels = [
 
 [[package]]
 name = "starlette"
-version = "1.10.0"
+version = "1.11.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/48/bb/3d8757f21e9a53d9035c9eb039a777047139a16bfdbedfc7a58241c3d914/starlette-1.10.0.tar.gz", hash = "sha256:b8399098d4c1e3522734f7235dc79b1fc967f96cf139c81e0fa30479e0685f9b", size = 2734356, upload-time = "2026-10-24T15:04:12.342Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/91/87/250059077b15ef8892c054aa12a5cf4c7dc9e546c5d91bc07ccfb04c6e56/starlette-1.11.2.tar.gz", hash = "sha256:1b1fea89bb142be4c71d5f5570ad4f113a418c5909c5bb351a69a041a4cd89dc", size = 2752172, upload-time = "2026-12-19T14:19:32.972Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/2e/947cfe02def9371c07cd5bf5b6b61c829e9aecb9904db02a66cfafbc1eec/starlette-1.10.0-py3-none-any.whl", hash = "sha256:478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4", size = 80571, upload-time = "2026-10-24T15:04:10.371Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/c5/fe416a5a1e7666ad242bfe3fc875a3e0bc41636d0dbe55392ea6cabdda36/starlette-1.11.2-py3-none-any.whl", hash = "sha256:90b90d0111f9dee1411d613b4a57efb31e6cd8c3f506efddd5f7b15dd32e1aa1", size = 81601, upload-time = "2026-12-19T14:19:31.431Z" },
 ]
 
 [[package]]
@@ -5328,7 +5328,7 @@ wheels = [
 
 [[package]]
 name = "tai42-accounts-postgres"
-version = "15.0.0"
+version = "15.0.1"
 source = { editable = "plugins/accounts-postgres" }
 dependencies = [
     { name = "argon2-cffi" },
@@ -5362,7 +5362,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-agents"
-version = "23.0.0"
+version = "23.0.1"
 source = { editable = "plugins/agents" }
 dependencies = [
     { name = "pydantic" },
@@ -5400,7 +5400,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-backend-arq"
-version = "19.0.0"
+version = "19.0.1"
 source = { editable = "plugins/backend-arq" }
 dependencies = [
     { name = "arq" },
@@ -5428,7 +5428,7 @@ dev = [
 requires-dist = [
     { name = "arq", specifier = "~=0.28.0" },
     { name = "click", specifier = ">=8" },
-    { name = "croniter", specifier = "~=6.2.2" },
+    { name = "croniter", specifier = "~=8.0.1" },
     { name = "meteorjson", specifier = ">=3.13.0,<4" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-core", specifier = ">=2" },
@@ -5449,7 +5449,7 @@ dev = [
 
 [[package]]
 name = "tai42-backend-celery"
-version = "20.0.0"
+version = "21.0.0"
 source = { editable = "plugins/backend-celery" }
 dependencies = [
     { name = "celery" },
@@ -5506,7 +5506,7 @@ dev = [
 
 [[package]]
 name = "tai42-backend-rq"
-version = "19.0.0"
+version = "19.0.1"
 source = { editable = "plugins/backend-rq" }
 dependencies = [
     { name = "click" },
@@ -5535,7 +5535,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = ">=8" },
-    { name = "croniter", specifier = "~=6.2.2" },
+    { name = "croniter", specifier = "~=8.0.1" },
     { name = "gevent", specifier = "~=26.8.0" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
@@ -5559,7 +5559,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-slack"
-version = "22.0.0"
+version = "22.0.1"
 source = { editable = "plugins/channel-slack" }
 dependencies = [
     { name = "httpx" },
@@ -5588,7 +5588,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "regex", specifier = ">=2026.7.19" },
-    { name = "starlette", specifier = ">=0.40" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
@@ -5606,7 +5606,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-telegram"
-version = "20.0.0"
+version = "20.0.1"
 source = { editable = "plugins/channel-telegram" }
 dependencies = [
     { name = "httpx" },
@@ -5632,7 +5632,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
-    { name = "starlette", specifier = ">=0.40" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
@@ -5649,7 +5649,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-twilio"
-version = "18.0.0"
+version = "18.0.1"
 source = { editable = "plugins/channel-twilio" }
 dependencies = [
     { name = "httpx" },
@@ -5675,7 +5675,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
-    { name = "starlette", specifier = ">=0.40" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
@@ -5692,7 +5692,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-web"
-version = "27.0.1"
+version = "27.0.3"
 source = { editable = "plugins/channel-web" }
 dependencies = [
     { name = "pydantic" },
@@ -5718,7 +5718,7 @@ dev = [
 requires-dist = [
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
-    { name = "starlette", specifier = ">=0.40" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
@@ -5737,7 +5737,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-whatsapp"
-version = "29.0.0"
+version = "30.0.0"
 source = { editable = "plugins/channel-whatsapp" }
 dependencies = [
     { name = "cryptography" },
@@ -5765,7 +5765,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
-    { name = "starlette", specifier = ">=0.40" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
@@ -5782,7 +5782,7 @@ dev = [
 
 [[package]]
 name = "tai42-cli"
-version = "38.0.0"
+version = "39.0.0"
 source = { editable = "core/cli" }
 dependencies = [
     { name = "click" },
@@ -5824,7 +5824,7 @@ provides-extras = ["dev", "api-gate"]
 
 [[package]]
 name = "tai42-contract"
-version = "47.0.0"
+version = "48.0.0"
 source = { editable = "core/contract" }
 dependencies = [
     { name = "pydantic" },
@@ -5851,15 +5851,16 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
     { name = "pytest-socket", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
-    { name = "starlette", marker = "extra == 'dev'", specifier = ">=0.40" },
+    { name = "starlette", marker = "extra == 'dev'", specifier = ">=1.11.2" },
     { name = "tzdata", specifier = ">=2025.2" },
 ]
 provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-e2e"
-version = "48.0.0"
+version = "49.0.0"
 source = { editable = "e2e" }
+default-groups = ["capture", "dev"]
 dependencies = [
     { name = "aiosqlite" },
     { name = "boto3" },
@@ -5979,7 +5980,7 @@ dev = [{ name = "pytest-split", specifier = ">=0.10" }]
 
 [[package]]
 name = "tai42-identity-redis"
-version = "9.0.0"
+version = "9.0.1"
 source = { editable = "plugins/identity-redis" }
 dependencies = [
     { name = "tai42-contract" },
@@ -6011,7 +6012,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-kit"
-version = "45.0.0"
+version = "46.0.0"
 source = { editable = "core/kit" }
 dependencies = [
     { name = "annotated-types" },
@@ -6302,7 +6303,7 @@ wheels = [
 
 [[package]]
 name = "tai42-monitoring-langfuse"
-version = "11.0.0"
+version = "11.0.1"
 source = { editable = "plugins/monitoring-langfuse" }
 dependencies = [
     { name = "httpx" },
@@ -6345,7 +6346,7 @@ dev = [
 
 [[package]]
 name = "tai42-sandbox-docker"
-version = "10.0.0"
+version = "10.0.1"
 source = { editable = "plugins/sandbox-docker" }
 dependencies = [
     { name = "aiodocker" },
@@ -6392,7 +6393,7 @@ dev = [
 
 [[package]]
 name = "tai42-sandbox-local"
-version = "8.0.0"
+version = "8.0.1"
 source = { editable = "plugins/sandbox-local" }
 dependencies = [
     { name = "pydantic" },
@@ -6433,7 +6434,7 @@ dev = [
 
 [[package]]
 name = "tai42-skeleton"
-version = "71.0.0"
+version = "72.0.0"
 source = { editable = "core/skeleton" }
 dependencies = [
     { name = "anyio" },
@@ -6572,7 +6573,7 @@ requires-dist = [
     { name = "redis", specifier = ">=5" },
     { name = "ruamel-yaml", specifier = ">=0.18" },
     { name = "sse-starlette", specifier = ">=3.4.6,<4" },
-    { name = "starlette", specifier = ">=1.7" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "striprtf", marker = "extra == 'files'", specifier = ">=0.0.33" },
     { name = "tabulate", marker = "extra == 'files'", specifier = ">=0.9" },
     { name = "tai42-cli", editable = "core/cli" },
@@ -6596,7 +6597,7 @@ provides-extras = ["toolbox", "files", "dev"]
 
 [[package]]
 name = "tai42-storage-github"
-version = "9.0.0"
+version = "9.0.1"
 source = { editable = "plugins/storage-github" }
 dependencies = [
     { name = "httpx" },
@@ -6637,7 +6638,7 @@ dev = [
 
 [[package]]
 name = "tai42-storage-local"
-version = "11.0.0"
+version = "11.0.1"
 source = { editable = "plugins/storage-local" }
 dependencies = [
     { name = "aiofiles" },
@@ -6676,7 +6677,7 @@ dev = [
 
 [[package]]
 name = "tai42-storage-s3"
-version = "11.0.0"
+version = "11.0.1"
 source = { editable = "plugins/storage-s3" }
 dependencies = [
     { name = "aioboto3" },
@@ -6721,7 +6722,7 @@ dev = [
 
 [[package]]
 name = "tai42-toolbox"
-version = "13.0.0"
+version = "14.0.0"
 source = { editable = "plugins/toolbox" }
 dependencies = [
     { name = "fastmcp" },
@@ -6811,7 +6812,7 @@ docs = [
 
 [[package]]
 name = "tai42-tools-elevenlabs"
-version = "3.0.0"
+version = "3.0.1"
 source = { editable = "plugins/tools-elevenlabs" }
 dependencies = [
     { name = "pydantic" },
@@ -6845,7 +6846,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-github"
-version = "8.0.0"
+version = "8.0.1"
 source = { editable = "plugins/tools-github" }
 dependencies = [
     { name = "pydantic" },
@@ -6879,7 +6880,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-stripe"
-version = "10.0.0"
+version = "10.0.1"
 source = { editable = "plugins/tools-stripe" }
 dependencies = [
     { name = "pydantic" },
@@ -6913,7 +6914,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-twilio"
-version = "7.0.0"
+version = "7.0.1"
 source = { editable = "plugins/tools-twilio" }
 dependencies = [
     { name = "pydantic" },
@@ -6947,7 +6948,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-whatsapp"
-version = "7.0.0"
+version = "7.0.1"
 source = { editable = "plugins/tools-whatsapp" }
 dependencies = [
     { name = "pydantic" },
@@ -6981,7 +6982,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-webhook-verifier-github"
-version = "5.0.0"
+version = "5.0.1"
 source = { editable = "plugins/webhook-verifier-github" }
 dependencies = [
     { name = "tai42-contract" },
@@ -7010,7 +7011,7 @@ dev = [
 
 [[package]]
 name = "tai42-webhook-verifier-stripe"
-version = "5.0.0"
+version = "5.0.1"
 source = { editable = "plugins/webhook-verifier-stripe" }
 dependencies = [
     { name = "tai42-contract" },

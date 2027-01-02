@@ -35,7 +35,7 @@ from tests._store_sql import advisory_lock_waiters, execute_store_sql, fetch_sto
 
 from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store.redis_pg import RestoreRowResult
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.ownership.record_lock import lock_owned_records
 from tai42_skeleton.utils.redis_typing import awaited
 

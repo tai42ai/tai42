@@ -33,7 +33,7 @@ from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import applied_env
 from tai42_skeleton.app.boot_rules import ConfigInvariantError
-from tai42_skeleton.app.bus import WorkerKind, WorkerRow
+from tai42_skeleton.app.bus.models import WorkerKind, WorkerRow
 from tai42_skeleton.app.fastmcp_settings import apply_fastmcp_settings
 from tai42_skeleton.config.deployment_env import (
     DeploymentOwnership,

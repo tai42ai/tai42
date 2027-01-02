@@ -27,10 +27,11 @@ from pydantic import BaseModel
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import LastOp, WorkerKind, WorkerState, presence_fresh
+from tai42_skeleton.app.bus.models import LastOp, WorkerKind, WorkerState, presence_fresh
 from tai42_skeleton.config.service.service import ConfigService
-from tai42_skeleton.operations import BadRequestError, operation
 from tai42_skeleton.operations._broadcast import fleet_reload_response
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.reload_notes import CALLING_SESSION_ENDS_WHERE_TARGETED, RELOADED_WORKERS_ARE_RESTARTED
 from tai42_skeleton.operations.response_models.backend import BackendInfo
 from tai42_skeleton.operations.response_models.config import FleetReloadResponse
@@ -50,7 +51,7 @@ class WorkerListingRow(BaseModel):
     """One worker on the fleet listing: the census row plus a server-computed ``stale`` flag.
 
     ``stale`` is derived from the SAME bus-owned freshness predicate the ready+fresh expected set
-    uses (:func:`~tai42_skeleton.app.bus.presence_fresh` on the row's captured PTTL against the
+    uses (:func:`~tai42_skeleton.app.bus.models.presence_fresh` on the row's captured PTTL against the
     serving bus's TTL) — a client never hardcodes a threshold. ``last_op`` is ``null`` until the
     worker has applied one.
     """

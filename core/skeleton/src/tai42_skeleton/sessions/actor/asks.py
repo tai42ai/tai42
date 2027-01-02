@@ -24,9 +24,10 @@ from pydantic import BaseModel
 from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskExpiryAction, AskOutcome
 from tai42_contract.conversations import ConversationRoute, door_channel
 from tai42_contract.interactions import AskAnswer
+from tai42_contract.retry import FailureState, note_failure_state
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext
-from tai42_contract.tools import FailureState, note_failure_state, note_person_waited
+from tai42_contract.tools import note_person_waited
 
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.conversations import working_signal

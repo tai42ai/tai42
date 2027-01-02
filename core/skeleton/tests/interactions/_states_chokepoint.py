@@ -15,8 +15,8 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
-from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .._fakes.caller_identity import deployment_caller
 from .._fakes.ownership_check import set_ownership_gate

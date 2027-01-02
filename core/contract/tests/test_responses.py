@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tai42_contract.app.responses import ProfileApplyResponse, RecycleEntry, RecycleStop
+from tai42_contract.responses import ProfileApplyResponse, RecycleEntry, RecycleStop
 
 
 def test_a_recycle_line_round_trips_with_and_without_a_detail() -> None:
@@ -39,7 +39,7 @@ def test_the_detail_is_optional_and_the_keys_required_in_the_schema() -> None:
 
 
 def test_the_roll_report_names_the_workers_it_left_running() -> None:
-    from tai42_contract.app.responses import RecycleRoll
+    from tai42_contract.responses import RecycleRoll
 
     roll = RecycleRoll.model_validate(
         {
@@ -79,7 +79,7 @@ def test_the_profile_apply_response_defaults_recycle_stopped_to_none() -> None:
 
 
 def test_an_apply_response_carries_the_recycle_roll_and_the_keys_awaiting_a_respawn() -> None:
-    from tai42_contract.app.responses import ApplyResponse, RecycleRoll
+    from tai42_contract.responses import ApplyResponse, RecycleRoll
 
     body = ApplyResponse.model_validate(
         {
@@ -111,7 +111,7 @@ def test_an_apply_response_carries_the_recycle_roll_and_the_keys_awaiting_a_resp
 
 
 def test_an_apply_response_whose_fleet_confirmed_clean_has_no_roll() -> None:
-    from tai42_contract.app.responses import ApplyResponse
+    from tai42_contract.responses import ApplyResponse
 
     body = ApplyResponse.model_validate({"status": "ok", "env_keys": 0, "fanout": {"mode": "local-only"}})
     assert body.recycle is None
@@ -122,8 +122,8 @@ def test_an_apply_response_whose_fleet_confirmed_clean_has_no_roll() -> None:
 
 
 def test_a_backup_section_report_carries_the_recycle_roll() -> None:
-    from tai42_contract.app.responses import RecycleRoll
     from tai42_contract.backup.models import BackupSectionReport
+    from tai42_contract.responses import RecycleRoll
 
     report = BackupSectionReport.model_validate(
         {"recycle": {"recycle": [], "skipped": [], "fresh": [], "recycle_stopped": None}}
@@ -134,7 +134,7 @@ def test_a_backup_section_report_carries_the_recycle_roll() -> None:
 
 
 def test_the_awaiting_respawn_verdict_names_workers_and_keys() -> None:
-    from tai42_contract.app.responses import ApplyResponse, AwaitingWorker, ProfileApplyResponse
+    from tai42_contract.responses import ApplyResponse, AwaitingWorker, ProfileApplyResponse
 
     body = ApplyResponse.model_validate(
         {
@@ -153,8 +153,8 @@ def test_the_awaiting_respawn_verdict_names_workers_and_keys() -> None:
 
 
 def test_a_backup_section_report_carries_the_workers_awaiting_a_respawn() -> None:
-    from tai42_contract.app.responses import AwaitingWorker
     from tai42_contract.backup.models import BackupSectionReport
+    from tai42_contract.responses import AwaitingWorker
 
     report = BackupSectionReport.model_validate(
         {"awaiting_respawn": [{"name": "serve-2", "keys": ["BACKEND_MANIFEST_KEY"]}]}
@@ -165,7 +165,7 @@ def test_a_backup_section_report_carries_the_workers_awaiting_a_respawn() -> Non
 
 
 def test_an_apply_response_carries_the_store_span_release_error() -> None:
-    from tai42_contract.app.responses import ApplyResponse
+    from tai42_contract.responses import ApplyResponse
 
     body = ApplyResponse.model_validate(
         {

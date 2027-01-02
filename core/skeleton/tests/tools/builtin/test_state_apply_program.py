@@ -23,8 +23,9 @@ from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolInvocation, reset_current_tool_invocation, set_current_tool_invocation
 
 from tai42_skeleton.app.facets.states import StatesFacet
-from tai42_skeleton.states.service import StatesService, state_context
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.context import state_context
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 from tai42_skeleton.template.stored_uses import TextHolder
 from tai42_skeleton.tools.builtin import states as builtin_states
 

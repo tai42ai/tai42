@@ -2,33 +2,22 @@
 
 The decision is consumed at the shared tool-dispatch seam, by every door's call. The
 ``access_control/`` primitives are the single implementation of the permission decision; this
-package is their SECOND consumer (the HTTP middleware is the first). :func:`check` is the one
-entry point.
+package is their SECOND consumer (the HTTP middleware is the first).
+:func:`~tai42_skeleton.authz.check.check` is the one entry point.
 
 Every run consumes the same decision without a token: its door binds the identity it
 acts as into the dedicated ``execution_identity`` contextvar, and the shared
-tool-dispatch seam authorizes each call against it. That surface stays on
-``authz.execution`` / ``authz.execution_identity`` rather than being republished
-here — ``execution_identity_scope`` is the set/reset every door's bind goes through, and
+tool-dispatch seam authorizes each call against it. That surface is on
+``authz.execution`` / ``authz.execution_identity``:
+``execution_identity_scope`` is the set/reset every door's bind goes through, and
 keeping it beside the contextvar's set/reset trio it wraps is what makes the
 paired-``finally`` discipline the path of least resistance, mirroring how
 ``access_control`` keeps its request-scope setters on their own module.
 
-So the package root publishes only the tool-edge decision itself — :func:`check` and its
-``synthesize_path`` helper, the two names a root consumer reaches through. Every other
-authz surface stays on its submodule: the identity types on ``authz.identity``, the
-refusals of a bound identity on ``authz.refusals``, the request caller's decision on
-``authz.caller``, the fire-time binding on ``authz.execution`` /
-``authz.execution_identity`` (above), and ``authz.resolver`` — the name→operation
+The decision and its ``synthesize_path`` helper are on ``authz.check``, the identity types on
+``authz.identity``, the refusals of a bound identity on ``authz.refusals``, the request
+caller's decision on ``authz.caller``, the fire-time binding on ``authz.execution`` /
+``authz.execution_identity`` (above), and on ``authz.resolver`` the name→operation
 resolution both edges run before the decision, and the retriable refusal it raises while
-the operation surface is mid-rebuild. Every consumer imports each from its own module,
-and a re-export nothing reaches through would be a second sanctioned-looking import path
-to keep in sync with the first.
+the operation surface is mid-rebuild.
 """
-
-from tai42_skeleton.authz.check import check, synthesize_path
-
-__all__ = [
-    "check",
-    "synthesize_path",
-]

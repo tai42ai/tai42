@@ -12,8 +12,8 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, Intera
 
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
 from tai42_skeleton.app.server import TaiMCP
-from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import caller_questions as caller_questions_module
+from tai42_skeleton.interactions.store import InteractionStore
 
 facet = InteractionsFacet(Mock(spec=TaiMCP))
 

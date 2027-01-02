@@ -8,7 +8,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions.models.media import MEDIA_ROUTE_PREFIX
 
 from tai42_channel_web.channel_door import CHANNEL_NAME
-from tai42_channel_web.routes.dtos import _IDENTITY_REQUIREMENT, _clean_identity
+from tai42_channel_web.identity import IDENTITY_REQUIREMENT, clean_identity
 from tai42_channel_web.routes.page_routes import CHAT_PATH
 
 
@@ -30,9 +30,9 @@ class PublishedChat:
 
     async def check_target(self, target: str | None, *, owner: str) -> str:
         """The canonical identity ``target`` names; ``ValueError`` unless ``owner`` reads its web route."""
-        identity = None if target is None else _clean_identity(target)
+        identity = None if target is None else clean_identity(target)
         if identity is None:
-            raise ValueError(_IDENTITY_REQUIREMENT)
+            raise ValueError(IDENTITY_REQUIREMENT)
         if not await tai42_app.conversations.reads_route(CHANNEL_NAME, identity, principal=owner):
             raise ValueError(f"no web route of yours has the identity {identity}")
         return identity

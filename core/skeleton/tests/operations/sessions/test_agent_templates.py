@@ -21,14 +21,15 @@ from tai42_cli.context import AppContext
 from tai42_contract.agent_kinds import KindCapabilities
 from tai42_contract.ownership import OwnerUnboundError, RecordOutOfReachError
 from tai42_contract.presets import PRESET_NAME_PATTERN
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.db import locks as db_locks
 from tai42_skeleton.interactions.asker_context import session_asker
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     LimitReachedError,
@@ -37,11 +38,11 @@ from tai42_skeleton.operations import (
     OperationFailedError,
     ValidationRejectedError,
 )
-from tai42_skeleton.operations import presets as preset_ops
-from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.limits.effective import EffectiveLimits, LimitValues
 from tai42_skeleton.operations.limits.person import NO_PRINCIPAL_ACTS, Person
 from tai42_skeleton.operations.limits.usage import usage_of
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.ownership import share_preset
 from tai42_skeleton.operations.projection import _make_tool
 from tai42_skeleton.operations.sessions import template_ownership as ownership_ops
 from tai42_skeleton.operations.sessions import template_reads, template_validation, template_writes
@@ -546,7 +547,7 @@ def test_the_create_the_new_version_and_the_validate_share_each_refusal(
 
 def test_a_named_tool_out_of_the_saver_s_reach_is_refused_as_an_unknown_one_at_each_save_door() -> None:
     async def body() -> None:
-        await _as("bob", lambda: preset_ops.create_preset("lookup", "echo", "d", {}, [], None))
+        await _as("bob", lambda: create_preset("lookup", "echo", "d", {}, [], None))
         await _create("alice", "assistant")
         named = _fields(tools=["weather", "lookup"])
         acts = [
@@ -558,7 +559,7 @@ def test_a_named_tool_out_of_the_saver_s_reach_is_refused_as_an_unknown_one_at_e
             with pytest.raises(BadRequestError, match=r"^unknown tool lookup$") as refused:
                 await _as("alice", act)
             assert refused.value.extra == {"field": "tools"}
-        await _as("bob", lambda: preset_ops.share_preset("lookup", ["alice"]))
+        await _as("bob", lambda: share_preset("lookup", ["alice"]))
         for act in acts:
             await _as("alice", act)
 

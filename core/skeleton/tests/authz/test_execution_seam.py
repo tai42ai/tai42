@@ -25,7 +25,6 @@ from tai42_contract.states import StateContext
 from tai42_contract.tools import ClientToolError
 from tai42_kit.clients.testing import client_ctx_yielding
 
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control import role_grants as role_grants_module
@@ -47,6 +46,7 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.binding import door_call
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.memory_versioned_store import MemoryVersionedStore

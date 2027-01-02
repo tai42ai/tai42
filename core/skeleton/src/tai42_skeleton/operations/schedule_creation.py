@@ -19,11 +19,11 @@ from tai42_kit.utils.schedule_subject import (
     SCHEDULE_SUBJECT_ARG,
 )
 
-from tai42_skeleton.operations import BadRequestError, OperationFailedError
 from tai42_skeleton.operations._authority import assert_runs_as_bindable
+from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.reference_check import RegistryReference, reference_refusal
-from tai42_skeleton.ownership import creating_owner
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.ownership.standing import creating_owner
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError, typed_answer
 
 logger = logging.getLogger(__name__)

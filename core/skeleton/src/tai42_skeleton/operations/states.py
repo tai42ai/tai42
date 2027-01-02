@@ -37,16 +37,16 @@ from tai42_contract.states import (
 )
 from tai42_contract.states.attachments import StateAttachmentRow
 
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations._paging import page_limit
+from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
     ValidationRejectedError,
-    operation,
 )
-from tai42_skeleton.operations._paging import page_limit
-from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.holders import detach_holders, holders_preview
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS, USE_ERRORS
 from tai42_skeleton.operations.response_models.holders import HoldersPreview

@@ -13,11 +13,9 @@ from pydantic import MISSING, BaseModel, ValidationError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_kit.utils.data.json_schema_util import json_schema_to_pydantic_model
 
-from tai42_skeleton.tools import (
-    ToolRegistry,
-    lc_tool_to_func,
-    mcp_tool_to_func,
-)
+from tai42_skeleton.tools.adapters.lc_tool_to_func import lc_tool_to_func
+from tai42_skeleton.tools.adapters.mcp_tool_to_func import mcp_tool_to_func
+from tai42_skeleton.tools.registry import ToolRegistry
 
 # -- registry -----------------------------------------------------------------
 

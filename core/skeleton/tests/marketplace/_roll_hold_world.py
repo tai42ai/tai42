@@ -17,7 +17,7 @@ import pytest
 from tai42_contract.plugins import PluginSpec
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
-from tai42_skeleton.app.bus import FleetResult, LocalApplyResult
+from tai42_skeleton.app.bus.models import FleetResult, LocalApplyResult
 from tai42_skeleton.app.bus.ops import FleetOp
 from tai42_skeleton.app.recycle import (
     RECYCLED,

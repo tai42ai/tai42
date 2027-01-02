@@ -5,20 +5,21 @@ from __future__ import annotations
 from typing import Any, cast
 
 from tai42_contract.app import tai42_app
-from tai42_contract.app.responses import ApplyResponse
 from tai42_contract.errors import UnavailableError
 from tai42_contract.manifest import MCPServerOwnSettings
 from tai42_contract.manifest.errors import McpListingUnavailableError
+from tai42_contract.responses import ApplyResponse
 from tai42_kit.utils.data import load_manifest
 
 from tai42_skeleton.app.boot_rules import translate_config_invariants
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.app.bus.ops import DeregisterMcp, ReloadFailedMcps, ReloadMcp
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.manifest.refusals import InvalidManifestError, parse_manifest_text
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, UpstreamError, operation
 from tai42_skeleton.operations._broadcast import apply_response, broadcast
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, UpstreamError
 from tai42_skeleton.operations.listing_failure import listing_failure
 from tai42_skeleton.operations.response_models.manifest import McpAdvertisedTools
 

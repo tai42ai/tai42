@@ -11,8 +11,8 @@ from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.jq_library import own_set
-from tai42_skeleton.operations import BadRequestError, ValidationRejectedError
 from tai42_skeleton.operations.api_keys.conditions import validate_condition
+from tai42_skeleton.operations.errors import BadRequestError, ValidationRejectedError
 from tai42_skeleton.operations.jq_library import put_jq_library_files
 
 from .._fakes.caller_identity import bound_caller_identity

@@ -36,8 +36,3 @@ visible record data, never swallowed), and in ``finally`` cancels the liveness r
 ``running`` whose liveness key has expired writes ``status: lost`` (a dead
 process never wrote its terminal record, so it cannot later flip to succeeded).
 """
-
-from importlib import import_module
-
-# The tool-run operations register at import.
-import_module("tai42_skeleton.operations.tool_runs.doors")

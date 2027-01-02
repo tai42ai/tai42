@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tai42_contract.app_handle import tai42_app
 from tai42_contract.interactions.binding_in_force import binding_in_force
 from tai42_contract.interactions.caller_ask_landing import door_caller_ask_landing
 from tai42_contract.interactions.follow_up import current_follow_up
@@ -17,9 +18,6 @@ def see_run_door() -> SeenRunDoor | None:
 
     The binding's run input is copied, so a later change of the live arguments never reaches what is stored.
     """
-    # The app package loads this package as it loads.
-    from tai42_contract.app import tai42_app
-
     run_delivery_id = get_run_delivery_id()
     if run_delivery_id is None:
         return None

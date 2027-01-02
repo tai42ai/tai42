@@ -19,8 +19,8 @@ from tai42_skeleton.connectors.providers.registry import (
     CustomSource,
     hold_custom_connectors,
 )
-from tai42_skeleton.operations import reregister_operations
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.registration import reregister_operations
 from tai42_skeleton.tools import mcp_health
 
 if TYPE_CHECKING:

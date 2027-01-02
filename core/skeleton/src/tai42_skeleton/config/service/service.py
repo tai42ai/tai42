@@ -132,7 +132,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
     from contextlib import AbstractAsyncContextManager
 
-    from tai42_skeleton.app.bus import WorkerBus
+    from tai42_skeleton.app.bus.worker_bus import WorkerBus
     from tai42_skeleton.config.service.results import _FleetPublisher, _LiveSurfaceChecks, _ManifestStore, _ReloadAdmin
     from tai42_skeleton.config.service.validation import _ManifestValidationInputs
 

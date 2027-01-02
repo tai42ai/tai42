@@ -14,11 +14,9 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 from tai42_contract.ownership import RecordOutOfReachError
-from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.publications.app_rows import AppRow, AppRows, Lane, LaneHold, LaneHoldLostError, LastStart
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
@@ -37,8 +35,6 @@ STARTED_LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
 async def publication(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[str, int]]:
     """A publication's name and document id."""
     require_real_pg("the published apps' table")
-    # The suite's own fixture puts the versioned documents in memory.
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     monkeypatch.setenv("TAI_PUBLICATIONS_START_TIMEOUT_SECONDS", "60")
     reset_all_settings()
     await apply_platform_chains()

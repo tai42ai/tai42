@@ -7,7 +7,8 @@ from datetime import datetime
 from pydantic import BaseModel
 from tai42_contract.ownership import OwnershipAct
 
-from tai42_skeleton.operations import BadRequestError, NotSupportedError, operation
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, NotSupportedError
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.publications.app_lanes import LaneState, LaneStateWord, lane_state
 from tai42_skeleton.publications.bodies import APP_KIND

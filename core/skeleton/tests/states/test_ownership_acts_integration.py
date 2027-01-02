@@ -30,8 +30,8 @@ from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.ownership import state_registration
-from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .._env_gated_tiers import require_real_pg
 from .._platform_chains import apply_platform_chains

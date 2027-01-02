@@ -19,17 +19,17 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import (
+from tai42_skeleton.app.bus.life import _Heartbeat
+from tai42_skeleton.app.bus.models import (
+    _OP_PAYLOAD_KEY,
     LocalApplyResult,
     OpOutcome,
-    WorkerBus,
     WorkerIdentity,
     WorkerKind,
     WorkerState,
 )
-from tai42_skeleton.app.bus.life import _Heartbeat
-from tai42_skeleton.app.bus.models import _OP_PAYLOAD_KEY
 from tai42_skeleton.app.bus.ops import ReloadConfig, ReloadMcp, RemoveTool
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.manifest import Manifest
 
 from ..._fakes.client_sessions import StalledSession

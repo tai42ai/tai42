@@ -21,8 +21,9 @@ from tai42_contract.errors import FailedCallResultError
 from tai42_contract.interactions import ConvertedMedia, MediaItem, MediaKind, SuspendedInteraction
 from tai42_contract.media_formats import ConversionLine, MediaConversionRecord
 from tai42_contract.ownership import OwnedKind
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import StateContext
-from tai42_contract.tools import RetryLevel, current_call_chain
+from tai42_contract.tools import current_call_chain
 from tai42_kit.interactions import media_ingest_settings
 from tai42_kit.utils.error_text import error_text
 

@@ -20,6 +20,7 @@ from tai42_contract.conversations import InboundRejectionReason
 from tai42_channel_whatsapp.client import mark_read
 from tai42_channel_whatsapp.connection import SendingNumber
 from tai42_channel_whatsapp.correlation import claim_delivery, mark_known_contact, mark_reply_window, settle_delivery
+from tai42_channel_whatsapp.graph import reported_errors
 from tai42_channel_whatsapp.inbound.params import MessageContext, message_context
 from tai42_channel_whatsapp.inbound.rejection import notify_rejected
 from tai42_channel_whatsapp.inbound.replies import handle_button, handle_interactive, handle_text
@@ -124,7 +125,11 @@ async def handle_message(message: dict[str, Any], number: SendingNumber) -> None
     """
     wamid = message.get("id")
     if not isinstance(wamid, str) or not wamid:
-        logger.warning("whatsapp message missing a string id; skipping: %r", message)
+        logger.warning(
+            "whatsapp message of type %r to the number %s is missing a string id; skipping",
+            message.get("type"),
+            number.phone_number_id,
+        )
         return
     claim = await claim_delivery(wamid)
     if claim is None:
@@ -171,7 +176,7 @@ async def _handle_claimed_message(message: dict[str, Any], number: SendingNumber
         # channel cannot receive → reply once with the generic notice + rejection event; every
         # other error code is an operator-facing vendor signal, not participant content, so it
         # stays log-only.
-        errors = message.get("errors")
+        errors = reported_errors(message["errors"])
         logger.warning("whatsapp inbound error notice for %s: %r", wamid, errors)
         unsupported, title = _notice_names_unsupported_type(errors)
         if unsupported:

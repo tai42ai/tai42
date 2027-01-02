@@ -15,9 +15,10 @@ from tai42_contract.presets import PresetBody
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.connectors.providers import registry
-from tai42_skeleton.operations import ConflictError
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.presets import taken_name
+from tai42_skeleton.operations.presets.rename import rename_preset
+from tai42_skeleton.operations.presets.validate import validate_preset
 from tai42_skeleton.tools.binding.surface import add_surface_tool
 from tai42_skeleton.tools.naming import connector_names
 
@@ -72,11 +73,11 @@ async def _create_named(name: str) -> None:
 
 async def _rename_to(name: str) -> None:
     await _create("src")
-    await preset_ops.rename_preset("src", name)
+    await rename_preset("src", name)
 
 
 async def _validate_named(name: str) -> Any:
-    return await preset_ops.validate_preset(name=name, base_tool="weather")
+    return await validate_preset(name=name, base_tool="weather")
 
 
 _DOORS: dict[str, Callable[[str], Awaitable[Any]]] = {

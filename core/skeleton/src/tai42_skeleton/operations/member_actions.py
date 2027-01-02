@@ -42,17 +42,17 @@ from tai42_contract.app import tai42_app
 from tai42_contract.errors import CompletionOwedError, OperationError
 from tai42_kit.model_refusals import validation_error_fields
 
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations.accounts_providers import active_accounts_providers
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
     UpstreamError,
     ValidationRejectedError,
-    operation,
 )
-from tai42_skeleton.operations._authority import require_admin, resolve_caller
-from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 
 _HANDLE_PROVIDER_KEY = "p"
 _HANDLE_TARGET_KEY = "t"

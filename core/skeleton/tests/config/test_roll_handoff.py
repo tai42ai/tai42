@@ -34,16 +34,16 @@ from tai42_skeleton.app import instance
 
 # ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
 from tai42_skeleton.app.build import build_app
-from tai42_skeleton.app.bus import (
+from tai42_skeleton.app.bus.models import (
     FleetResult,
     LocalApplyResult,
     OpOutcome,
-    WorkerBus,
     WorkerIdentity,
     WorkerKind,
     WorkerResult,
 )
 from tai42_skeleton.app.bus.ops import FLEET_OP_ADAPTER, CarryRoll, FleetOp, ReleaseRoll
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.recycle import RecycleReport
 from tai42_skeleton.app.writer_exit import writer_exit_scope
 from tai42_skeleton.config.recycle_roll import RollFailedError, decide_and_roll

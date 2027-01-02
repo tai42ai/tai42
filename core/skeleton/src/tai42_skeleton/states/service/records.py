@@ -54,10 +54,9 @@ from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.gate import GatedEntries, ask_attached_templates, undeclared_refused
 from tai42_skeleton.states.service.rows import _page_limit, _subject_from_row
 from tai42_skeleton.states.service.unit import current_state_unit
-from tai42_skeleton.states.store import make_cursor, make_row_cursor, split_row_cursor, store_settings_retention
-from tai42_skeleton.states.store.cursors import row_subject
+from tai42_skeleton.states.store.cursors import make_cursor, make_row_cursor, row_subject, split_row_cursor
 from tai42_skeleton.states.store.restore import RestoreOutcome
-from tai42_skeleton.states.store.retention import store_settings_default_retention
+from tai42_skeleton.states.store.retention import store_settings_default_retention, store_settings_retention
 from tai42_skeleton.states.store.writes import DerivedOps
 
 if TYPE_CHECKING:

@@ -15,8 +15,8 @@ import pytest
 from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome, WorkerResult
-from tai42_skeleton.operations import operation_metadata_of
+from tai42_skeleton.app.bus.models import FleetResult, LocalApplyResult, OpOutcome, WorkerResult
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.manifest import reads as reads_ops
 from tai42_skeleton.operations.response_models.manifest import McpStatusSnapshot, PreservedManifestView
 

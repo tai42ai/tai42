@@ -4,10 +4,10 @@ The states facet's template writes (``app.states.put_template`` / ``delete_templ
 HTTP door, a plugin) go through here, the one write path of a template document; a backup restore writes a
 template's document in the ``states`` section and its jq file in the ``jq_library`` section, each proven in its own
 section. A write's jq file is a checked jq library write
-(:func:`~tai42_skeleton.jq_library.checked_library_write`): its library lock is held outer, the states attachments
-lock inner, the file is rendered once as the writer, the writer's view of the library the file makes is pinned while
-the document's programs compile, and the file is written once every check of the document has passed, inside the
-transaction that writes the document.
+(:func:`~tai42_skeleton.jq_library.writes.checked_library_write`): its library lock is held outer, the states
+attachments lock inner, the file is rendered once as the writer, the writer's view of the library the file makes is
+pinned while the document's programs compile, and the file is written once every check of the document has passed,
+inside the transaction that writes the document.
 """
 
 from __future__ import annotations
@@ -18,18 +18,14 @@ from typing import TYPE_CHECKING
 
 from tai42_kit.utils.data.jq_library_provider import bound_view
 
-from tai42_skeleton.jq_library import (
-    LibraryWrite,
-    checked_library_write,
-    rendered_library_files,
-    template_file_id,
-)
+from tai42_skeleton.jq_library.places import template_file_id
+from tai42_skeleton.jq_library.writes import LibraryWrite, checked_library_write, rendered_library_files
 from tai42_skeleton.ownership.standing import acting_owner
 
 if TYPE_CHECKING:
     from tai42_contract.states import StateMigration, StateTemplateDocument, StateTemplateSaved, WriteOrigin
 
-    from tai42_skeleton.states.service import StatesService
+    from tai42_skeleton.states.service.service import StatesService
 
 
 async def install_template(
@@ -45,8 +41,8 @@ async def install_template(
 
     The file's defs, and the document, compile under the library the file makes. ``jq`` ``None`` leaves the template
     with no jq file; a replace removes the one it had. ``migration`` rewrites the records of every state the template
-    is attached to (:meth:`~tai42_skeleton.states.service.StatesService.put_template`); its program compiles under the
-    library the write makes.
+    is attached to (:meth:`~tai42_skeleton.states.service.service.StatesService.put_template`); its program compiles
+    under the library the write makes.
 
     An existing name without ``replace`` raises :class:`~tai42_contract.states.errors.TemplateExistsError`; a
     document that does not validate raises :class:`~tai42_contract.states.errors.TemplateValidationError`; the

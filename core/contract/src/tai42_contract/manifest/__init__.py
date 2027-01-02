@@ -527,7 +527,6 @@ class Manifest(BaseModel):
     storage_module: str | None = None
     monitoring_module: str | None = None
     sandbox_module: str | None = None
-    static_dir: str | None = None
 
     # Names the installed Python packages that ship a Studio plugin. A discovery
     # list like ``routers_modules``, but naming packages rather than import paths.
@@ -555,8 +554,6 @@ class Manifest(BaseModel):
     tools_map: dict[str, ToolsConfig] | None = Field(default_factory=dict, exclude=True)
     agents_map: dict[str, AgentsConfig] | None = Field(default_factory=dict, exclude=True)
     mcp_map: dict[str, TaiMCPConfig] | None = Field(default_factory=dict, exclude=True)
-
-    tools_module_title_map: dict[str, str] | None = Field(default_factory=dict, exclude=True)
 
     include_module_tools_map: dict[str, frozenset[str]] | None = Field(default_factory=dict, exclude=True)
     exclude_module_tools_map: dict[str, frozenset[str]] | None = Field(default_factory=dict, exclude=True)

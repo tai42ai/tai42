@@ -12,8 +12,9 @@ from typing import Any, Final, Literal, cast
 
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
-from tai42_contract.interactions import PARK_COMPLETION_FAILED, DeliveryAddress
+from tai42_contract.interactions import PARK_COMPLETION_FAILED
 from tai42_contract.states import StateContext
+from tai42_contract.tools import DeliveryAddress
 
 from . import records, serde, ttl
 from .records import KillDue

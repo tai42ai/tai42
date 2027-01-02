@@ -18,7 +18,6 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_SUCCEEDED,
     PARK_COMPLETION_WITHDRAWN,
     DeferredBinding,
-    DeliveryAddress,
     ParkSignal,
     RunEnd,
     RunFailed,
@@ -27,6 +26,7 @@ from tai42_contract.interactions import (
     follow_up_scope,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_contract.tools import DeliveryAddress
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 

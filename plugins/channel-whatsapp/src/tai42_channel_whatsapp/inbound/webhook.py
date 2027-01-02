@@ -129,11 +129,11 @@ async def _process_event(event: WebhookValue) -> list[Exception]:
 def _objects(value: dict[str, Any], key: str) -> list[dict[str, Any]]:
     """The objects of the list ``value`` holds under ``key``; any other item is logged and left out."""
     objects: list[dict[str, Any]] = []
-    for item in as_list(value.get(key)):
+    for index, item in enumerate(as_list(value.get(key))):
         if isinstance(item, dict):
             objects.append(item)
         else:
-            logger.warning("whatsapp %s item is not an object; skipping: %r", key, item)
+            logger.warning("whatsapp %s[%d] is not an object but %s; skipping", key, index, type(item).__name__)
     return objects
 
 

@@ -54,12 +54,12 @@ from tai42_skeleton.interactions.answer_check import (
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_dispatch import fire_continuation_after_claim
 from tai42_skeleton.interactions.continuation_timing import continuation_due_timing
+from tai42_skeleton.interactions.declined_submit import SubmittedCheckRejectedError
 from tai42_skeleton.interactions.expiry import expired_refusal
 from tai42_skeleton.interactions.form_shape_words import field_label, row_labels
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.question_format import stored_question
 from tai42_skeleton.interactions.reaction import (
-    SubmittedCheckRejectedError,
     enforce_submitted_check,
     react,
 )
@@ -76,16 +76,16 @@ from tai42_skeleton.interactions.withdrawal import (
     lost_claim_refusal,
     withdrawn_mark_refusal,
 )
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations._paging import page_limit, read_cursor
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
     PayloadTooLargeError,
     UpstreamError,
-    operation,
 )
-from tai42_skeleton.operations._paging import page_limit, read_cursor
 from tai42_skeleton.operations.response_models.interactions import (
     InteractionActionResult,
     InteractionWindow,

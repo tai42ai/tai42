@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from weakref import WeakKeyDictionary, WeakSet
 
-from tai42_kit.clients.base import current_client_epoch
+from tai42_kit.client_epoch import current_client_epoch
 from tai42_kit.loop_closing import refuse_lease_on_closing_loop
 
 logger = logging.getLogger(__name__)

@@ -10,8 +10,9 @@ from datetime import datetime
 
 from tai42_contract.sessions import ExpiryCause, SessionRecord
 
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.sessions.ended import has_ended, state_read
-from tai42_skeleton.sessions.store import read_record_on, sessions_read
+from tai42_skeleton.sessions.store import read_record_on
 from tai42_skeleton.sessions.writes import SessionWrite, session_write
 
 
@@ -21,12 +22,12 @@ def _expired_for(record: SessionRecord, now: datetime, cause: ExpiryCause) -> bo
 
 async def session_expired_for(session_id: str, cause: ExpiryCause) -> bool:
     """Whether the session ``session_id`` stands expired for ``cause``, read at the database's clock."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         record = await read_record_on(conn, session_id)
         if record is None:
             return False
         cursor = await conn.execute("SELECT now()")
-        (now,) = await cursor.fetchone()
+        ((now,),) = await cursor.fetchall()
     return _expired_for(record, now, cause)
 
 

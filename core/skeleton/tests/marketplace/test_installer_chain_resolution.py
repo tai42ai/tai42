@@ -18,8 +18,7 @@ from tai42_kit.plugins import parse_plugin_spec
 from tests._deployment_env import env_cleared_of, recapture_deployment_env
 from tests._fakes.plugin_environment_dists import write_dist_info
 
-from tai42_skeleton.db import SkippedChain
-from tai42_skeleton.db.discovery import chain_skip_message
+from tai42_skeleton.db.discovery import SkippedChain, chain_skip_message
 from tai42_skeleton.marketplace import installer_base as installer_base_module
 from tai42_skeleton.marketplace.errors import PluginMigrationError
 from tai42_skeleton.marketplace.installer import Installer

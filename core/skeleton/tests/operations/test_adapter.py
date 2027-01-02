@@ -24,9 +24,11 @@ from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.route_registry.scan import _SpecApp as SpecApp
 from tai42_skeleton.middleware import body_limit
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
-from tai42_skeleton.operations import OperationRegistry, adapter, operation, register_operation_route
-from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations import adapter
+from tai42_skeleton.operations.adapter import register_operation_route
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.settings.body_limit import BodyLimitSettings
 
 from .._http_requests import http_request, json_request

@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
 
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.interactions.store.address import AskAddress
 
 from .._interactions_store import configure_interactions_store

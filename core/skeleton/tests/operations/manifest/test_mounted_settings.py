@@ -5,16 +5,16 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from tai42_contract.app.responses import ApplyResponse
 from tai42_contract.manifest import MCPServerOwnSettings
 from tai42_contract.presets import PresetBody
+from tai42_contract.responses import ApplyResponse
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.manifest import runtime as runtime_ops
 from tai42_skeleton.operations.manifest import sections as section_ops
 from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR

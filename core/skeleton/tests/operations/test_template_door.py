@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_skeleton.operations import ConflictError, NotSupportedError, OperationFailedError
+from tai42_skeleton.operations.errors import ConflictError, NotSupportedError, OperationFailedError
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.ownership.holders import holders_refusal
 from tai42_skeleton.template import FilesNotConfiguredError, HolderUnreadableError, StoredObjectHeldError

@@ -1,10 +1,11 @@
 """A stateful fake Postgres for the runs-index store tests.
 
 Mirrors the versioned-document store test pattern: an in-memory stand-in that models
-the ``run_index`` and ``run_calls`` tables and interprets the store's SQL by normalized prefix,
-monkeypatched over the pooled ``client_ctx``. It is faithful to the Postgres semantics
+the ``run_index`` and ``run_calls`` tables and interprets the store's SQL by normalized prefix.
+It is faithful to the Postgres semantics
 the store leans on:
 
+* ``transaction()`` restores the tables when its block raises;
 * the ``run_id`` PRIMARY KEY rejects a duplicate INSERT (``UniqueViolation``);
 * ``UPDATE ... trace_id = COALESCE(%s, trace_id)`` fills only a NULL trace id;
 * ``UPDATE ... interaction_id = COALESCE(interaction_id, %s)`` is first-set-wins —
@@ -30,18 +31,20 @@ and the prune cutoff compare as the real ``timestamptz`` column would; reads yie
 
 from __future__ import annotations
 
+import copy
 import json
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from psycopg.errors import UniqueViolation
 from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 
-import tai42_skeleton.runs.store as store_module
-
-from .._fakes.client_ctx import serve_fake_postgres
+from .._deployment_settings import turn_default_database_on
+from .._fakes.skeleton_pg import serve_skeleton_pg
 
 
 def _dt(value: Any) -> Any:
@@ -49,6 +52,8 @@ def _dt(value: Any) -> Any:
     the fake stores timestamps as ``datetime`` so ranges/order match Postgres."""
     return datetime.fromisoformat(value) if isinstance(value, str) else value
 
+
+RUN_INDEX_TABLES: Final = ("run_index", "run_calls")
 
 # The columns the store's list statement selects, in its order.
 _COLUMNS = (
@@ -264,6 +269,20 @@ class _FakeConn:
     async def __aexit__(self, *exc) -> bool:
         return False
 
+    autocommit = False
+
+    async def set_autocommit(self, value: bool) -> None:
+        self.autocommit = value
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        before = copy.deepcopy((self._pg.rows, self._pg.calls))
+        try:
+            yield
+        except BaseException:
+            self._pg.rows, self._pg.calls = before
+            raise
+
     def cursor(self) -> _FakeCursor:
         return _FakeCursor(self._pg)
 
@@ -280,8 +299,14 @@ class FakeRunIndexPg:
         return _FakeConn(self)
 
 
-@pytest.fixture
-def pg(monkeypatch) -> FakeRunIndexPg:
+def serve_fake_run_index_pg(monkeypatch: pytest.MonkeyPatch) -> FakeRunIndexPg:
+    """A fresh ``FakeRunIndexPg`` served as the runs index's tables, the default database turned on."""
+    turn_default_database_on(monkeypatch)
     fake = FakeRunIndexPg()
-    serve_fake_postgres(monkeypatch, store_module, fake)
+    serve_skeleton_pg(monkeypatch, fake, *RUN_INDEX_TABLES)
     return fake
+
+
+@pytest.fixture
+def pg(monkeypatch: pytest.MonkeyPatch) -> FakeRunIndexPg:
+    return serve_fake_run_index_pg(monkeypatch)

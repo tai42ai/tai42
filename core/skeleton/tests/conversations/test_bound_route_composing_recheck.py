@@ -169,7 +169,7 @@ def _wire(
 
     monkeypatch.setattr(instance, "_app", app)
     # The write-chain helper lists routes through the conversations module's manager.
-    import tai42_skeleton.conversations as conv_pkg
+    from tai42_skeleton.conversations import cache as conv_pkg
 
     bound: dict[str, ConversationRoute] = {
         route_name: _route(route_name, target) for route_name, target in routes.items()

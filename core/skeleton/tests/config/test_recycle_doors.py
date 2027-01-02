@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.bus.models import WorkerKind
 from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
 from tai42_skeleton.config.recycle_policy import RecycleDecision
 from tai42_skeleton.operations._broadcast import SELF_DEFERRED, apply_response, profile_apply_response

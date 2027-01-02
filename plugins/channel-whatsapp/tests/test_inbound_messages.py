@@ -209,7 +209,8 @@ async def test_read_receipt_delivery_failure_is_logged_and_batch_survives(
 
     assert result.status_code == 200
     assert len(fake_httpx.typing_calls) == 1  # the receipt was attempted
-    assert any("read receipt" in record.message for record in caplog.records)
+    assert any("read receipt" in record.message and "HTTP 500" in record.message for record in caplog.records)
+    assert "messages endpoint down" not in caplog.text
     assert len(stub_app.conversations.accept_calls) == 1  # bridge still reached
 
 
@@ -252,7 +253,7 @@ async def test_other_code_error_notice_stays_warning_only(
         "id": _WAMID,
         "from": WA_ID,
         "type": "unsupported",
-        "errors": [{"code": 131047, "title": "Re-engagement message"}],
+        "errors": [{"code": 131047, "title": "Re-engagement message", "error_data": {"details": "typed-by-a-person"}}],
     }
     with caplog.at_level("WARNING"):
         result = await handler(signed_request(_params_envelope(message)))
@@ -261,6 +262,7 @@ async def test_other_code_error_notice_stays_warning_only(
     assert stub_app.conversations.rejected_calls == []
     assert stub_app.conversations.accept_calls == []
     assert any("error notice" in record.message and "131047" in record.getMessage() for record in caplog.records)
+    assert "typed-by-a-person" not in caplog.text
 
 
 async def test_unknown_content_type_replies_and_infos(

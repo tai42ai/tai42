@@ -34,7 +34,8 @@ CALLBACK = "https://app.example.com/oauth-bridge.html"
 
 
 @pytest.fixture
-async def connector_id() -> AsyncIterator[str]:
+async def connector_id(harness) -> AsyncIterator[str]:
+    """A connector's id of this run's own, in the real client table beside the harness's connections."""
     require_real_pg("the real client store")
     await apply_platform_chains()
     token = f"discit{uuid.uuid4().hex[:12]}"

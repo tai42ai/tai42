@@ -445,7 +445,7 @@ async def test_distribution_with_a_second_top_level_package_is_gated_as_migrate_
 ) -> None:
     # A distribution installing two top-level packages, one of which packages the spec: the
     # gate checks the same chain folder ``tai db migrate`` applies.
-    from tai42_skeleton.db import installed_plugin_entries
+    from tai42_skeleton.db.discovery import discover_plugin_chains
 
     probe.lay_out(tmp_path / "site", spec_text=probe.spec_yaml(), second_top_level="tai42_chainprobe_extras")
     sys.path.insert(0, str(tmp_path / "site"))
@@ -456,7 +456,7 @@ async def test_distribution_with_a_second_top_level_package_is_gated_as_migrate_
     monkeypatch.setattr("tai42_skeleton.marketplace.environments.current_builds.configured_plugins_dir", lambda: None)
     reset_all_settings()
 
-    applied = {entry.component: entry for entry in installed_plugin_entries()}
+    applied = {entry.component: entry for entry in discover_plugin_chains().entries}
     with pytest.raises(SchemaOutOfDateError) as excinfo:
         await boot_gate.assert_deployment_schemas_applied(_manifest_loading_probe(), _installed())
 

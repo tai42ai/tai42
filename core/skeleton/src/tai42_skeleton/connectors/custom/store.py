@@ -25,7 +25,7 @@ from tai42_skeleton.connectors.custom.record import (
     record_of,
     row_values,
 )
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.tools.naming import name_taken_refusal

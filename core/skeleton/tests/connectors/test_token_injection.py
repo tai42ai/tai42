@@ -27,7 +27,7 @@ from tai42_contract.errors import (
     error_kind,
 )
 from tai42_contract.manifest import MCPConfig, MCPTransport, TaiMCPConfig
-from tai42_contract.tools import FailureState, failure_state, failure_state_scope
+from tai42_contract.retry import FailureState, failure_state, failure_state_scope
 from tai42_kit.clients import connection_scope
 from tai42_kit.clients.impl.mcp import FastMCPClient
 

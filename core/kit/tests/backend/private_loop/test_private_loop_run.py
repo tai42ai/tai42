@@ -19,7 +19,8 @@ import pytest
 from tai42_kit.backend import PrivateLoop
 from tai42_kit.backend.private_loop import Task, _LoopRecord
 from tai42_kit.backend.testing import sleep_then
-from tai42_kit.clients import PooledClient, advance_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch
+from tai42_kit.clients import PooledClient
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
 from tai42_kit.time_testing import park_until, poll_until_blocking, wait_reached
 

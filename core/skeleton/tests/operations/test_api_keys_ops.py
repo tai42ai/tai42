@@ -25,8 +25,8 @@ from tai42_skeleton.access_control import api_key_lifecycle, management
 from tai42_skeleton.access_control.policy_store import AcPolicyStore
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.operations import _authority as authority
-from tai42_skeleton.operations import operation_metadata_of
 from tai42_skeleton.operations.api_keys import capabilities, keys, ownership, policy_history, routes, scopes
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import BadRequestError, ForbiddenError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.projection import _make_tool
 

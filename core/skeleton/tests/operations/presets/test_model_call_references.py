@@ -8,8 +8,10 @@ from typing import Any, cast
 import pytest
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import BadRequestError, ConflictError
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError
+from tai42_skeleton.operations.presets.read import list_presets, list_versions
+from tai42_skeleton.operations.presets.rename import rename_preset
+from tai42_skeleton.operations.presets.versions import save_version
 
 from .conftest import _create, _manifest, preset_stored
 
@@ -53,19 +55,19 @@ async def test_a_new_version_naming_an_unregistered_tool_is_refused(
     async with instance.app.app_context(_manifest()):
         await _create("p", base_tool="model_call", fixed_kwargs={"tools": ["weather"]})
         with pytest.raises(BadRequestError) as caught:
-            await preset_ops.save_version(
+            await save_version(
                 name="p",
                 fixed_kwargs=fixed_kwargs,
             )
         assert caught.value.message == error
-        assert [row["version"] for row in await preset_ops.list_versions(name="p")] == [1]
+        assert [row["version"] for row in await list_versions(name="p")] == [1]
 
 
 async def test_a_pattern_and_all_readable_name_no_one_tool(versioning_pg: Any) -> None:
     async with instance.app.app_context(_manifest()):
         await _create("p", base_tool="model_call", fixed_kwargs={"tools": ["ghost_*"]})
         await _create("q", base_tool="model_call", fixed_kwargs={"tools": "all-readable"})
-        rows = {row["name"]: row for row in await preset_ops.list_presets()}
+        rows = {row["name"]: row for row in await list_presets()}
         assert (rows["p"]["uses"], rows["q"]["uses"]) == ([], [])
 
 
@@ -88,10 +90,10 @@ async def test_a_preset_a_saved_model_call_names_is_held_against_a_rename(versio
         await _create("leaf")
         await _create("by_tools", base_tool="model_call", fixed_kwargs={"tools": ["leaf"]})
         await _create("by_preset", base_tool="model_call", fixed_kwargs={"presets": [_inline("leaf")]})
-        rows = {row["name"]: row for row in await preset_ops.list_presets()}
+        rows = {row["name"]: row for row in await list_presets()}
         assert rows["leaf"]["used_by"] == ["by_preset", "by_tools"]
         with pytest.raises(ConflictError) as caught:
-            await preset_ops.rename_preset(name="leaf", new_name="leaf2")
+            await rename_preset(name="leaf", new_name="leaf2")
         holders = cast("list[dict[str, Any]]", caught.value.extra["holders"])
         assert [holder["name"] for holder in holders] == ["by_preset", "by_tools"]
 
@@ -102,6 +104,6 @@ async def test_a_preset_a_saved_model_call_matches_only_by_a_pattern_is_renamed(
         instance.app._rename_referee_registry.reset()
         await _create("leaf")
         await _create("matcher", base_tool="model_call", fixed_kwargs={"tools": ["lea*"]})
-        await preset_ops.rename_preset(name="leaf", new_name="leaf2")
+        await rename_preset(name="leaf", new_name="leaf2")
         assert not await preset_stored("leaf")
         assert await preset_stored("leaf2")

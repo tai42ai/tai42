@@ -165,7 +165,7 @@ class RoleStoreView:
 
 def role_store() -> RoleStoreView:
     """Build the active role view over the generic versioned store."""
-    from tai42_skeleton.versioning import versioned_store
+    from tai42_skeleton.versioning.store import versioned_store
 
     return RoleStoreView(versioned_store())
 

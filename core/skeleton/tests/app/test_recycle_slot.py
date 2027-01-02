@@ -16,8 +16,9 @@ import fakeredis
 import pytest
 from fakeredis import aioredis
 
-from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity, WorkerKind, WorkerState, _PresenceValue
+from tai42_skeleton.app.bus.models import WorkerIdentity, WorkerKind, WorkerState, _PresenceValue
 from tai42_skeleton.app.bus.ops import Recycle
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 
 from .._fakes.client_ctx import client_ctx_on_server, serve_bus

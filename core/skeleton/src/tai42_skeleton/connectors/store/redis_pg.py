@@ -35,13 +35,11 @@ from tai42_contract.connectors.store import (
     StoredConnection,
     slot_of,
 )
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
-from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store.connection_cache import ConnectionCache
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.reads import skeleton_reading
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.ownership.record_lock import lock_owned_records
 
 _SLOT_INDEXES = frozenset({"connector_connections_private_slot", "connector_connections_shared_slot"})
@@ -201,12 +199,8 @@ async def _write(
     return None if row is None else _Written(version=int(row[0]), deleted=deleted)
 
 
-def _pool() -> Any:
-    return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
-
-
 async def _read(statement: sql.Composed, params: Sequence[Any] = ()) -> list[tuple]:
-    async with _pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
+    async with skeleton_reading(None) as conn, conn.cursor() as cur:
         await cur.execute(statement, params)
         return await cur.fetchall()
 
@@ -260,7 +254,7 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
             statement = _CREATE if create_only else _UPSERT
 
         written = None
-        async with _pool() as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             written = await _write(cur, connection, statement, params)
             if written is None:
                 raise Rollback
@@ -275,7 +269,7 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
     async def delete(self, connection_id: str) -> None:
         """Delete the connection's row, then put a tombstone over its cache entry."""
         connection_id = _canonical_id(connection_id)
-        async with _pool() as pool, pool.connection() as conn, conn.cursor() as cur:
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute(
                 "DELETE FROM connector_connections WHERE connection_id = %s RETURNING cache_version", (connection_id,)
             )
@@ -288,7 +282,7 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
     async def delete_lapsed_slot_holder(self, slot: ConnectionSlot, *, claimant: str) -> StoredConnection | None:
         """Delete the lapsed connection holding ``slot`` unless it is ``claimant``, and return it as it stood."""
         held, params = _slot_filter(slot)
-        async with _pool() as pool, pool.connection() as conn, conn.cursor() as cur:
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute(
                 sql.SQL(
                     "DELETE FROM connector_connections WHERE {held} AND connection_id <> %s AND {lapsed} "
@@ -376,7 +370,7 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
         No write changes a fact and leaves a held secret's blob as it was; the session's end moves without it.
         """
         connection_id = connection.facts.connection_id
-        async with _pool() as pool, pool.connection() as conn, conn.cursor() as cur:
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute(
                 sql.SQL(
                     "UPDATE connector_connections SET encrypted_blob = %s, cache_version = {next_version}, "
@@ -397,7 +391,7 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
         self, connector_id: str, *, state_text: str, session_expires_at: datetime
     ) -> list[EndedConnection]:
         """:meth:`end_connections_on` on a connection of its own, committed and out of the cache."""
-        async with _pool() as pool, pool.connection() as conn, conn.transaction():
+        async with skeleton_transaction() as conn:
             ended = await self.end_connections_on(
                 conn, connector_id, state_text=state_text, session_expires_at=session_expires_at
             )
@@ -437,7 +431,7 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
         ids = [connection.facts.connection_id for connection in connections]
         results: list[RestoreRowResult] = []
         restored: list[tuple[StoredConnection, _Written]] = []
-        async with _pool() as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await lock_owned_records(conn, CONNECTION_KIND.key, ids)
             await cur.execute(
                 "SELECT connection_id FROM connector_connections WHERE connection_id = ANY(%s::uuid[])", (ids,)
@@ -476,3 +470,11 @@ def _slot_filter(slot: ConnectionSlot) -> tuple[sql.SQL, tuple[str, ...]]:
         private = sql.SQL("single AND visibility = 'private' AND connector_id = %s AND owner = %s")
         return private, (slot.connector_id, slot.owner)
     return sql.SQL("single AND visibility = 'shared' AND connector_id = %s"), (slot.connector_id,)
+
+
+def token_store() -> ConnectorTokenStore:
+    """Return the active connector token store, typed to the contract ABC.
+
+    The contract facet ``tai42_app.connectors.token_store`` forwards here, so this never calls it back.
+    """
+    return RedisPgConnectorTokenStore()

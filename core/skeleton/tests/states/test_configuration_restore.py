@@ -30,8 +30,8 @@ from tai42_skeleton.backup.registry import BackupMode, import_mode
 from tai42_skeleton.states import backup as backup_mod
 from tai42_skeleton.states import configuration_restore
 from tai42_skeleton.states.backup import import_states
-from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 from tai42_skeleton.tools import binding_save
 
 from .._fakes.caller_identity import bound_caller_identity

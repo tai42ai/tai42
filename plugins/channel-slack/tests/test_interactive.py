@@ -504,7 +504,7 @@ async def test_an_app_without_the_users_scope_opens_the_form_and_logs_the_scope_
             httpx.Response(200, json={"ok": False, "error": "user_not_found"}),
             "users.info failed: error='user_not_found'",
         ),
-        (httpx.Response(503, text="try later"), "users.info returned HTTP 503: try later"),
+        (httpx.Response(503, text="try later"), "users.info returned HTTP 503"),
         (httpx.Response(200, text="<html>"), "users.info returned a non-JSON body"),
         (httpx.ConnectError("no route"), "users.info transport failure: no route"),
     ],

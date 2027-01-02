@@ -39,7 +39,6 @@ RAW reads this store exposes; the store does no caching of its own.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from typing import Any, Final, NamedTuple
 
@@ -47,9 +46,6 @@ from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM, UNIVERSAL_SCOPE
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.access_control.path_canon import canonicalize_path, under_prefix
 from tai42_skeleton.access_control.policy_rows import (
@@ -65,7 +61,6 @@ from tai42_skeleton.access_control.policy_rows import (
 )
 from tai42_skeleton.access_control.principals_mixin import PrincipalsStoreMixin
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
-from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.db.dedicated_pools import dedicated_pool
 from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.db.transactions import skeleton_transaction
@@ -155,10 +150,6 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
 
     def _settings(self) -> AccessControlSettings:
         return access_control_settings()
-
-    def _pool(self) -> AbstractAsyncContextManager[AsyncConnectionPool[AsyncConnection[TupleRow]]]:
-        """The app-pooled Postgres client for the skeleton component, through this module's ``client_ctx``."""
-        return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
 
     async def _guard_pool(self) -> AsyncConnectionPool[AsyncConnection[TupleRow]]:
         """The skeleton database's principal-guard pool, through this module's ``dedicated_pool``."""
@@ -322,11 +313,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         """
         url = _canonical_url(url)
         public = self._settings().public_resource_id
-        async with (
-            self._pool() as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute("DELETE FROM access_control_routes WHERE url = %s AND scope_id = %s", (url, public))
             return cur.rowcount > 0
 
@@ -542,11 +529,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         A row of another key minted on the same id stands. Returns whether a row was deleted. A real
         backend error propagates loudly.
         """
-        async with (
-            self._pool() as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute(
                 "DELETE FROM access_control_policies "
                 "WHERE user_id = %s AND policy_data ->> %s IS NOT DISTINCT FROM %s::text",

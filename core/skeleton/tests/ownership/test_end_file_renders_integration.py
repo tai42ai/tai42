@@ -18,7 +18,7 @@ from tests._store_sql import fetch_store_value
 
 from tai42_skeleton.access_control import principal_lifecycle
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.db.lock_keys import FIRST_PRINCIPAL_LOCK_KEY
 from tai42_skeleton.ownership.completer import complete_once
 from tai42_skeleton.ownership.owed_completion import PrincipalEndNotCompleteError

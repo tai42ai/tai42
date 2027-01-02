@@ -13,12 +13,12 @@ from types import SimpleNamespace
 import pytest
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import StateContext
-from tai42_contract.tools import RetryLevel
 
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers import tools as router
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.projected_tools import projected_operation_tools
 from .._http_requests import http_request, path_params_request
@@ -394,7 +394,8 @@ async def test_run_tool_of_a_projected_change_on_a_leaving_worker_answers_the_le
     from tai42_contract.manifest import ApiToolsConfig
 
     from tai42_skeleton.app import instance
-    from tai42_skeleton.operations import OperationRegistry, operation
+    from tai42_skeleton.operations.decorator import operation
+    from tai42_skeleton.operations.registry import OperationRegistry
 
     from .._fakes.bus import FakeBus
 

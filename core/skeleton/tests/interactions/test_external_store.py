@@ -16,7 +16,7 @@ from tai42_contract.interactions import (
     InteractionResponse,
 )
 
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions.store import InteractionStore
 
 from .conftest import removed_interaction_ids, text_request
 

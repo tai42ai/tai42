@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-backend-arq"
-version = "19.0.0"
+version = "19.0.1"
 description = "arq execution backend for the TAI ecosystem — worker runtime and Redis-hash scheduling over arq."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -26,18 +26,18 @@ dependencies = [
     # The pure interface contract the plugin registers through — the Backend ABC,
     # CallbackSchema, the Manifest model, and the tai42_app handle.
     # The release rewrites the contract floor.
-    "tai42-contract>=47.0,<48",
+    "tai42-contract>=48.0,<49",
     # TaiBaseSettings + settings cache, schedule normalization, signature
     # helpers; the jq extra backs the callback condition/expression evaluation,
     # the redis extra the pooled Redis client the arq enqueue connection rides.
     # This backend builds on `tai42_kit.backend` (ManagedBackend +
     # BackendDispatchSettings).
     # The release rewrites the kit floor.
-    "tai42-kit[jq,redis]>=45.0,<46",
+    "tai42-kit[jq,redis]>=46.0,<47",
     # The broker SDK: worker runtime, ArqRedis pool, Job status/result API.
     "arq~=0.28.0",
     # Crontab iteration for the Redis-hash scheduler.
-    "croniter~=6.2.2",
+    "croniter~=8.0.1",
     # Reads the stored job and schedule payloads.
     "meteorjson>=3.13.0,<4",
     # CLI arg parsing for the worker launch (same option surface as `arq worker`).

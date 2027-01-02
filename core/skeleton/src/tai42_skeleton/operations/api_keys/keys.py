@@ -15,15 +15,15 @@ from tai42_skeleton.access_control.claim_links import ClaimLinkError
 from tai42_skeleton.access_control.claim_links import create_claim_link as _create_claim_link
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations._authority import owner_of, require_owned_by_caller, resolve_caller
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
     NotSupportedError,
-    operation,
 )
-from tai42_skeleton.operations._authority import owner_of, require_owned_by_caller, resolve_caller
 from tai42_skeleton.operations.response_models.api_keys import (
     ApiKeyCreateResult,
     ClaimLinkResult,

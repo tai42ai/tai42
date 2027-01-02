@@ -20,7 +20,7 @@ from tai42_kit.settings.testing import registrations_kept
 
 from tai42_skeleton.app import applied_env
 from tai42_skeleton.app.boot_rules import ConfigInvariantError
-from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.bus.models import WorkerKind
 from tai42_skeleton.app.bus_settings import bus_settings
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn

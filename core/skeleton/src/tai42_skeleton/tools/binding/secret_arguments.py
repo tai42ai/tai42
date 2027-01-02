@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from tai42_contract.secrets import SecretValue
-from tai42_kit.utils.data.argument_schema import ArgumentSchema, PlaceReading
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema, PlaceReading
 from tai42_kit.utils.data.secret_argument import accepts_secrets
 from tai42_kit.utils.lc import resolved_type_hints
 
@@ -47,7 +47,7 @@ def reveal_for_validation(
     """Return ``values`` with every ``SecretValue`` the tool's validation takes as plain text only revealed.
 
     ``parameters`` is the tool's input JSON schema, read by
-    :class:`~tai42_kit.utils.data.argument_schema.ArgumentSchema`. ``str | None`` is revealed;
+    :class:`~tai42_kit.utils.data.json_schema_util.argument_schema.ArgumentSchema`. ``str | None`` is revealed;
     ``str | Any`` takes the wrapper unchanged, so the value stays wrapped, as does every value under a
     permissive container. A non-secret value passes through unchanged. The input is never mutated.
 

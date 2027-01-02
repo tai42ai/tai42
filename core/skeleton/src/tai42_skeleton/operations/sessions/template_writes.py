@@ -17,6 +17,7 @@ from typing import Any, Final
 from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import OwnershipAct, OwnerUnboundError
 from tai42_contract.presets import PRESET_NAME_PATTERN
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.sessions import (
     AGENT_TEMPLATE_KIND,
     AgentTemplateBody,
@@ -25,10 +26,11 @@ from tai42_contract.sessions import (
     TemplateEnvironment,
     TemplateTools,
 )
-from tai42_contract.tools import RetryLevel, ToolRetry
 from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError, DocumentVersionNotFoundError
 
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     LimitReachedError,
@@ -36,9 +38,7 @@ from tai42_skeleton.operations import (
     NotSupportedError,
     OperationFailedError,
     ValidationRejectedError,
-    operation,
 )
-from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.limits.count_lock import person_count_lock
 from tai42_skeleton.operations.limits.effective import effective_limits
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
@@ -61,7 +61,7 @@ from tai42_skeleton.operations.sessions.template_validation import (
     refuse_environment_beyond_acting_reach,
 )
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
-from tai42_skeleton.ownership import owned_create
+from tai42_skeleton.ownership.standing import owned_create
 from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
 from tai42_skeleton.sessions.calling_session_reach import tools_refusal
 from tai42_skeleton.sessions.pinned_template import template_at

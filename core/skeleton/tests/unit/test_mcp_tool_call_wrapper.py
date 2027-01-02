@@ -23,7 +23,8 @@ from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ConnectorRef, ResolvedConnection
 from tai42_contract.errors import ClientConnectError, ClientDisconnectedError, ClientRequestNotRunError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
-from tai42_contract.tools import FailureState, RetryLevel, failure_state, failure_state_scope, tool_call_frame
+from tai42_contract.retry import FailureState, RetryLevel, failure_state, failure_state_scope
+from tai42_contract.tools import tool_call_frame
 
 # Import the app first so ``app`` is bound, so the adapter import
 # chain resolves against a constructed app.

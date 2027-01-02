@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastmcp import FastMCP
-from tai42_contract.tools import FailureState, failure_state, failure_state_scope, note_failure_state, raised_state
+from tai42_contract.retry import FailureState, failure_state, failure_state_scope, note_failure_state, raised_state
 from tai42_kit.utils.lc import resolved_type_hints
 from tests.tools._handed_returns import COROUTINE_FUNCTIONS, FAILURES, OBJECTS, RETURNS
 

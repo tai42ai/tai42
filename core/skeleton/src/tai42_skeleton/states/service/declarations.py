@@ -23,7 +23,8 @@ from tai42_kit.states.schema_change_rules import SchemaChange
 from tai42_kit.states.schema_rules import validate_schema
 from tai42_kit.states.template_refs import declaration_template_refs
 
-from tai42_skeleton.ownership import owners_upsert, owners_write, records_in_reach
+from tai42_skeleton.ownership.check import records_in_reach
+from tai42_skeleton.ownership.owner_write import owners_upsert, owners_write
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.service.base import _StatesServiceBase

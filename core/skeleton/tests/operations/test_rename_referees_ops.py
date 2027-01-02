@@ -25,8 +25,10 @@ from tai42_contract.tools import ReferenceHolder
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import ConflictError
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.read import preset_referees
+from tai42_skeleton.operations.presets.rename import rename_preset
 from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.caller_reach import bound_caller, level_route
@@ -70,7 +72,7 @@ def _isolate_rename_seam_registries():
 
 
 async def _create(name: str, base_tool: str = "echo", **over: Any) -> None:
-    await preset_ops.create_preset(
+    await create_preset(
         name=name,
         base_tool=base_tool,
         description=over.get("description", "d"),
@@ -125,7 +127,7 @@ def test_registered_referee_nonempty_blocks_rename_and_names_holder(versioning_p
             await _create("alerts")
 
             with pytest.raises(ConflictError, match="cannot be renamed") as ei:
-                await preset_ops.rename_preset(name="alerts", new_name="alerts2")
+                await rename_preset(name="alerts", new_name="alerts2")
             # The 409 NAMES the holder the referee reported, and carries it.
             assert ei.value.message == (
                 "preset 'alerts' cannot be renamed — held by:\n"
@@ -158,10 +160,10 @@ def test_referee_holding_a_branch_of_the_preset_blocks_rename(versioning_pg) -> 
             # that branch is stranded by the rename and must block it.
             await _create("alerts", extensions=[["exta"]])
 
-            preview = await preset_ops.preset_referees(name="alerts", action="rename")
+            preview = await preset_referees(name="alerts", action="rename")
             assert preview == {"action": "rename", "holders": [relay.model_dump()]}
             with pytest.raises(ConflictError, match="cannot be renamed") as ei:
-                await preset_ops.rename_preset(name="alerts", new_name="alerts2")
+                await rename_preset(name="alerts", new_name="alerts2")
             assert "hook 'relay' targets it" in str(ei.value)
             # The referee is asked once per gather, for the preset and its branch together.
             assert asked == [frozenset({"alerts", "alerts_exta"})] * 2
@@ -178,7 +180,7 @@ def test_empty_referee_answers_let_rename_proceed(versioning_pg) -> None:
             instance.app.tools.register_rename_referee(_no_holders)
             await _create("alerts")
 
-            result = await preset_ops.rename_preset(name="alerts", new_name="alerts2")
+            result = await rename_preset(name="alerts", new_name="alerts2")
             assert result["renamed_from"] == "alerts"
             assert result["name"] == "alerts2"
             assert instance.app.preset_manager.is_registered("alerts2")
@@ -196,7 +198,7 @@ def test_referee_that_raises_fails_rename_loudly(versioning_pg) -> None:
 
             # The referee's exception propagates — never swallowed into a silent proceed.
             with pytest.raises(RuntimeError, match="referee store unreadable"):
-                await preset_ops.rename_preset(name="alerts", new_name="alerts2")
+                await rename_preset(name="alerts", new_name="alerts2")
             # And the rename never happened: the old binding is intact, the new absent.
             assert instance.app.preset_manager.is_registered("alerts")
             assert not instance.app.preset_manager.is_registered("alerts2")
@@ -210,16 +212,19 @@ def test_a_conversation_config_of_the_preset_blocks_the_rename(versioning_pg, mo
     async def configs() -> tuple[dict[tuple[str, str], Any], int]:
         return {("tool", "alerts"): object()}, 0
 
-    manager = SimpleNamespace(durable=True, target_configs=SimpleNamespace(list=configs))
+    async def no_routes() -> tuple[dict[str, Any], int]:
+        return {}, 0
+
+    manager = SimpleNamespace(durable=True, target_configs=SimpleNamespace(list=configs), list_routes=no_routes)
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("alerts")
             monkeypatch.setattr(conversations_cache, "get_conversations_manager", lambda: manager)
-            preview = await preset_ops.preset_referees(name="alerts", action="rename")
+            preview = await preset_referees(name="alerts", action="rename")
             assert [holder["summary"] for holder in preview["holders"]] == ["conversation config of tool 'alerts'"]
             with pytest.raises(ConflictError, match="conversation config of tool 'alerts'"):
-                await preset_ops.rename_preset(name="alerts", new_name="alerts2")
+                await rename_preset(name="alerts", new_name="alerts2")
             assert instance.app.preset_manager.is_registered("alerts")
 
     asyncio.run(run())
@@ -238,7 +243,7 @@ def test_preview_door_returns_union_of_presets_and_referees(versioning_pg) -> No
             await store_preset_body("leaf", "weather", {"units": "v"})
             await store_preset_body("composer", "plan_tool", {"plan": {"refs": ["leaf"]}})
 
-            holders = (await preset_ops.preset_referees(name="leaf", action="rename"))["holders"]
+            holders = (await preset_referees(name="leaf", action="rename"))["holders"]
             # The full union: the referencing preset (preset-body leg) PLUS the registered
             # referee's holder.
             assert holders == [
@@ -261,7 +266,7 @@ def test_the_rename_preview_consults_no_cascade(versioning_pg) -> None:
             instance.app.tools.register_rename_cascade(_boom_cascade)
             await _create("alerts")
 
-            preview = await preset_ops.preset_referees(name="alerts", action="rename")
+            preview = await preset_referees(name="alerts", action="rename")
             assert preview == {"action": "rename", "holders": [_SCHEDULE_HOLDER.model_dump()]}
 
     asyncio.run(run())
@@ -275,9 +280,9 @@ def test_the_preview_reports_exactly_the_holders_the_rename_gate_refuses_on(vers
             await store_preset_body("leaf", "weather", {"units": "v"})
             await store_preset_body("composer", "plan_tool", {"plan": {"refs": ["leaf"]}})
 
-            preview = await preset_ops.preset_referees(name="leaf", action="rename")
+            preview = await preset_referees(name="leaf", action="rename")
             with pytest.raises(ConflictError) as ei:
-                await preset_ops.rename_preset(name="leaf", new_name="leaf2")
+                await rename_preset(name="leaf", new_name="leaf2")
             assert ei.value.extra == {"holders": preview["holders"]}
 
     asyncio.run(run())
@@ -294,9 +299,9 @@ def test_a_referee_answering_anything_but_holders_fails_the_rename_naming_it(ver
             await _create("alerts")
 
             with pytest.raises(TypeError, match=r"_strings answered \{'alerts': \['a plain line'\]\}"):
-                await preset_ops.rename_preset(name="alerts", new_name="alerts2")
+                await rename_preset(name="alerts", new_name="alerts2")
             with pytest.raises(TypeError, match="a referee answers a dict from asked names"):
-                await preset_ops.preset_referees(name="alerts", action="rename")
+                await preset_referees(name="alerts", action="rename")
             assert instance.app.preset_manager.is_registered("alerts")
             assert not instance.app.preset_manager.is_registered("alerts2")
 
@@ -322,9 +327,9 @@ def test_a_referee_answering_a_name_it_was_not_asked_fails_the_rename_naming_it(
             await _create("alerts")
 
             with pytest.raises(TypeError, match=rf"{referee.__name__} answered \{{{answered}: "):
-                await preset_ops.rename_preset(name="alerts", new_name="alerts2")
+                await rename_preset(name="alerts", new_name="alerts2")
             with pytest.raises(TypeError, match=r"for \['alerts'\]; a referee answers a dict from asked names"):
-                await preset_ops.preset_referees(name="alerts", action="rename")
+                await preset_referees(name="alerts", action="rename")
             assert instance.app.preset_manager.is_registered("alerts")
 
     asyncio.run(run())
@@ -354,9 +359,9 @@ def _rename_and_preview(
                 instance.app._rename_referee_registry.reset()
                 instance.app.tools.register_rename_referee(_widget_holder)
                 await _create("alerts")
-                preview = await preset_ops.preset_referees(name="alerts", action="rename")
+                preview = await preset_referees(name="alerts", action="rename")
                 with pytest.raises(ConflictError) as refused:
-                    await preset_ops.rename_preset(name="alerts", new_name="alerts2")
+                    await rename_preset(name="alerts", new_name="alerts2")
                 assert instance.app.preset_manager.is_registered("alerts")
                 return refused.value, preview
 
@@ -403,7 +408,7 @@ def test_tool_meta_moves_on_successful_rename(versioning_pg) -> None:
                 "alerts", display_name="Alerts", folder_id=None, tags=["x"], hidden=None
             )
 
-            await preset_ops.rename_preset(name="alerts", new_name="alerts2")
+            await rename_preset(name="alerts", new_name="alerts2")
 
             moved = await instance.app.tool_meta.store.get_meta("alerts2")
             assert moved is not None
@@ -425,7 +430,7 @@ def test_tool_meta_of_each_branch_moves_on_successful_rename(versioning_pg) -> N
             # A ghost row already under the new branch name is never inherited.
             await meta.upsert_meta("alerts2_exta", display_name="Ghost", folder_id=None, tags=[], hidden=None)
 
-            await preset_ops.rename_preset(name="alerts", new_name="alerts2")
+            await rename_preset(name="alerts", new_name="alerts2")
 
             moved = await meta.get_meta("alerts2_exta")
             assert moved is not None

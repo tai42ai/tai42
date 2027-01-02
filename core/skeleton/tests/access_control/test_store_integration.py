@@ -34,6 +34,7 @@ from tai42_skeleton.access_control.store import (
     public_route,
     scope_route,
 )
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 from .._env_gated_tiers import require_real_pg
 from .._platform_chains import apply_platform_chains
@@ -326,7 +327,7 @@ async def test_a_move_waits_for_the_grant_that_holds_the_scope_s_route_and_strip
     scope = f"scope-{token}-race"
     user = f"{token}-u1"
     await s.place_routes([scope_route(scope, f"/{token}/race")])
-    async with s._pool() as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await s._lock_and_validate_scopes(cur, [scope])
         move = asyncio.create_task(s.place_routes([scope_route(f"scope-{token}-new", f"/{token}/race")]))
         await poll_until(a_statement_waits_on_a_lock)
@@ -389,7 +390,7 @@ async def test_an_unpin_beside_a_write_of_the_same_url_waits_and_leaves_the_new_
     s, token = store
     url, scope = f"/{token}/a", f"scope-{token}-new"
     await s.place_routes([public_route(url)])
-    async with s._pool() as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await s._lock_routes(cur, [url])
         unpin = asyncio.create_task(s.unpin_public_route(url))
         await poll_until(a_statement_waits_on_a_lock)

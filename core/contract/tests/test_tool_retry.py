@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from tai42_contract.errors import ErrorKind, UnavailableError
-from tai42_contract.tools import (
+from tai42_contract.retry import (
     FailureState,
     RetryLevel,
     ToolRetry,

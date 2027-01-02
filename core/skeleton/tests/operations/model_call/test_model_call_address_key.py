@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 from tai42_kit.llm import call_model, models
 from tai42_kit.llm.settings import LLMSettings, llm_settings
 from tai42_kit.net.testing import RoutedReplyServer, StubReply, routed_reply_server

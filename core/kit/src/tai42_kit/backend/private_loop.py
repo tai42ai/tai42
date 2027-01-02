@@ -77,7 +77,8 @@ import weakref
 from collections.abc import Callable, Coroutine, Iterable
 from typing import Any, cast
 
-from tai42_kit.clients.base import close_retired_clients, current_client_epoch
+from tai42_kit.client_epoch import current_client_epoch
+from tai42_kit.clients.base import close_retired_clients
 from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources
 from tai42_kit.loop_closing import mark_loop_closing
 

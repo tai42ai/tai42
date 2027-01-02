@@ -13,7 +13,6 @@ from tai42_kit.db import component_binding, component_store_configured, database
 from tai42_kit.logging import install_record_redaction, logging_settings, setup_logging
 from tai42_kit.settings import register_settings_reset
 
-from tai42_skeleton import tool_meta, versioning
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control import settings as access_control_readiness
 from tai42_skeleton.access_control.settings import access_control_settings
@@ -36,6 +35,7 @@ from tai42_skeleton.app.fastmcp_settings import follow_applied_env
 from tai42_skeleton.app.instance import built_app, hold_built_app
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
+from tai42_skeleton.app.tool_referees import AUTOMATION_TOOL_REFEREES
 from tai42_skeleton.connectors import settings as connectors_readiness
 from tai42_skeleton.connectors.meta_log_redactor import (
     follow_connector_meta_token_key,
@@ -51,7 +51,7 @@ from tai42_skeleton.conversations.lifecycle import (
     start_conversations_delivery_sweep,
     stop_conversations_delivery_sweep,
 )
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.hooks import settings as hooks_readiness
 from tai42_skeleton.hooks.cache import get_hooks_manager
 from tai42_skeleton.hooks.manager_reach import install_hooks_manager
@@ -76,9 +76,11 @@ from tai42_skeleton.storage.ownership import ProviderFileRecords, install_stored
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
 from tai42_skeleton.sub_mcp import service as sub_mcp_service
 from tai42_skeleton.sub_mcp import settings as sub_mcp_readiness
+from tai42_skeleton.tool_meta import readiness as tool_meta_readiness
 from tai42_skeleton.tools.binding.in_process_run import install_preset_file_converter
 from tai42_skeleton.tools.binding.preset_conversions import convert_preset_files
 from tai42_skeleton.tools.held_names import install_in_flight_checks
+from tai42_skeleton.versioning import readiness as versioning_readiness
 
 # The process app's records log under the name of the module that holds it.
 logger = logging.getLogger("tai42_skeleton.app.instance")
@@ -105,9 +107,9 @@ def _declare_platform_readiness_and_drain(app: TaiMCP) -> None:
     readiness.register("hooks", hooks_readiness.readiness_targets)
     readiness.register("sub_mcp", sub_mcp_readiness.readiness_targets)
     readiness.register("connectors", connectors_readiness.readiness_targets)
-    readiness.register("versioning", versioning.readiness_targets)
+    readiness.register("versioning", versioning_readiness.readiness_targets)
     readiness.register("marketplace", marketplace_readiness.readiness_targets)
-    readiness.register("tool_meta", tool_meta.readiness_targets)
+    readiness.register("tool_meta", tool_meta_readiness.readiness_targets)
     readiness.register("states", states_readiness.readiness_targets)
     readiness.register("conversations", conversations_readiness.readiness_targets)
     readiness.register("bus", bus_settings.readiness_targets)
@@ -466,9 +468,6 @@ def _install_connector_log_redaction() -> None:
 
 def _install_slots() -> None:
     """Install in the slots of lower modules what those modules read of the ones above them."""
-    # Imported here: at the top of the file it moves a settings group to an earlier place in the list of groups.
-    from tai42_skeleton.app.tool_referees import AUTOMATION_TOOL_REFEREES
-
     install_stored_file_records(ProviderFileRecords(STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership))
     install_hooks_manager(get_hooks_manager)
     install_health_watch_hooks_manager(get_hooks_manager)
@@ -593,7 +592,7 @@ def build_app() -> TaiMCP:
         # internal path, which registers the tool, so ordering it here makes a seeded
         # preset LIVE in the same epoch — resolvable in the tool registry on the very first
         # boot, and before the sub-MCP rehydrate below that may compose one.
-        from tai42_skeleton.operations.presets import apply_preset_seeds
+        from tai42_skeleton.operations.presets.create import apply_preset_seeds
 
         app.lifecycle.on_startup(apply_preset_seeds)
         app.lifecycle.on_reload(apply_preset_seeds)

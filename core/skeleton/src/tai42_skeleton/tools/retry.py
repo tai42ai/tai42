@@ -6,13 +6,13 @@ call made again is one logical dispatch, one run-index row whose terminal outcom
 outcome recorded on it.
 
 A failure is a raised ``Exception`` or a returned failed call's result. What is known of the failed attempt is what
-the owner of the fact noted (:func:`~tai42_contract.tools.note_failure_state`); where nobody noted one, a returned
-failure ran, and a raise is read by :func:`~tai42_contract.tools.raised_state`.
+the owner of the fact noted (:func:`~tai42_contract.retry.note_failure_state`); where nobody noted one, a returned
+failure ran, and a raise is read by :func:`~tai42_contract.retry.raised_state`.
 
 The second attempt starts at once and its outcome is final. Whatever the level, none is made after an attempt that
 waited for a person's answer, however the question ended, after a failure that is no failure of the tool to pass (a
 cancelled call, an act that landed with its completion owed, a run taken down), after one whose owner noted that a
-second attempt would gain nothing (:func:`~tai42_contract.tools.note_retry_in_vain`), once a caller above the call
+second attempt would gain nothing (:func:`~tai42_contract.retry.note_retry_in_vain`), once a caller above the call
 was stopped, or once the run's time is spent. A cancellation and any other ``BaseException`` propagate at once.
 
 A call made once opens no span. The second attempt is one ``tool-attempt:<name>`` span where a trace is ambient, with
@@ -29,19 +29,20 @@ from typing import Any, Final
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.interactions.continuation import ParkRunTakenDownError
 from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
-from tai42_contract.tools import (
+from tai42_contract.retry import (
     FailureState,
     RetryLevel,
     caller_stopped,
     failure_state,
     failure_state_scope,
-    person_wait_scope,
     raised_state,
     retry_in_vain,
 )
+from tai42_contract.tools import person_wait_scope
 from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.run_bound import run_bound
 
+from tai42_skeleton.interactions.declined_submit import declined_submit_text
 from tai42_skeleton.monitoring.span_metadata import error_span_metadata, failed_result_span_metadata
 from tai42_skeleton.tools.failed_result import ResultFailure, result_failure
 
@@ -149,7 +150,15 @@ async def dispatch_with_retry(
     note(_outcome(1, failed, retried=again))
     if failed is not None and again:
         raised = failed.failure if isinstance(failed.failure, Exception) else None
-        logger.warning("tool %r failed (%s, %s); made once more", tool_name, failed.kind, failed.state, exc_info=raised)
+        declined = None if raised is None else declined_submit_text(raised)
+        if declined is None:
+            logger.warning(
+                "tool %r failed (%s, %s); made once more", tool_name, failed.kind, failed.state, exc_info=raised
+            )
+        else:
+            logger.warning(
+                "tool %r failed (%s, %s); made once more: %s", tool_name, failed.kind, failed.state, declined
+            )
         returned, failed = await _attempted_again(tool_name, failed, attempt_fn)
         note(_outcome(2, failed))
     if failed is not None and isinstance(failed.failure, Exception):

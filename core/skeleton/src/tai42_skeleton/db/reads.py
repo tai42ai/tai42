@@ -7,11 +7,9 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from psycopg import AsyncConnection
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
-from tai42_kit.db import component_store_settings
+from tai42_kit.clients.impl.postgres import read_connection
 
-from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.db.pool import skeleton_pool
 
 
 @asynccontextmanager
@@ -20,10 +18,7 @@ async def skeleton_reading(conn: AsyncConnection[Any] | None) -> AsyncIterator[A
     if conn is not None:
         yield conn
         return
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        read_connection(pool) as own,
-    ):
+    async with skeleton_pool() as pool, read_connection(pool) as own:
         yield own
 
 

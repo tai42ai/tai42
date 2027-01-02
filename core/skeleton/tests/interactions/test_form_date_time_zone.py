@@ -10,7 +10,6 @@ import pytest
 from tai42_contract.channels import Channel, ChannelDelivery
 from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, InteractionRequest
 
-from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.ask.delivery import _sent_part
@@ -18,8 +17,9 @@ from tai42_skeleton.interactions.ask.validate import refuse_unrenderable_channel
 from tai42_skeleton.interactions.form_shapes import form_shape_errors
 from tai42_skeleton.interactions.question_format import question_format
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import interactions as ops
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.sessions.actor.asks import AskSite, _ask_event
 
 from .._fakes.caller_identity import deployment_caller

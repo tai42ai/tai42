@@ -13,10 +13,12 @@ from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import ConflictError, OperationFailedError
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import ConflictError, OperationFailedError
 from tai42_skeleton.operations.presets import rename as rename_door
-from tai42_skeleton.operations.presets.create import PresetSeedRefusedError
+from tai42_skeleton.operations.presets.create import PresetSeedRefusedError, apply_preset_seeds
+from tai42_skeleton.operations.presets.delete import delete_preset
+from tai42_skeleton.operations.presets.read import preset_referees
+from tai42_skeleton.operations.presets.rename import rename_preset
 from tai42_skeleton.ownership import owner_write as owner_write_module
 
 from ..._fakes.live_principals import every_owner_live
@@ -41,7 +43,7 @@ def _register_seed(name: str = "relay") -> None:
 async def _rebuild() -> None:
     """The preset steps of a build: the rehydrate, then the seeds."""
     await instance.app.preset_manager.rehydrate()
-    await preset_ops.apply_preset_seeds()
+    await apply_preset_seeds()
 
 
 async def _stored(name: str) -> tuple[int, str]:
@@ -274,8 +276,8 @@ def test_a_preset_under_its_displaced_key_is_renamed_with_no_holder_asked(versio
             instance.app.tools.register_rename_referee(_refuse_every_holder)
             calls = _record_cascades()
 
-            preview = await preset_ops.preset_referees(name="relay~1", action="rename")
-            await preset_ops.rename_preset(name="relay~1", new_name="status")
+            preview = await preset_referees(name="relay~1", action="rename")
+            await rename_preset(name="relay~1", new_name="status")
 
             assert preview == {"action": "rename", "holders": []}
             assert calls == [("relay~1", "status")]
@@ -300,11 +302,11 @@ def test_a_preset_displaced_in_place_leaves_the_tool_of_its_name_untouched(versi
             instance.app.tools.register_rename_referee(_refuse_every_holder)
             calls = _record_cascades()
 
-            assert await preset_ops.preset_referees(name="weather", action="rename") == {
+            assert await preset_referees(name="weather", action="rename") == {
                 "action": "rename",
                 "holders": [],
             }
-            await preset_ops.rename_preset(name="weather", new_name="status")
+            await rename_preset(name="weather", new_name="status")
 
             tools = await instance.app.tools.get_tools()
             assert {"weather", "status"} <= set(tools)
@@ -330,7 +332,7 @@ def test_a_displaced_preset_whose_new_name_cannot_bind_stands_where_it_stood(ver
 
             monkeypatch.setattr(instance.app.preset_manager, "reload", cannot_bind)
             with pytest.raises(RuntimeError, match="the bind failed"):
-                await preset_ops.rename_preset(name="weather", new_name="status")
+                await rename_preset(name="weather", new_name="status")
 
             assert await _stored("weather") == stored
             assert instance.app.preset_manager.displaced_from("weather") == "weather"
@@ -352,7 +354,7 @@ def test_a_refusing_cascade_moves_a_displaced_preset_back_to_its_key(versioning_
             instance.app._rename_cascade_registry.reset()
             instance.app.tools.register_rename_cascade(refuse)
             with pytest.raises(OperationFailedError, match="refused"):
-                await preset_ops.rename_preset(name="relay~1", new_name="status")
+                await rename_preset(name="relay~1", new_name="status")
 
             assert await _stored("relay~1") == stored
             assert "status" not in await instance.app.tools.get_tools()
@@ -368,9 +370,9 @@ def test_a_preset_conflicted_for_another_cause_is_not_renamed(versioning_pg) -> 
             refusal = r"^preset 'relay' is conflicted: "
 
             with pytest.raises(ConflictError, match=refusal):
-                await preset_ops.preset_referees(name="relay", action="rename")
+                await preset_referees(name="relay", action="rename")
             with pytest.raises(ConflictError, match=refusal):
-                await preset_ops.rename_preset(name="relay", new_name="status")
+                await rename_preset(name="relay", new_name="status")
 
     asyncio.run(run())
 
@@ -384,7 +386,7 @@ def test_a_displaced_preset_is_deleted_and_the_seed_s_stays(versioning_pg) -> No
             _register_seed()
             await _rebuild()
 
-            await preset_ops.delete_preset(name="relay~1")
+            await delete_preset(name="relay~1")
 
             with pytest.raises(PresetNotFoundError):
                 await instance.app.presets.store.get_preset("relay~1")

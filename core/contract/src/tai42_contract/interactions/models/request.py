@@ -13,7 +13,6 @@ from pydantic import AfterValidator, BaseModel, Field, field_validator, model_va
 
 from tai42_contract.access_control.models import PrincipalKind
 from tai42_contract.interactions.caller_ask_landing import CallerAskLanding
-from tai42_contract.interactions.continuation import DeliveryAddress
 from tai42_contract.interactions.follow_up import RunFollowUp
 from tai42_contract.interactions.models.deferred_binding import DeferredBinding
 from tai42_contract.interactions.models.form_dates import check_form_date_rules
@@ -34,6 +33,7 @@ from tai42_contract.ownership.record_frame import RecordFrame
 from tai42_contract.preset_stages import PresetParkStages
 from tai42_contract.states import StateContext
 from tai42_contract.time_zone import normalize_optional_time_zone
+from tai42_contract.tools.call_frame import DeliveryAddress
 from tai42_contract.utc_instant import utc_instant
 
 # Cap on the question text stored verbatim into the interaction state hash and the

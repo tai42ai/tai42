@@ -12,7 +12,7 @@ from tai42_contract.tools import TemplateRef
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding import ToolBinding
+from tai42_skeleton.tools.binding.facet import ToolBinding
 from tai42_skeleton.tools.template_refs import TemplateRefsRegistry
 
 

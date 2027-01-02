@@ -6,11 +6,11 @@ from dataclasses import dataclass
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from tai42_contract.app.facets.routing import RouteAction
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry.metadata import CORE_OWNER, RouteOwner
 from tai42_skeleton.app.route_registry.registry import RouteRegistry
-from tai42_skeleton.app.route_registry.route_action import RouteAction
 
 
 async def _probe_handler(request: Request) -> Response:

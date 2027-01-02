@@ -27,7 +27,7 @@ from tai42_contract.template import TemplatedText
 from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.states.context import state_context
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.tools.state_binding import apply_binding_injections, apply_binding_updates, run_attaches
 
 from .._fakes.caller_identity import bound_caller_identity

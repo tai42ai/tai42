@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import JsonValue
 from tai42_contract.sessions import SessionRecord
-from tai42_kit.utils.data import current_user_of_record
+from tai42_kit.utils.data.jq_util import current_user_of_record
 
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnAddress
 from tai42_skeleton.sessions.address_reply import SessionReply, send_address_reply

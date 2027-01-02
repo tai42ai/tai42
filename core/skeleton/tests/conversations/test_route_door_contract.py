@@ -13,7 +13,7 @@ from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.route_writes import RouteWriteRefusedError, write_route
 from tai42_skeleton.conversations.turn import intake as intake_module
-from tai42_skeleton.jq_library import StoredJqLibrary
+from tai42_skeleton.jq_library.holder import StoredJqLibrary
 from tai42_skeleton.jq_library.places import uploaded_file_id
 from tai42_skeleton.jq_library.sources import LibrarySources
 from tai42_skeleton.jq_library.store import JqLibraryFile

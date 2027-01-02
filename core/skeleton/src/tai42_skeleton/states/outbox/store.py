@@ -2,7 +2,7 @@
 
 The enqueue, the applier, the drains, the outcome release, the sweep and the operator doors run here.
 
-Composed into :class:`~tai42_skeleton.states.store.PostgresStatesStore`, so every statement runs on
+Composed into :class:`~tai42_skeleton.states.store.store.PostgresStatesStore`, so every statement runs on
 the records' database through the store's own connection seam: the apply of a row's records and
 the row's removal commit in ONE transaction.
 """

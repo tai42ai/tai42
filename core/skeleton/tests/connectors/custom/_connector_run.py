@@ -10,7 +10,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, LiteralString
 
 import mcp.types
-import pytest
 from tai42_contract.connectors.models import ConnectionFacts
 from tai42_contract.connectors.types import CustomConnectorRecord
 from tai42_kit.clients import client_ctx
@@ -23,8 +22,7 @@ from tai42_skeleton.connectors.oauth.registration import RegisteredClient
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore
 from tai42_skeleton.connectors.store.listing_store import keep_listing
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings, write_mounted_settings
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.versioning import store as versioning_store
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
 from ..token_store_run import TokenStoreRun, real_token_store_run
 from ._records import custom_record
@@ -136,10 +134,9 @@ class ConnectorRun:
 
 
 @asynccontextmanager
-async def real_connector_run(monkeypatch: pytest.MonkeyPatch, needs: str) -> AsyncIterator[ConnectorRun]:
+async def real_connector_run(needs: str) -> AsyncIterator[ConnectorRun]:
     """A run over the migrated live Postgres and Redis, the versioned store among them, its rows deleted after it;
     ``needs`` is what only they prove."""
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     async with real_token_store_run("custom_it", needs=needs) as connections:
         run = ConnectorRun(connections)
         try:

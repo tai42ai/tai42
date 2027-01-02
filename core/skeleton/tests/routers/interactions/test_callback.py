@@ -28,9 +28,11 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.send_models import AskReply, AskSend
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.hooks import manager_reach
-from tai42_skeleton.interactions import InteractionStore, ask, callback_claim
+from tai42_skeleton.interactions import callback_claim
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
+from tai42_skeleton.interactions.helper import ask
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.routers import interactions as router
 from tai42_skeleton.routers.interactions.callback import _POST_ONLY_EMPTY_BODY_DENY

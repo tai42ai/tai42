@@ -21,8 +21,9 @@ from tai42_contract.agent_kinds import Acknowledged, BridgeCallResult, EngineSta
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import error_kind
 from tai42_contract.monitoring import TokenUsage
+from tai42_contract.retry import RetryLevel
 from tai42_contract.secrets import SecretText
-from tai42_contract.tools import RetryLevel, report_dispatch_usage
+from tai42_contract.tools import report_dispatch_usage
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tests._store_sql import a_statement_waits_on_a_lock

@@ -22,13 +22,13 @@ from tests._fakes.plugin_environment_dists import current_layer_build
 
 from tai42_skeleton.config import ConfigManagerFactory
 from tai42_skeleton.config.file_manager import FileConfigManager
-from tai42_skeleton.db import (
+from tai42_skeleton.db.discovery import (
     SKELETON_COMPONENT,
-    all_migration_entries,
+    chain_skip_message,
     discover_all_migration_chains,
-    installed_plugin_entries,
+    discover_plugin_chains,
+    skeleton_migrations_dir,
 )
-from tai42_skeleton.db.discovery import chain_skip_message, skeleton_migrations_dir
 from tai42_skeleton.marketplace.compat import distribution_map
 from tai42_skeleton.marketplace.installed_packages import InstalledPackages
 
@@ -168,7 +168,8 @@ def test_all_entries_two_skeleton_chains_without_installed_plugins(environment: 
 
     # The two skeleton-owned chains, in order: the skeleton baseline first, then the
     # states record store.
-    assert [entry.component for entry in all_migration_entries()] == [SKELETON_COMPONENT, STATES_COMPONENT]
+    entries = discover_all_migration_chains().entries
+    assert [entry.component for entry in entries] == [SKELETON_COMPONENT, STATES_COMPONENT]
 
 
 def test_environment_plugin_resolves_against_its_install_directory(
@@ -177,13 +178,13 @@ def test_environment_plugin_resolves_against_its_install_directory(
     pkg = _install_widget(tmp_path / "site")
     environment(tmp_path / "site")
 
-    entries = installed_plugin_entries()
+    entries = discover_plugin_chains().entries
 
     assert [entry.component for entry in entries] == ["tai42-widget"]
     assert Path(str(entries[0].migrations_dir)) == pkg / "migrations"
 
 
-def test_installed_plugin_entries_empty_when_database_not_configured(
+def test_plugin_chains_empty_when_database_not_configured(
     monkeypatch: pytest.MonkeyPatch, environment: Callable[..., None], tmp_path: Path
 ) -> None:
     # An unconfigured default database owns no store, so there are no plugin chains.
@@ -191,7 +192,7 @@ def test_installed_plugin_entries_empty_when_database_not_configured(
     environment(tmp_path / "site")
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
 
-    assert installed_plugin_entries() == []
+    assert discover_plugin_chains().entries == []
 
 
 def test_a_plugin_with_its_own_database_is_found_on_a_platform_with_none(
@@ -283,7 +284,7 @@ def test_plugin_in_the_current_layer_build_is_discovered(
     pkg = _install_widget(_layer_site(tmp_path / "plugins"))
     _configure_plugins_dir(monkeypatch, tmp_path / "plugins")
 
-    entries = installed_plugin_entries()
+    entries = discover_plugin_chains().entries
 
     # The chain is read through ``current``, so a later swap moves discovery with it.
     through_current = layer_site_dirs(layer_dir(tmp_path / "plugins").current)[0] / pkg.name / "migrations"
@@ -299,11 +300,11 @@ def test_discovery_reads_the_build_current_names(
     environment()
     _layer_site(tmp_path / "plugins", "20260101T000000Z-000001")
     _configure_plugins_dir(monkeypatch, tmp_path / "plugins")
-    assert installed_plugin_entries() == []
+    assert discover_plugin_chains().entries == []
 
     pkg = _install_widget(_layer_site(tmp_path / "plugins", "20260101T000000Z-000002"))
 
-    entries = installed_plugin_entries()
+    entries = discover_plugin_chains().entries
     assert [entry.component for entry in entries] == ["tai42-widget"]
     assert Path(str(entries[0].migrations_dir)).resolve() == (pkg / "migrations").resolve()
 
@@ -318,7 +319,7 @@ def test_distribution_in_environment_and_layer_is_one_entry_from_the_environment
     environment(tmp_path / "site")
     _configure_plugins_dir(monkeypatch, tmp_path / "plugins")
 
-    entries = installed_plugin_entries()
+    entries = discover_plugin_chains().entries
 
     assert [entry.component for entry in entries] == ["tai42-widget"]
     assert Path(str(entries[0].migrations_dir)) == env_pkg / "migrations"
@@ -332,14 +333,14 @@ def test_dependency_without_spec_contributes_nothing(environment: Callable[..., 
     _write_dist_info(site, "some-helper", "2.0.0", [pkg / "__init__.py"])
     environment(site)
 
-    assert installed_plugin_entries() == []
+    assert discover_plugin_chains().entries == []
 
 
 def test_plugin_without_chain_contributes_nothing(environment: Callable[..., None], tmp_path: Path) -> None:
     _install_widget(tmp_path / "site", spec_yaml=_WIDGET_SPEC_YAML.replace("migrations: migrations\n", ""))
     environment(tmp_path / "site")
 
-    assert installed_plugin_entries() == []
+    assert discover_plugin_chains().entries == []
 
 
 def test_spec_file_below_the_top_level_package_is_not_the_plugin_spec(
@@ -350,7 +351,7 @@ def test_spec_file_below_the_top_level_package_is_not_the_plugin_spec(
     _install_widget(tmp_path / "site", spec_yaml="not: a spec\n", spec_subpath=("templates", "plugin"))
     environment(tmp_path / "site")
 
-    assert installed_plugin_entries() == []
+    assert discover_plugin_chains().entries == []
 
 
 def test_distribution_packaging_several_specs_is_loud(environment: Callable[..., None], tmp_path: Path) -> None:
@@ -364,7 +365,7 @@ def test_distribution_packaging_several_specs_is_loud(environment: Callable[...,
     environment(site)
 
     with pytest.raises(MigrationDiscoveryError, match=r"several tai-plugin\.yml"):
-        installed_plugin_entries()
+        discover_plugin_chains()
 
 
 def test_malformed_spec_is_a_loud_discovery_error(environment: Callable[..., None], tmp_path: Path) -> None:
@@ -374,17 +375,17 @@ def test_malformed_spec_is_a_loud_discovery_error(environment: Callable[..., Non
     environment(tmp_path / "site")
 
     with pytest.raises(MigrationDiscoveryError, match="tai42-widget"):
-        installed_plugin_entries()
+        discover_plugin_chains()
 
 
 def test_plugins_dir_unset_or_without_a_layer_build_adds_nothing(
     monkeypatch: pytest.MonkeyPatch, environment: Callable[..., None], tmp_path: Path
 ) -> None:
     environment()
-    assert installed_plugin_entries() == []
+    assert discover_plugin_chains().entries == []
     # A configured plugins directory whose layer has no ``current`` build.
     _configure_plugins_dir(monkeypatch, tmp_path / "never-created")
-    assert installed_plugin_entries() == []
+    assert discover_plugin_chains().entries == []
 
 
 def test_installed_spec_is_read_without_importing_the_package(environment: Callable[..., None], tmp_path: Path) -> None:
@@ -393,7 +394,7 @@ def test_installed_spec_is_read_without_importing_the_package(environment: Calla
     _install_widget(tmp_path / "site", init_body="raise RuntimeError('discovery must never import a plugin package')\n")
     environment(tmp_path / "site")
 
-    assert [entry.component for entry in installed_plugin_entries()] == ["tai42-widget"]
+    assert [entry.component for entry in discover_plugin_chains().entries] == ["tai42-widget"]
     assert "tai42_widget" not in sys.modules
 
 

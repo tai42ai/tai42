@@ -6,8 +6,7 @@ models, the ``SuspendedInteraction`` sentinel an async ask returns, the
 models a question may carry, and ``ConvertedMedia``, a file's conversion as its item
 shows it; ``asker`` holds the ``Ask`` callable Protocol
 the engine-agnostic helper satisfies and the ``check_ask_timing`` guard;
-``continuation`` holds the generic driver-continuation context an async ask reads, the
-:class:`DeliveryAddress` a run's deferred answer is delivered to, and the chained-park
+``continuation`` holds the generic driver-continuation context an async ask reads and the chained-park
 vocabulary a caller that parks on a nested CALL routes through, and ``chained_resume`` binds that
 routing around the nested dispatch; ``binding_in_force`` holds the deferred state binding around a
 run, ``run_door`` the door a run was started at, as whoever stores the run keeps it, and
@@ -53,7 +52,6 @@ from tai42_contract.interactions.continuation import (
     PARK_COMPLETION_SUCCEEDED,
     PARK_COMPLETION_WITHDRAWN,
     ChainedResume,
-    DeliveryAddress,
     NestedParkOwnershipError,
     ParkDeliveryUnauthorizedError,
     ParkResumeUnauthorizedError,
@@ -66,16 +64,13 @@ from tai42_contract.interactions.continuation import (
     current_run_face,
     drive_is_redelivered,
     get_chained_resume,
-    get_park_completion,
     get_resume_continuation_tool,
     open_nested_run_face,
     outer_run_face,
     reset_drive_redelivery,
-    reset_park_completion,
     reset_resume_continuation_tool,
     reset_resumed_lineage,
     set_drive_redelivery,
-    set_park_completion,
     set_resume_continuation_tool,
     set_resumed_lineage,
 )
@@ -275,7 +270,6 @@ __all__ = [
     "ConvertedMedia",
     "CountdownWording",
     "DeferredBinding",
-    "DeliveryAddress",
     "DisplayBlock",
     "DoorCancelExpr",
     "DoorContractError",
@@ -387,7 +381,6 @@ __all__ = [
     "drive_is_redelivered",
     "follow_up_scope",
     "get_chained_resume",
-    "get_park_completion",
     "get_resume_continuation_tool",
     "media_as_sent",
     "open_nested_run_face",
@@ -397,14 +390,12 @@ __all__ = [
     "reaction_triggers",
     "reset_chained_resume",
     "reset_drive_redelivery",
-    "reset_park_completion",
     "reset_resume_continuation_tool",
     "reset_resumed_lineage",
     "restore_caller_ask_landing",
     "served_media_id",
     "set_chained_resume",
     "set_drive_redelivery",
-    "set_park_completion",
     "set_resume_continuation_tool",
     "set_resumed_lineage",
     "shape_reply",
