@@ -15,11 +15,11 @@
     "test": "node --test"
   },
   "dependencies": {
-    "release-please": "17.11.2"
+    "release-please": "17.13.1"
   },
   "devDependencies": {
     "@tai42/lint": "0.1.0",
-    "@types/node": "24.19.5",
+    "@types/node": "26.6.12",
     "eslint": "10.17.0",
     "knip": "6.59.0",
     "prettier": "3.10.3",
